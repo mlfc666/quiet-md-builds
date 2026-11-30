@@ -222,6 +222,7 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
                 crate::model::InlineKind::Button(button) => button.text.clone(),
                 crate::model::InlineKind::Reminder(reminder) => crate::editor::reminder::reminder_label(reminder, " "),
                 crate::model::InlineKind::DocLink(doc) => display_title(&doc.title).to_string(),
+                crate::model::InlineKind::Footnote(id) => format!("[{id}]"),
                 crate::model::InlineKind::Other { tag } => tag.clone(),
             }).map(|label| label.chars().take(160).collect::<String>());
             if let Some(inline) = &marks.inline { match &inline.kind {
@@ -292,7 +293,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
         BlockKind::Column { .. } => node = node.flex_1(),
         BlockKind::Quote => node = node.relative().py(px(bs::QUOTE_PAD * s)).pl(px(bs::QUOTE_INSET * s))
             .child(div().absolute().left_0().top_0().bottom_0().w(px(bs::QUOTE_BAR * s)).rounded_full().bg(color)),
-        BlockKind::Callout { emoji, bg, border, text_color } => {
+        BlockKind::Callout { emoji, bg, border, text_color, .. } => {
             let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).map(bs::display_ink).unwrap_or(color);
             let mut body = div().flex_1().min_w_0().flex().flex_col();
             if depth < 8 { for (i, child) in b.children.iter().enumerate() {
@@ -574,7 +575,8 @@ impl Order {
         }
         let asc = |o: std::cmp::Ordering| if self.dir == SortDir::Asc { o } else { o.reverse() };
         let order = match self.field {
-            PageSort::Title => asc(a.title.cmp(&b.title)),
+            // As the Finder lists names: `第2章` before `第10章`, `apple` beside `Apple`.
+            PageSort::Title => asc(fdl_core::natural::cmp(&a.title, &b.title)),
             PageSort::Visited => asc(visited(a).cmp(&visited(b))),
             PageSort::Modified => asc(a.meta.modified.cmp(&b.meta.modified)),
             PageSort::Created => asc(a.meta.created.cmp(&b.meta.created)),
@@ -1255,6 +1257,12 @@ mod sort_tests {
         assert_eq!(ids(&v), ["b", "a", "c"]);
         sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
         assert_eq!(ids(&v), ["c", "a", "b"]);
+        // By title as the Finder lists names: numbers by value, any case.
+        let mut v = vec![page("a", "第10章", 1, 1, 1, false), page("b", "第2章", 1, 1, 2, false), page("c", "banana", 1, 1, 3, false), page("d", "Apple", 1, 1, 4, false)];
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["d", "c", "b", "a"]);
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["a", "b", "c", "d"]);
     }
 
     #[test]

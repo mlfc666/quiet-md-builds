@@ -333,6 +333,7 @@ impl R<'_> {
             spec.color = Theme::todo_done();
             spec.strike_all = st.flag("done.strike");
         }
+        footnote_def_style(b, &mut spec, Theme::text_caption());
         spec
     }
 
@@ -382,7 +383,7 @@ impl R<'_> {
                     .child(self.blocks(&b.children, Env { quote: true, width: env.width - indent, ..env }, cx))
                     .into_any_element()
             }
-            BlockKind::Callout { emoji, bg, border, text_color } => {
+            BlockKind::Callout { emoji, bg, border, text_color, .. } => {
                 let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(craft::O50));
                 let bc = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(craft::O200));
                 let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).or(env.color);
@@ -1926,8 +1927,17 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
             spec.color = Theme::todo_done();
             spec.strike_all = true;
         }
+        footnote_def_style(b, &mut spec, Theme::text_caption());
         spec
     }
+}
+
+/// A Markdown footnote's `[^id]: …` line: as footnotes are set, smaller (.875em) and in the caption colour.
+fn footnote_def_style(b: &Block, spec: &mut TextSpec, caption: Hsla) {
+    if b.kind != BlockKind::Text || fdl_core::paste::footnote_def(&b.text.text).is_none() { return }
+    spec.size *= 0.875;
+    spec.line_height *= 0.875;
+    spec.color = caption;
 }
 
 impl R<'_> {
@@ -1947,7 +1957,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                 .child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).rounded(px(1.)).bg(Theme::quote_bar()))
                 .child(self.blocks(&b.children, Env { color: Some(Theme::text_caption()), quote: true, width: env.width - 14., ..env }, cx))
                 .into_any_element(),
-            BlockKind::Callout { emoji, bg, border, text_color } => {
+            BlockKind::Callout { emoji, bg, border, text_color, .. } => {
                 let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(0xfff5eb));
                 let bc = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(0xfed4a4));
                 let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).or(env.color);
