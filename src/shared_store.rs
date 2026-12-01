@@ -395,6 +395,10 @@ impl SharedStore {
     /// The file of `id` while it is still only in iCloud (#406).
     pub fn cloud_only(&self, id: &str) -> Option<std::path::PathBuf> { self.on(id, |s| s.cloud_only(id)).flatten() }
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> { self.on_res(id, |s| s.load_for_edit(id, shared)) }
+    pub fn markdown_load(&self, id: &str) -> Option<crate::store::MarkdownLoad> { self.on(id, |s| s.markdown_load(id)).flatten() }
+    pub fn finish_markdown_load(&self, id: &str, read: crate::store::ReadMarkdown, shared: bool) -> Result<Document> {
+        self.on_res(id, |s| s.finish_markdown_load(id, read, shared))
+    }
     pub fn forget_loaded(&self, id: &str) { self.on(id, |s| s.forget_loaded(id)); }
     pub fn recover_later(&self, doc: &Document) -> Result<()> { self.put(None, |s, _| s.recover_later(doc)) }
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> { self.on_res(id, |s| s.save(id, doc)).map(|m| self.as_row(id, m)) }
@@ -450,6 +454,13 @@ impl SharedStore {
     pub fn save_version_now(&self, id: &str) -> Result<bool> { self.on_res(id, |s| s.save_version_now(id)) }
     pub fn touch(&mut self, id: &str) -> Option<Meta> { self.on(id, |s| s.touch(id)).flatten().map(|m| self.as_row(id, m)) }
     pub fn create_folder(&mut self, title: &str, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_folder(title, parent)) }
+    /// `Store::folder_at` in `parent`'s top-level folder; `parent` itself for an empty path.
+    pub fn folder_at(&mut self, parent: Option<&str>, path: &[&str]) -> Result<Option<String>> {
+        let here = parent.map(str::to_string);
+        self.put(parent, |s, parent| s.folder_at(parent, path)).map(|f| f.or(here))
+    }
+    /// One page to the 回收站, nothing asked (an empty 快速笔记 closed).
+    pub fn delete(&self, id: &str) -> Result<()> { self.on_res(id, |s| s.delete(id, None)) }
     pub fn accept_file_title(&self, id: &str, title: &str) -> Result<()> { self.on_res(id, |s| s.accept_file_title(id, title)) }
     /// True when some top-level folder numbered something.
     pub fn initialize_manual_order(&mut self) -> Result<bool> {

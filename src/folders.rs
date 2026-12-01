@@ -7,23 +7,28 @@ impl Workspace {
     /// 新建文档/Markdown under `parent` (None = top level), opened and focused.
     /// `markdown` picks the on-disk format; the choice is remembered for ⌘N.
     pub(crate) fn create_doc(&mut self, markdown: bool, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_titled(markdown, parent, String::new(), window, cx);
+    }
+
+    /// `create_doc` with `title` already written in (a 快速笔记's 名称格式).
+    pub(crate) fn create_titled(&mut self, markdown: bool, parent: Option<String>, title: String, window: &mut Window, cx: &mut Context<Self>) {
         self.create_menu = None;
         // A 快速笔记 window's own note is written as always; it needs no list.
         if !self.quick_note && self.still_loading(cx) { return }
-        let (m, p) = (markdown, parent.clone());
-        if !self.save_before(cx, move |w, window, cx| w.create_doc(m, p.clone(), window, cx)) { return; }
+        let (m, p, t) = (markdown, parent.clone(), title.clone());
+        if !self.save_before(cx, move |w, window, cx| w.create_titled(m, p.clone(), t.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
+        let doc = crate::model::Document { title: crate::model::RichText::plain(title), ..Default::default() };
         let made = if parent.is_some() {
             // In a folder: written into that folder's top-level folder at once.
-            let doc = crate::model::Document::default();
             if markdown { self.store.create_markdown_in(&doc, "", parent.as_deref()) } else { self.store.create_from_in(&doc, parent.as_deref()) }
         } else if markdown {
-            self.store.create_markdown(&crate::model::Document::default(), "").and_then(|id| {
+            self.store.create_markdown(&doc, "").and_then(|id| {
                 if let Some(p) = &parent { self.store.set_parent(&id, Some(p))?; }
                 Ok(id)
             })
         } else {
-            self.store.create().and_then(|(id, _)| {
+            self.store.create_from(&doc).and_then(|id| {
                 if let Some(p) = &parent { self.store.set_parent(&id, Some(p))?; }
                 Ok(id)
             })
@@ -103,7 +108,8 @@ impl Workspace {
         let target = id.to_string();
         if !self.save_before(cx, move |w, window, cx| { w.open_folder(&target, window, cx); }) { return false; }
         self.editor = None;
-        self.current = None;
+        // Left as when another page opens: what was written last stays a version (#488).
+        if let Some(previous) = self.current.take() && self.document_peers(&previous, window, cx).is_empty() { self.store.forget_loaded(&previous); }
         if self.folder_current.as_deref() != Some(id) { self.reset_folder_scroll(); }
         // Shown again: what was opened in it sorts by its latest visit; the folder itself holds its place.
         crate::folder_page::release_visits(Some(id));
@@ -241,7 +247,7 @@ impl Workspace {
     }
 
     pub(crate) fn folder_row_menu(&self, m: crate::app::RowMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (doc, folder, rename, dup, mv, del) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
+        let (doc, folder, rename, dup, mv, del, win) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
         let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
         let pos = m.pos;
         // The row's "…" only manages the folder (新建 is the "+" beside it); a
@@ -258,6 +264,8 @@ impl Workspace {
             .when(create, |d| d
                 .child(row("fr-new-doc", "doc", tr("新建文档", "New document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&doc, window, cx); })))
                 .child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(Some(folder.clone()), window, cx); }))))
+            // as a page's row menu has it (after 新建, before the rest): its page in a window of its own
+            .child(row("fr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx))))
             .child(row("fr-rename", "pen-line", tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| w.start_rename(&rename, window, cx))))
             // the folder with everything in it, in the background, as a document's 创建副本 is
             .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))

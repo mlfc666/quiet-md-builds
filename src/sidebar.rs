@@ -99,6 +99,13 @@ pub(crate) fn checkbox(state: Check, disabled: bool) -> crate::design::Checkbox 
 }
 
 impl Workspace {
+    /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
+    /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
+    pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.sidebar_open = open;
+        if crate::settings::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
+    }
+
     /// Sidebar width for the current window: the dragged width, kept between
     /// 268 and min(800, window − 540).
     pub(crate) fn sidebar_w(&self, window: &Window) -> f32 {
@@ -112,26 +119,33 @@ impl Workspace {
     /// 回收站's 返回) and the toggle that hides the sidebar, HEADER_ACTIONS_GAP apart like a folder
     /// page's header buttons. The toggle sits in the same spot in every sidebar; hidden, it waits
     /// by the traffic lights.
+    /// Windows and Linux have no traffic lights (their caption buttons are at the right): the
+    /// toggle starts the row at the window's left padding, where it also waits with the sidebar
+    /// hidden, 添加文件夹 after it, the 更新 pill after that.
     pub(crate) fn sidebar_header(&self, first: impl IntoElement, cx: &mut Context<Self>) -> Div {
-        div()
+        let toggle = crate::ui::header_icon("collapse-sidebar", "sidebar")
+            .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
+            .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
+        let head = div()
             .h(px(crate::app::HEADER_H))
             .mb(px(-LIST_LIFT))
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(theme::TRAFFIC_LIGHTS_W))
+            .title_bar();
+        if !theme::TRAFFIC_LIGHTS {
+            return head.pl(px(theme::TRAFFIC_LIGHTS_W + 4.)).pr(px(SB_X + 4.))
+                .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(toggle).child(first))
+                .children(crate::settings::update_pill(cx).map(|p| div().ml(px(8.)).flex().child(p)))
+                .child(div().flex_1());
+        }
+        head.pl(px(theme::TRAFFIC_LIGHTS_W))
             .pr(px(SB_X + 4.))
-            .title_bar()
             .child(div().flex_1())
             .children(crate::settings::update_pill(cx))
             .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
                 .child(first)
-                .child(crate::ui::header_icon("collapse-sidebar", "sidebar")
-                    .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
-                    .on_click(cx.listener(|w, _, _, cx| {
-                        w.sidebar_open = false;
-                        cx.notify();
-                    }))))
+                .child(toggle))
     }
 
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -166,7 +180,12 @@ impl Workspace {
                 for (e, off) in pinned.iter().zip(offsets) {
                     rows = rows.child(self.pin_row(&e.id, off, self.doc_row(e, "pinned", 0, false, cx)));
                 }
-                fixed = fixed.child(rows);
+                // Keep the shortcuts above the main list, with room for the main rows
+                // and the footer even when there are more pins than fit in the window.
+                let scroll = window.use_keyed_state("sidebar-pinned-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
+                fixed = fixed.child(div().id("sidebar-pinned").max_h(window.viewport_size().height / 3.)
+                    .overflow_y_scroll().track_scroll(&scroll).child(rows)
+                    .child(crate::design::scroll::bar("sidebar-pinned", &scroll, 0.)));
             }
             fixed = fixed.child(div().h(px(GROUP_GAP - SECTION_TOP)));
         }
@@ -763,12 +782,7 @@ impl Workspace {
             .child(
                 item("rm-window", "copy", crate::settings::text("在新窗口中打开"))
                     .on_hover(set_sub(false))
-                    .on_click(cx.listener(move |w, _, window, cx| {
-                        w.row_menu = None;
-                        let (id, opener) = (new_window.clone(), w.opener(window));
-                        cx.defer(move |cx| crate::quick_note::open_document(Some(id), opener, cx));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(new_window.clone(), window, cx))),
             )
             .child(
                 item("rm-copy", "copy", crate::settings::text("创建副本"))
@@ -841,10 +855,10 @@ impl Workspace {
                 Anchor::TopRight | Anchor::BottomRight => origin.x - px(menu_w),
                 _ => origin.x,
             };
-            let x = left + px(menu_w + 4.);
             out.push(
                 deferred(
-                    anchored().anchor(Anchor::TopLeft).position(point(x, px(top))).snap_to_window_with_margin(px(8.)).child(
+                    // on the right, 4 off the menu; on its left when the right has no room
+                    crate::design::beside(Bounds::new(point(left, px(top)), size(px(menu_w), px(0.))), 4., false).child(
                         Popover::new("rm-download-menu")
                             .menu()
                             .submenu()

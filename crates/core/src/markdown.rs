@@ -117,10 +117,12 @@ pub fn clipboard(title: Option<&str>, blocks: &[Block], library_dir: &Path) -> S
     out
 }
 
-/// One top-level block as written, and the separator before it.
+/// One top-level block as written, and the separator before it. `para`:
+/// a plain paragraph, which a file may set off by one line break (#463).
 struct Piece {
     sep: &'static str,
     text: String,
+    para: bool,
 }
 
 struct Writer<'a> {
@@ -158,7 +160,7 @@ impl Writer<'_> {
                 continue;
             }
             let sep = if out.is_empty() { "" } else if list && prev_list && same { "\n" } else { "\n\n" };
-            out.push(Piece { sep, text: s });
+            out.push(Piece { sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty() });
             prev_list = list;
         }
         out
@@ -399,12 +401,18 @@ pub fn apply_table_widths(blocks: &mut [Block], widths: &[Vec<f32>]) {
 
 /// A link target that survives the parser: spaces and parentheses escaped.
 /// `b` (or a block in it) is a picture whose relative source is not beside the
-/// file (`resolve_present` left it) but is the library's own.
-fn stale(b: &Block, opts: &Options) -> bool {
+/// file (`resolve_present` left it) but is the library's own; `absolute`: instead one an older
+/// build wrote as this computer's absolute path to a file in the library (#464), asked before
+/// the sources are resolved (they are absolute then).
+fn stale(b: &Block, opts: &Options, absolute: bool) -> bool {
     let root = opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::store::Store::active_dir);
-    let here = |src: &str| !src.contains("://") && !src.starts_with("data:") && !Path::new(src).fs_is_absolute() && crate::paths::resolve(&percent_decode(src), &root).fs_is_file();
-    matches!(&b.kind, BlockKind::Image { src, .. } if here(src)) || b.children.iter().any(|c| stale(c, opts))
-        || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| c.blocks.iter().any(|c| stale(c, opts))))
+    let here = |src: &str| !src.contains("://") && !src.starts_with("data:") && {
+        let p = Path::new(src);
+        if p.fs_is_absolute() != absolute { false }
+        else if absolute { crate::paths::portable_in(&PathBuf::from(percent_decode(src)), &root).is_some() } else { crate::paths::resolve(&percent_decode(src), &root).fs_is_file() }
+    };
+    matches!(&b.kind, BlockKind::Image { src, .. } if here(src)) || b.children.iter().any(|c| stale(c, opts, absolute))
+        || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| c.blocks.iter().any(|c| stale(c, opts, absolute))))
 }
 
 /// `resolve_images` for a library Markdown file: a relative source is read
@@ -418,7 +426,7 @@ pub fn resolve_present(blocks: &mut [Block], dir: &Path) {
         }
         let BlockKind::Image { src, .. } = &mut b.kind else { continue };
         if src.contains("://") || src.starts_with("data:") || Path::new(src.as_str()).fs_is_absolute() { continue }
-        let path = found_source(src, |s| crate::paths::lexical(&dir.join(percent_decode(s))));
+        let path = from_dir(dir, src);
         if path.fs_is_file() || crate::vfs::lazy(&path) { *src = path.to_string_lossy().into_owned(); }
     }
 }
@@ -432,6 +440,17 @@ fn callout_title(b: &Block) -> bool {
 fn pipe_widths(text: &str) -> bool {
     static PIPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[[^\]\n]*\|\d+(?:x\d+)?\]\(").unwrap());
     PIPE.is_match(text)
+}
+
+/// A relative source `src` read from `dir`: percent-decoded, its query off when only that names
+/// a file (`found_source`), and with Windows' `\` taken as a separator too when no file has the
+/// name as written (a note written on Windows, #469).
+fn from_dir(dir: &Path, src: &str) -> PathBuf {
+    found_source(src, |s| {
+        let s = percent_decode(s);
+        let path = crate::paths::lexical(&dir.join(&s));
+        if s.contains('\\') && !path.fs_exists() { crate::paths::resolve(&s, dir) } else { path }
+    })
 }
 
 fn link_target(s: &str) -> String {
@@ -510,7 +529,7 @@ pub fn resolve_images(blocks: &mut [Block], base: &Path) {
         }
         let path = match file_url(src) {
             Some(p) => p,
-            None => found_source(src, |s| base.join(percent_decode(s))),
+            None => from_dir(base, src),
         };
         *src = path.to_string_lossy().to_string();
     }
@@ -602,6 +621,40 @@ fn wiki_walk(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<PathBuf>
         b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, crop: None };
         b.text = RichText::default();
     }
+}
+
+/// `[[…]]` links (`quiet-wiki:` as read) whose page moved or was renamed (#522): `to` gives a link's
+/// new target (the page and its path, as written before any `#heading` or `|alias`), or None to leave
+/// it. The heading and alias stay; a link shown as written (no alias) shows the new target too, so it
+/// writes back as `[[new]]`. Code never holds one (it isn't read as a link). True if any changed.
+pub fn retarget_wiki(blocks: &mut [Block], to: &mut dyn FnMut(&str) -> Option<String>) -> bool {
+    let mut changed = false;
+    for b in blocks.iter_mut() {
+        changed |= retarget_wiki(&mut b.children, to);
+        if let BlockKind::Table(t) = &mut b.kind {
+            for cell in t.rows.iter_mut().flatten() { changed |= retarget_wiki(&mut cell.blocks, to); }
+        }
+        if !b.text.spans().any(|(_, m)| m.link.as_deref().is_some_and(|l| l.starts_with("quiet-wiki:"))) { continue }
+        let mut fresh = RichText::default();
+        for (r, m) in b.text.spans() {
+            let shown = &b.text.text[r];
+            let new = m.link.as_deref().and_then(|l| l.strip_prefix("quiet-wiki:")).and_then(|raw| {
+                let cut = raw.find(['#', '|']).unwrap_or(raw.len());
+                to(&raw[..cut]).map(|target| (format!("{target}{}", &raw[cut..]), raw))
+            });
+            match new {
+                Some((raw2, raw)) => {
+                    changed = true;
+                    let mut m = m.clone();
+                    m.link = Some(format!("quiet-wiki:{raw2}"));
+                    fresh.push(if !raw.contains('|') && shown == raw { &raw2 } else { shown }, m);
+                }
+                None => fresh.push(shown, m.clone()),
+            }
+        }
+        b.text = fresh;
+    }
+    changed
 }
 
 /// A `quiet-wiki:` link (`[[page#heading|alias]]` as read) split into the
@@ -792,17 +845,20 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let norm = body.replace("\r\n", "\n");
     let (mut blocks, spans) = crate::paste::markdown_to_blocks_with_lines(&norm, crate::paste::Off { file: true, alt: true, ..Default::default() });
     if blocks.len() != spans.len() { return joined(pieces); }
+    // As written, before the sources resolve and `![[…]]` embeds are found (as absolute paths):
+    // those stay written as they are.
+    let absolute: Vec<bool> = blocks.iter().map(|b| opts.dir.is_some() && stale(b, opts, true)).collect();
     if let Some(dir) = opts.base { resolve_images(&mut blocks, dir); }
     if let Some(dir) = opts.dir { resolve_present(&mut blocks, dir); }
     if let Some((dir, vault)) = opts.wiki { wiki_images(&mut blocks, dir, vault); }
     // The file's blocks as written now, each with the lines it came from.
-    let mut old: Vec<(String, (usize, usize))> = vec![];
+    let mut old: Vec<(String, (usize, usize), bool)> = vec![];
     {
         let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0 };
         let mut prev_list = false;
         let mut seq = 0u32;
         // `pieces` drops empty blocks; walk the same way to keep each span.
-        for (b, span) in blocks.iter().zip(&spans) {
+        for ((b, span), absolute) in blocks.iter().zip(&spans).zip(absolute) {
             let list = b.kind.is_list();
             match &b.kind {
                 BlockKind::Ordered { seq: Some(n) } => seq = *n,
@@ -812,9 +868,9 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
             let s = w.block(b, seq);
             if s.is_empty() && !list { continue; }
             // A picture found only from the library (the file moved, or an older build
-            // wrote `.assets/…`) is written again, relative to the file: never kept as it was.
-            let s = if opts.dir.is_some() && stale(b, opts) { format!("{s}\u{0}") } else { s };
-            old.push((s, *span));
+            // wrote `.assets/…` or an absolute path) is written again, relative to the file: never kept as it was.
+            let s = if absolute || (opts.dir.is_some() && stale(b, opts, false)) { format!("{s}\u{0}") } else { s };
+            old.push((s, *span, b.kind == BlockKind::Text && b.children.is_empty()));
             prev_list = list;
         }
     }
@@ -822,6 +878,9 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let text_of = |(a, b): (usize, usize)| lines[a..b].join("\n");
     // Lines `[a, b)` as the text between two blocks (each line plus its newline).
     let gap = |a: usize, b: usize| -> String { std::iter::once("\n".to_string()).chain(lines[a..b].iter().map(|l| format!("{l}\n"))).collect() };
+    // Paragraphs `k - 1` and `k` of the file set off by one line break, as
+    // Obsidian writes lines: a paragraph edited or added there is too (#463).
+    let tight_at = |k: usize| k > 0 && k < old.len() && old[k - 1].2 && old[k].2 && gap(old[k - 1].1.1, old[k].1.0) == "\n";
     let matched = match_pieces(&old.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), &pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
     // Where each piece sits in the file: its block, or for an edited one the
     // block it replaced (the next unmatched one), so the spacing around an
@@ -837,6 +896,11 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let mut out = String::new();
     for (j, p) in pieces.iter().enumerate() {
         let m = matched[j];
+        // A changed paragraph after a paragraph, where the file's are tight:
+        // the gap it took over, the one after its neighbour, or at the end
+        // the one before that neighbour.
+        let sep = if !strict && j > 0 && p.para && pieces[j - 1].para && p.sep == "\n\n"
+            && (at[j].is_some_and(tight_at) || at[j - 1].is_some_and(|k| tight_at(k + 1) || (k + 1 == old.len() && tight_at(k)))) { "\n" } else { p.sep };
         match (j, at[j]) {
             (0, Some(0)) => out.push_str(&lines[..old[0].1.0].iter().map(|l| format!("{l}\n")).collect::<String>()),
             (0, _) => {}
@@ -846,12 +910,12 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
                 // line or more) where it is loose. Otherwise `- a` and a new
                 // paragraph `b` would join, or one list read back as two.
                 let g = gap(old[k - 1].1.1, old[k].1.0);
-                let (lines, tight) = (g.matches('\n').count(), p.sep == "\n");
+                let (lines, tight) = (g.matches('\n').count(), sep == "\n");
                 let edited = m.is_none() || matched[j - 1].is_none();
                 let keep = if strict { (lines == 1) == tight } else { !edited || (!tight && lines >= 2) };
-                out.push_str(if keep { &g } else { p.sep });
+                out.push_str(if keep { &g } else { sep });
             }
-            _ => out.push_str(p.sep),
+            _ => out.push_str(sep),
         }
         match m {
             Some(k) => out.push_str(&text_of(old[k].1)),
@@ -860,7 +924,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     }
     // The file's own ending when its last block is still last.
     match (at.last().copied().flatten(), old.last()) {
-        (Some(k), Some((_, (_, end)))) if k + 1 == old.len() => {
+        (Some(k), Some((_, (_, end), _))) if k + 1 == old.len() => {
             let tail = lines[*end..].join("\n");
             out.push('\n');
             out.push_str(&tail);
@@ -952,7 +1016,14 @@ fn table(t: &Table, files: &mut impl FnMut(&InlineKind) -> Option<String>) -> St
     }
     lines.push(format!("|{}", (0..cols).map(sep).collect::<String>()));
     lines.extend(rows.map(row));
-    lines.join("\n")
+    let body = lines.join("\n");
+    // 表注: Markdown has no caption slot of its own; a plain line above the
+    // table, then a blank line, keeps the text (and its `$…$` source) beside
+    // the table without claiming a new syntax.
+    match t.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => format!("{c}\n\n{body}"),
+        None => body,
+    }
 }
 
 fn indent(s: &str, prefix: &str) -> String {
@@ -1164,7 +1235,7 @@ mod tests {
         let mut text = RichText::plain("before ");
         text.push("\u{fffc}", Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(file))), ..Default::default() });
         text.push(" after", Marks::default());
-        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, rows: vec![vec![TableCell::empty()]] };
+        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]] };
         table.rows[0][0].blocks = vec![Block::new(BlockKind::Text, text.clone())];
         let doc = Document { blocks: vec![Block::new(BlockKind::Text, text), Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
         let out = export(&doc, &Options { assets: Some("out.assets"), library_dir: Some(&root), ..Default::default() });
@@ -1346,7 +1417,7 @@ mod tests {
         assert_eq!(write_file(&parse_file(&out, "page", Some(base)), front_matter(&out).0, Some(base)), out);
     }
 
-    /// A ```mermaid fence is a Mermaid code block; either
+    /// A ```mermaid fence is a Mermaid code block (drawn as a diagram); either
     /// view saves back as the same fence.
     #[test]
     fn mermaid_fences_round_trip() {
@@ -1477,6 +1548,16 @@ mod tests {
             d.blocks.insert(0, b);
         });
         assert!(out.starts_with("---\na: 1\n---\nTitle\n\n* apple\n+ pear\n"), "{out}");
+        // Lines one break apart, as Obsidian writes them (#463): an edited or
+        // added line keeps to that, also at the end; blank-line files keep theirs.
+        assert_eq!(preserved("a\nb\nc\n", |d| d.blocks[1].text = RichText::plain("B")), "a\nB\nc\n");
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.insert(1, Block::text("new"))), "a\nnew\nb\n");
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.push(Block::text("new"))), "a\nb\nnew\n");
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.insert(0, Block::text("new"))), "new\n\na\nb\n");
+        assert_eq!(preserved("a\n\nb\n", |d| d.blocks.insert(1, Block::text("new"))), "a\n\nnew\n\nb\n");
+        assert_eq!(preserved("a\n\nb\n", |d| d.blocks[1].text = RichText::plain("B")), "a\n\nB\n");
+        // Not a paragraph: set off as usual.
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.insert(1, Block::new(BlockKind::Heading { level: 2, seq_auto: false }, RichText::plain("h")))), "a\n\n## h\n\nb\n");
         assert!(out.contains("first<br>second\n__bold__ text"));
         // A list item turned into a paragraph gets its blank line.
         let out = preserved("- a\n- b\n", |d| d.blocks[1].kind = BlockKind::Text);
@@ -1525,8 +1606,12 @@ mod tests {
     #[test]
     fn exports_tables() {
         let cell = |s: &str| TableCell { blocks: vec![Block::text(s)], ..TableCell::empty() };
-        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]] };
+        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]] };
         assert_eq!(table(&t, &mut |_| None), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        // 表注写在表格上一行,与表格隔一个空行;公式仍是 $…$ 源码。
+        let mut captioned = t.clone();
+        captioned.caption = Some("材料 $x^2$".into());
+        assert_eq!(table(&captioned, &mut |_| None), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // Column alignment reads back from the delimiter row.
         let src = "| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |";
         let doc = parse_file(src, "t", None);
@@ -1655,6 +1740,23 @@ mod tests {
         local.blocks[0].align = Align::Left;
         assert_eq!(write_file(&local, "", Some(&notes)), "![](../files/b.png)\n");
         assert!(srcs.iter().all(|p| p.fs_is_file()));
+        let _ = crate::vfs::remove_dir_all(&root);
+    }
+
+    /// #469: a note written on Windows names its pictures with `\\` (alone or with `/`): read on
+    /// any system, from the file's folder (a library note) or `base` (an import), each is the file.
+    #[test]
+    fn windows_separators_in_a_picture_reach_the_file() {
+        let root = crate::vfs::temp_dir().join(format!("fdl-backslash-{}", uuid::Uuid::new_v4()));
+        crate::vfs::create_dir_all(root.join("pics/sub")).unwrap();
+        for f in ["pics/a.png", "pics/sub/b c.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
+        let text = "![](pics\\a.png)\n\n![](pics\\sub/b%20c.png)\n\n![](.\\pics\\a.png)\n";
+        let want = [root.join("pics/a.png"), root.join("pics/sub/b c.png"), root.join("pics/a.png")];
+        let srcs = |d: &Document| d.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Image { src, .. } => Some(PathBuf::from(src)), _ => None }).collect::<Vec<_>>();
+        let mut here = parse_file(text, "t", None);
+        resolve_present(&mut here.blocks, &root);
+        assert_eq!(srcs(&here), want);
+        assert_eq!(srcs(&parse_file(text, "t", Some(&root))), want);
         let _ = crate::vfs::remove_dir_all(&root);
     }
 
