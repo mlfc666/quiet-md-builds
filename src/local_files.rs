@@ -17,7 +17,7 @@ pub fn is_markdown_path(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| MARKDOWN_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// A file Quiet.md edits where it is, by the one list of what it opens
+/// A file Quiet edits where it is, by the one list of what it opens
 /// (`shown::LIBRARY_FILES`): Markdown. `Store::open_local` keeps a 本机文件 as
 /// Markdown only: a DocxXML page's file is named by its title and its links and
 /// pictures are read from the library, a 数据库 is found by its place there, and a
@@ -77,7 +77,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// An attachment Quiet.md edits (`opens_here`): opened where it is like
+    /// An attachment Quiet edits (`opens_here`): opened where it is like
     /// 打开文件…, in a window of its own, or the window already showing it.
     pub(crate) fn open_in_own_window(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.open_local(path) {
@@ -154,6 +154,10 @@ impl Workspace {
             self.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx);
             return;
         };
+        // A folder of the library (a Markdown page's `@` mention of one, #471) opens as its page.
+        let folder = path.fs_is_dir().then(|| self.entries.iter().find(|e| e.meta.folder.is_some()
+            && self.store.folder_dir(Some(&e.id)).and_then(|d| d.fs_canonicalize().ok()).is_some_and(|d| d == path)).map(|e| e.id.clone())).flatten();
+        if let Some(id) = folder { self.open_folder(&id, window, cx); return; }
         let existing = self.entries.iter().find(|e| self.store.file_path(&e.id)
             .is_some_and(|p| p.file_name() == path.file_name() && p.fs_canonicalize().is_ok_and(|p| p == path))).map(|e| e.id.clone());
         if existing.is_none() && !(is_markdown_path(&path) && path.fs_is_file()) {
@@ -189,9 +193,14 @@ fn is_link(s: &str) -> bool { s.get(..fdl_core::app_url::SCHEME.len() + 3).is_so
 pub(crate) fn runs_program(p: &std::path::Path) -> bool {
     const RUN: &[&str] = &["app", "command", "tool", "terminal", "sh", "bash", "zsh", "csh", "fish", "py", "pyw", "pl", "rb", "php", "js", "jse",
         "scpt", "applescript", "workflow", "action", "pkg", "mpkg", "dmg", "jar", "exe", "com", "bat", "cmd", "msi", "msix", "ps1", "vbs", "vbe",
-        "wsf", "wsh", "scr", "pif", "hta", "cpl", "reg", "lnk", "desktop", "appimage", "run", "url", "webloc", "inetloc", "fileloc"];
+        "wsf", "wsh", "scr", "pif", "hta", "cpl", "reg", "lnk", "desktop", "appimage", "run", "url", "webloc", "inetloc", "fileloc",
+        "prefpane", "mobileconfig", "msp", "psm1", "appref-ms", "jnlp"];
     // No extension: it may be a program.
-    p.extension().and_then(|e| e.to_str()).is_none_or(|e| RUN.contains(&e.to_ascii_lowercase().as_str()))
+    if p.extension().and_then(|e| e.to_str()).is_none_or(|e| RUN.contains(&e.to_ascii_lowercase().as_str())) { return true }
+    // Linux runs a file marked executable whatever its name.
+    #[cfg(target_os = "linux")]
+    { use std::os::unix::fs::PermissionsExt; if std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) { return true } }
+    false
 }
 
 /// Files the system asked us to open (Finder's Open With, a double-click,

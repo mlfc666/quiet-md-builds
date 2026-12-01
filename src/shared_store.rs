@@ -130,6 +130,14 @@ impl SharedStore {
         if let Some(p) = front { Store::set_active_dir(&p); }
         r
     }
+    /// The top-level folders in the order of `keys` (`TopFolders::arrange`); the one in front stays in front.
+    pub fn arrange_tops(&self, keys: &[String]) -> Result<()> {
+        let mut sh = self.0.borrow_mut();
+        let r = sh.tops.arrange(keys);
+        let front = sh.active.clone().and_then(|k| sh.tops.folder(&k).filter(|r| r.store.is_some()).map(|r| r.path.clone())).or_else(|| sh.tops.first().map(|r| r.path.clone()));
+        if let Some(p) = front { Store::set_active_dir(&p); }
+        r
+    }
     pub fn can_rename_folder_top(&self, key: &str) -> bool { self.0.borrow().tops.can_rename(key) }
     pub fn folder_top_keeps_name(&self, key: &str) -> bool { self.0.borrow().tops.keeps_name(key) }
     /// Where a 快速笔记 goes: the top-level folder picked in Settings while it is open, else the first open one.
@@ -306,15 +314,15 @@ impl SharedStore {
     /// that top-level folder is listed here. The window's rows.
     pub fn end_relist(&self, done: Vec<(String, u64, Store, Vec<Entry>)>) -> Vec<Entry> {
         self.0.borrow_mut().relisting = false;
-        let mut out = None;
+        let mut replaced = false;
         for (key, n, w, entries) in done {
             let fresh = {
                 let mut sh = self.0.borrow_mut();
                 match sh.tops.store(&key) { Some(s) if s.writes() == n => { s.adopt(w); Some(entries) } Some(s) => Some(s.list()), None => None }
             };
-            if let Some(e) = fresh { out = Some(self.merge_entries(&key, e)); }
+            if let Some(e) = fresh { self.replace_entries(&key, e); replaced = true; }
         }
-        out.unwrap_or_else(|| { let all: Vec<Entry> = self.0.borrow().entries.iter().flat_map(|(_, v)| v.iter().cloned()).collect(); self.with_top_rows(all) })
+        if replaced { self.ordered_rows() } else { self.listed_rows() }
     }
     /// A writer of top-level folder `key` done writing and listing (an import): its library
     /// takes over what it read and wrote, and every top-level folder's entries with `entries` for `key`.
@@ -353,13 +361,24 @@ impl SharedStore {
     pub fn real_parent<'a>(&self, parent: Option<&'a str>) -> Option<&'a str> { parent.filter(|p| top_of_row(p).is_none()) }
     /// Every top-level folder's entries, top-level folder `key`'s replaced by `fresh` (a background
     /// writer's list of that top-level folder).
-    pub fn merge_entries(&self, key: &str, mut fresh: Vec<Entry>) -> Vec<Entry> {
+    pub fn merge_entries(&self, key: &str, fresh: Vec<Entry>) -> Vec<Entry> {
+        self.replace_entries(key, fresh);
+        self.ordered_rows()
+    }
+
+    fn replace_entries(&self, key: &str, mut fresh: Vec<Entry>) {
         for e in &mut fresh { e.top = key.to_string(); }
         let mut sh = self.0.borrow_mut();
-        let order: Vec<String> = sh.tops.folders.iter().map(|r| r.key.clone()).collect();
-        match sh.entries.iter_mut().find(|(k, _)| k == key) { Some((_, v)) => *v = fresh, None => sh.entries.push((key.to_string(), fresh)) }
-        let mut out = vec![];
-        for k in order { if let Some((_, v)) = sh.entries.iter().find(|(x, _)| *x == k) { out.extend(v.iter().cloned()); } }
+        // (the list replaced freed off the main thread: thousands of entries take milliseconds)
+        match sh.entries.iter_mut().find(|(k, _)| k == key) { Some((_, v)) => fdl_core::drop_later::drop_later(std::mem::replace(v, fresh)), None => sh.entries.push((key.to_string(), fresh)) }
+    }
+
+    fn ordered_rows(&self) -> Vec<Entry> {
+        let sh = self.0.borrow();
+        let mut out = Vec::with_capacity(sh.entries.iter().map(|(_, rows)| rows.len()).sum::<usize>() + sh.tops.folders.len());
+        for folder in &sh.tops.folders {
+            if let Some((_, rows)) = sh.entries.iter().find(|(key, _)| *key == folder.key) { out.extend(rows.iter().cloned()); }
+        }
         drop(sh);
         self.with_top_rows(out)
     }
@@ -526,7 +545,8 @@ impl SharedStore {
         if stray || parent.is_some_and(|p| self.top_of(p) != self.top_of(id)) { anyhow::bail!("{}", crate::settings::tr("暂不支持在文件夹之间移动", "Moving between folders isn't supported yet")); }
         Ok(())
     }
-    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<()> { self.on_res(id, |s| s.set_pinned(id, pinned)) }
+    /// `Store::set_pin`: 置顶 at a place of its own (`fdl_core::pins`), or off.
+    pub fn set_pin(&mut self, id: &str, pin: Option<Option<String>>) -> Result<()> { self.on_res(id, |s| s.set_pin(id, pin)) }
     pub fn is_markdown(&self, id: &str) -> bool { self.on(id, |s| s.is_markdown(id)).unwrap_or(false) }
     pub fn kind(&self, id: &str) -> crate::store::DocKind { self.on(id, |s| s.kind(id)).unwrap_or_default() }
     pub fn create_markdown(&mut self, doc: &Document, front: &str) -> Result<String> { self.put(None, |s, _| s.create_markdown(doc, front)) }

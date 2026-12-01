@@ -48,6 +48,14 @@ pub(crate) struct FolderCards {
     papers: RefCell<Papers>,
 }
 
+impl FolderCards {
+    /// The list draws only the rows in view: forget the places of rows scrolled away.
+    pub(crate) fn clear_row_bounds(&self) {
+        self.bounds.borrow_mut().clear();
+        self.slots.borrow_mut().clear();
+    }
+}
+
 /// Each folder's children (indices into the entries, in their order), and
 /// each card's papers and count by (folder, front paper). Looking for a
 /// card's papers walked every entry once per folder under it, each frame.
@@ -307,6 +315,7 @@ impl Workspace {
         let key = self.entries.generation();
         let mut p = self.folder_page.folders.papers.borrow_mut();
         if p.key != Some(key) {
+            let _s = crate::devtools::span("papers-index");
             let mut children: HashMap<String, Vec<usize>> = HashMap::new();
             for (i, e) in self.entries.iter().enumerate() {
                 if let Some(parent) = &e.meta.parent { children.entry(parent.clone()).or_default().push(i); }
@@ -610,7 +619,9 @@ impl Workspace {
             let [x, y, ..] = d.rect.p;
             let landing = d.slots.get(d.target).and_then(|s| s.1).map(|b| [x - f32::from(b.left()), y - f32::from(b.top())]);
             self.settle_card_motion(&order.iter().map(String::as_str).collect::<Vec<_>>());
-            if let Some(p) = landing { self.folder_page.folders.motion.borrow_mut().insert(id.clone(), (Spring { p, v: [0.; 2], target: [0., 0.] }, Instant::now())); }
+            if let Some(p) = landing {
+                self.folder_page.folders.motion.borrow_mut().insert(id.clone(), (Spring::from_to(p, [0., 0.]), Instant::now()));
+            }
             self.folder_page.folders.drag = None;
             self.reorder_page_item(&id, before, cx);
             return;
@@ -838,10 +849,9 @@ impl Workspace {
         d.land.to = 1.;
         d.dip.v += 5.5;
         if let Some(f) = d.over.as_ref().and_then(|k| self.folder_page.folders.fx.get_mut(k)) { f.dip.v += 5.5; }
-        let (dirs, files): (Vec<_>, Vec<_>) = d.paths.iter().cloned().partition(|p| p.fs_is_dir());
-        let files: Vec<_> = files.into_iter().filter(|p| crate::local_files::is_markdown_path(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))).collect();
-        if !files.is_empty() { self.import_paths(&files, target.clone(), false, window, cx); }
-        for dir in &dirs { self.import_folder(dir, target.clone(), false, window, cx); }
+        // Files and folders in one import: one at a time, a second would be dropped while the first runs.
+        let paths: Vec<_> = d.paths.iter().filter(|p| p.fs_is_dir() || crate::local_files::is_markdown_path(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))).cloned().collect();
+        if !paths.is_empty() { self.import_paths(&paths, target, false, window, cx); }
         cx.notify();
     }
 

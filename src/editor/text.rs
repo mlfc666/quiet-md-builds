@@ -299,7 +299,7 @@ pub struct TextSpec {
     pub italic: bool,
     /// Fonts by run instead (board text: Excalidraw's fonts, `board::fonts::runs`).
     pub font_runs: Option<FontRuns>,
-    /// Every line's ascent and descent in px instead of its fonts' (board
+    /// Every line's ascent and descent in px instead of the text font's (board
     /// text: the board's own, so the baseline sits where the board draws it).
     pub metrics: Option<(f32, f32)>,
     /// Rows cut where these say instead of at the wrap width (board text:
@@ -430,6 +430,8 @@ enum EqBody {
     /// 日期提醒: the clock icon box (x, y, size), filled when it notifies,
     /// and the date text from `text_x`.
     Reminder { line: ShapedLine, icon: [f32; 3], icon_color: Hsla, filled: bool, text_x: f32 },
+    /// A footnote reference: its id, smaller, painted from (x, top) in a `h` tall line box.
+    Note { line: ShapedLine, font: Font, at: [f32; 3] },
 }
 
 enum ObjSrc {
@@ -438,6 +440,7 @@ enum ObjSrc {
     File(crate::model::FileBlock),
     Rem(crate::model::InlineReminder),
     Doc(crate::model::InlineDocLink),
+    Note(String),
 }
 
 thread_local! {
@@ -486,6 +489,19 @@ fn doc_geom(ix: usize, l: &crate::model::InlineDocLink, spec: &TextSpec, row_w: 
         ext: Some([0., lh]),
         body: EqBody::Doc { line, font, emoji, deleted, icon: [2., (lh - s) / 2., s], text_x },
     }
+}
+
+/// A footnote reference `[^id]`: the id as a superscript (.75em, baseline
+/// raised .33em) in the link colour, 1px either side.
+fn note_geom(ix: usize, id: &str, spec: &TextSpec, window: &mut Window) -> EqGeom {
+    let (fs, lh) = (spec.size, spec.line_height);
+    let font = Font { family: theme::DOC_UI_FONT.into(), features: FontFeatures::default(), fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into()])), weight: spec.weight, style: FontStyle::Normal };
+    let id: String = id.chars().take(40).collect();
+    let run = TextRun { len: id.len(), font: font.clone(), color: Theme::link(), background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(id.into(), px(0.75 * fs), &[run], None);
+    let w = f32::from(line.width) + 2.;
+    let (top, h) = (lh / 2. - 0.69 * fs, 0.9 * fs);
+    EqGeom { ix, display: false, adv: w, box_h: lh, view: [0., top.max(0.), w, h], placeholder: false, ext: Some([0., lh]), body: EqBody::Note { line, font, at: [1., top, h] } }
 }
 
 /// `.docx-reminder-inline-component`: margin-left .25em, padding
@@ -912,14 +928,18 @@ impl Element for RichTextElement {
         let state: Rc<RefCell<Option<Prepared>>> = Rc::new(RefCell::new(None));
         let font_size = px(self.spec.size);
         let line_height = px(self.spec.line_height);
-        // Lines' ascent and descent when fixed: Linux fallback fonts change during IME
-        // composition, so the title keeps its font's; board text takes the board's (`TextSpec::metrics`).
-        let metrics = if cfg!(target_os = "linux") && self.id == crate::editor::core::TITLE {
+        // Lines' ascent and descent, which place the baseline in the line box: board text takes the
+        // board's (`TextSpec::metrics`), other text its own font's, as a CSS strut does under a fixed
+        // line-height. Shaping takes the largest of every run's font: a full-width comma (set in
+        // `CJK_PUNCT_FONT`), inline code or a fallback face (Windows, Linux) moved the whole line by
+        // 0.3–0.5pt, up or down by the family, as it was typed and deleted.
+        let fixed = self.spec.metrics.is_some();
+        let metrics = self.spec.metrics.map(|(a, d)| (px(a), px(d))).unwrap_or_else(|| {
             let ts = window.text_system();
             let id = ts.resolve_font(&font_for(&self.spec, &Marks::default()));
-            // GPUI Linux font metrics use a signed descent; shaped line layouts use a positive distance.
-            Some((ts.ascent(id, font_size), px(f32::from(ts.descent(id, font_size)).abs())))
-        } else { self.spec.metrics.map(|(a, d)| (px(a), px(d))) };
+            // Font metrics' descent is signed (below the baseline); shaped line layouts' is a distance.
+            (ts.ascent(id, font_size), px(f32::from(ts.descent(id, font_size)).abs()))
+        });
         let mut eq_src: Vec<(usize, ObjSrc)> = vec![];
         let (text, runs) = if self.text.is_empty() {
             match &self.placeholder {
@@ -949,6 +969,10 @@ impl Element for RichTextElement {
                 } else if let Some(l) = obj.doc_link() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
                         eq_src.push((r.start + i, ObjSrc::Doc(l.clone())));
+                    }
+                } else if let Some(id) = obj.footnote() {
+                    for (i, _) in self.text.text[r.clone()].char_indices() {
+                        eq_src.push((r.start + i, ObjSrc::Note(id.to_string())));
                     }
                 } else if let Some(&rm) = obj.reminder() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
@@ -1026,6 +1050,7 @@ impl Element for RichTextElement {
                     ObjSrc::File(f) => Rc::new(file_geom(*ix, f, &spec, row_w, window)),
                     ObjSrc::Rem(r) => Rc::new(reminder_geom(*ix, r, &spec, window)),
                     ObjSrc::Doc(l) => Rc::new(doc_geom(*ix, l, &spec, row_w, window)),
+                    ObjSrc::Note(id) => Rc::new(note_geom(*ix, id, &spec, window)),
                 })
                 .collect();
             let mut start = 0;
@@ -1042,8 +1067,10 @@ impl Element for RichTextElement {
                 } else if custom {
                     adjust_line(&mut l, spacing, &line_eqs, start, wrap_width);
                 }
-                if let Some((ascent, descent)) = metrics {
-                    let src = &l.unwrapped_layout;
+                let (ascent, descent) = metrics;
+                // A line in the text's font alone keeps its own (the same, to rounding).
+                let src = &l.unwrapped_layout;
+                if fixed || (src.ascent - ascent).abs() > px(0.01) || (src.descent - descent).abs() > px(0.01) {
                     let layout = LineLayout { font_size: src.font_size, width: src.width, ascent, descent, runs: src.runs.clone(), len: src.len };
                     let wrapped = WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: l.wrap_boundaries().into(), wrap_width: l.wrap_width };
                     let target: &mut std::sync::Arc<WrappedLineLayout> = &mut l;
@@ -1275,6 +1302,7 @@ impl Element for RichTextElement {
                 EqBody::File { .. } => self.paint_file(eq, window, cx),
                 EqBody::Doc { .. } => self.paint_doc(eq, window, cx),
                 EqBody::Reminder { .. } => self.paint_reminder(eq, window, cx),
+                EqBody::Note { .. } => self.paint_note(eq, window, cx),
                 EqBody::Text { line, at, icon } => {
                     let top = o.y + px(at[1]) - line.ascent;
                     let _ = line.paint(point(o.x + px(at[0]), top), line.ascent + line.descent, TextAlign::Left, None, window, cx);
@@ -1420,6 +1448,19 @@ impl RichTextElement {
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             let _ = line.paint(point(o.x + px(*text_x), v.top()), v.size.height, TextAlign::Left, None, window, cx);
         });
+    }
+
+    fn paint_note(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
+        let EqBody::Note { line, font, at } = &eq.geom.body else { return };
+        let ix = eq.geom.ix;
+        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+            window.paint_quad(fill(eq.view, Theme::selection()));
+        }
+        let color = if eq.hitbox.is_hovered(window) { Theme::link_hover() } else { Theme::link() };
+        let run = TextRun { len: line.text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+        let line = window.text_system().shape_line(line.text.clone(), line.font_size, &[run], None);
+        let o = eq.origin;
+        let _ = line.paint(point(o.x + px(at[0]), o.y + px(at[1])), px(at[2]), TextAlign::Left, None, window, cx);
     }
 
     fn paint_reminder(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {

@@ -3,17 +3,10 @@ use fdl_core::vfs::PathExt as _;
 use std::path::Path;
 use fdl_core::vfs as fs;
 
-include!(concat!(env!("OUT_DIR"), "/guides.rs"));
-/// The Simplified Chinese guides (`build.py --lang zh`): documents and index
-/// only, the images are the English library's.
-mod zh { include!(concat!(env!("OUT_DIR"), "/guides_zh.rs")); }
-
-/// The guides for the interface language: Simplified Chinese gets the
-/// Chinese ones, every other language the English ones.
-fn files(chinese: bool) -> Vec<(&'static str, &'static [u8])> {
-    if !chinese { return FILES.to_vec(); }
-    zh::FILES.iter().chain(FILES.iter().filter(|(n, _)| n.starts_with(".assets/"))).copied().collect()
-}
+// The bundle is core's (`quiet guide import` brings it too).
+use fdl_core::guides::files;
+#[cfg(test)]
+use fdl_core::guides::{FILES, zh};
 
 /// Any entry but the lock file means an existing library, even if all
 /// documents were deleted (`.quiet/` keeps its index); a pending directory is
@@ -42,19 +35,19 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("Back up the whole folder with Time Machine or copy it to another Mac.", "Back up the whole folder with your backup tool or copy it to another computer."),
     ("On macOS, <code>⌘ ⌃ ⇧ 4</code> captures a selection to the clipboard.", "<code>Win+Shift+S</code> captures a selection to the clipboard."),
     ("Drag an image from Finder into the document.", "Drag an image from File Explorer into the document."),
-    ("In the Finder, use Open With › Quiet.md.", "In File Explorer, use Open with › Quiet.md."),
+    ("In the Finder, use Open With › Quiet.", "In File Explorer, use Open with › Quiet."),
     ("show the file in the Finder,", "show the file in File Explorer,"),
     ("what you see in the Finder is what the sidebar shows.", "what you see in File Explorer is what the sidebar shows."),
     ("you put into the folder in the Finder show up", "you put into the folder in File Explorer show up"),
     ("a project banner from your Mac.", "a project banner from your computer."),
-    ("<h2>Move to another Mac</h2><ol><li>Quit Quiet.md on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet.md on the old computer with"),
+    ("<h2>Move to another Mac</h2><ol><li>Quit Quiet on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet on the old computer with"),
     ("Copy the complete documents folder into Documents on the new Mac.", "Copy the complete documents folder into Documents on the new computer."),
     ("Press a new combination containing Command, Control or Option.", "Press a new combination containing Ctrl or Alt."),
     ("Hold <code>⌥</code> to do the same for every folder inside.", "Hold <code>Alt</code> to do the same for every folder inside."),
     // ⌃⌘D is Ctrl+Shift+D there (Ctrl+Alt reads as AltGr, #290); this entry serves the Chinese guides too
     ("<code>⌃ ⌘ D</code>", "<code>Ctrl+Shift+D</code>"),
     // The system-wide quick-note shortcut exists on macOS only.
-    ("<p>A global shortcut can open a small note window while you are using another app. Write the thought down, then close the window; it is saved with your documents.</p><ul><li>Enable the global quick-note shortcut in Settings › Shortcuts.</li><li>The default is <code>⌥ Space</code>. If another app already uses it, choose another combination, such as <code>⌥ ⇧ Space</code>. Registration failures are shown in settings.</li>",
+    ("<p>A global shortcut can open a small note window while you are using another app. Write the thought down, then close the window; it is saved with your documents.</p><ul><li>The global shortcut is on from the start: <code>⌥ Space</code>. If another app already uses it, choose another combination in Settings › Shortcuts, such as <code>⌥ ⇧ Space</code>, or clear it there to turn it off. Registration failures are shown in settings.</li>",
      "<p>A note window is a small window of its own for writing a thought down. Close it when you are done; the note is saved with your documents.</p><ul>"),
 ];
 
@@ -64,7 +57,7 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("用时间机器备份整个文件夹，或者把它拷到另一台 Mac 上即可。", "用你的备份工具备份整个文件夹，或者把它拷到另一台电脑上即可。"),
     ("在 macOS 上，按 <code>⌘ ⌃ ⇧ 4</code> 可以把框选的区域截图到剪贴板。", "按 <code>Win+Shift+S</code> 可以把框选的区域截图到剪贴板。"),
     ("从访达把图片拖进文档。", "从文件资源管理器把图片拖进文档。"),
-    ("在访达中，也可以用“打开方式 › Quiet.md”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet.md”打开。"),
+    ("在访达中，也可以用“打开方式 › Quiet”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet”打开。"),
     ("在访达中显示该文件，", "在文件资源管理器中显示该文件，"),
     ("你在访达里看到的，就是侧栏里显示的。", "你在文件资源管理器里看到的，就是侧栏里显示的。"),
     ("在访达中放进这个文件夹", "在文件资源管理器中放进这个文件夹"),
@@ -75,13 +68,22 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("按下新的组合键，需包含 Command、Control 或 Option。", "按下新的组合键，需包含 Ctrl 或 Alt。"),
     ("按住 <code>⌥</code> 点击，可以一并展开或收起里面的所有文件夹。", "按住 <code>Alt</code> 点击，可以一并展开或收起里面的所有文件夹。"),
     // The system-wide quick-note shortcut exists on macOS only.
-    ("<p>使用全局快捷键，即使正在用别的应用，也能随时打开一个小笔记窗口。记下想法后关闭窗口即可，笔记会和你的文档保存在一起。</p><ul><li>在 设置 › 快捷键 中开启“全局快速新建笔记窗口”。</li><li>默认快捷键是 <code>⌥ Space</code>。如果已被其他应用占用，可以换一个组合，比如 <code>⌥ ⇧ Space</code>。注册失败时，设置中会显示提示。</li>", "<p>笔记窗口是一个独立的小窗口，用来随手记下想法。写完关闭即可，笔记会和你的文档保存在一起。</p><ul>"),
+    ("<p>使用全局快捷键，即使正在用别的应用，也能随时打开一个小笔记窗口。记下想法后关闭窗口即可，笔记会和你的文档保存在一起。</p><ul><li>全局快捷键默认就开着：<code>⌥ Space</code>。如果已被其他应用占用，可以在 设置 › 快捷键 中换一个组合，比如 <code>⌥ ⇧ Space</code>；不需要时也可以在那里清除。注册失败时，设置中会显示提示。</li>", "<p>笔记窗口是一个独立的小窗口，用来随手记下想法。写完关闭即可，笔记会和你的文档保存在一起。</p><ul>"),
 ];
 
 /// A guide document as the Windows build seeds it: Ctrl / Alt keys, no Mac-only steps.
 pub fn for_windows(xml: &str) -> String {
     let text = WINDOWS_TEXT.iter().chain(WINDOWS_TEXT_ZH).fold(xml.to_string(), |s, (mac, win)| s.replace(mac, win));
     crate::shortcuts::windows_keys(&text)
+}
+
+/// The guides for 导入最新的开始指南 (`Store::import_guides`), in Chinese or else
+/// English: the documents as `seed` writes them on this system.
+pub fn import_files(chinese: bool) -> Vec<(&'static str, std::borrow::Cow<'static, [u8]>)> {
+    files(chinese).into_iter().map(|(n, b)| match std::str::from_utf8(b) {
+        Ok(xml) if cfg!(target_os = "windows") && is_doc(n) => (n, std::borrow::Cow::Owned(for_windows(xml).into_bytes())),
+        _ => (n, std::borrow::Cow::Borrowed(b)),
+    }).collect()
 }
 
 /// The guides into a new library at `root`, in Chinese or else English.
@@ -220,7 +222,7 @@ mod tests {
         assert_eq!(store.devices().iter().map(|d| d.device.id.clone()).collect::<Vec<_>>(), [me]);
         // The top level in build.py's TOP order: the first guide, then its folders.
         let top: Vec<_> = { let mut v: Vec<_> = list.iter().filter(|e| e.meta.parent.is_none()).collect(); v.sort_by_key(|e| e.meta.top_order); v.into_iter().map(|e| e.title.clone()).collect() };
-        assert_eq!(top[0], if chinese { "欢迎使用 Quiet.md" } else { "Welcome to Quiet.md" }, "{top:?}");
+        assert_eq!(top[0], if chinese { "欢迎使用 Quiet" } else { "Welcome to Quiet" }, "{top:?}");
         let docs: Vec<_> = list.iter().filter(|e| e.meta.folder.is_none()).collect();
         assert_eq!(docs.len(), super::files(chinese).iter().filter(|(n, _)| super::is_page(n)).count());
         // The examples beside the guides are files of their own kinds.

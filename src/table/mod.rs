@@ -23,12 +23,15 @@ mod menus;
 mod notes;
 mod panels;
 mod record;
+pub mod still;
 
 pub use fdl_core::table::*;
 
 /// A new file's one blank table, it and its columns named in the interface language.
 pub fn blank_base() -> Base { Base::blank_named(field::now(), crate::settings::text("未命名数据库"), crate::settings::text("文本")) }
 pub use fdl_core::table::View;
+/// 记录详情's open notes, one document with the windows showing them as pages (#488).
+pub(crate) use notes::editors as note_editors;
 
 use crate::input::{TextField, TextFieldEvent};
 use gpui::prelude::FluentBuilder;
@@ -161,6 +164,8 @@ pub enum TableEvent {
     LibraryChanged,
     /// 笔记: the note in the record panel was saved.
     NoteSaved(Box<NoteSaved>),
+    /// A short note for the page around it to show (a link that does not open).
+    Toast(&'static str),
 }
 
 /// A note as its save left it, for the rows that list it.
@@ -211,8 +216,8 @@ pub(crate) enum Popup {
     Date { rec: RecId, field: FieldId, year: i64, month: u32 },
     Links { rec: RecId, field: FieldId },
     Files { rec: RecId, field: FieldId },
-    /// 指向已有笔记: the library's documents, searched.
-    NotePick { rec: RecId, field: FieldId },
+    /// 指向已有笔记: the library's documents, searched; `new`: an empty cell opened, 新建笔记 first.
+    NotePick { rec: RecId, field: FieldId, new: bool },
     Panel(panels::Panel),
     /// The 「…」 menu: export, copy as Markdown.
     More,

@@ -137,7 +137,7 @@ pub(super) struct Scan {
     pub pending: Vec<String>,
     /// A folder could not be read: what is missing may just be unreadable.
     pub partial: bool,
-    /// Folders gone into that hold nothing listed: not shown unless the user made them.
+    /// Folders gone into that hold nothing listed, though something is in them: not shown unless the user made them.
     pub empty: Vec<String>,
     /// Folders not gone into (`shown::skips_dir`, `.gitignore`): what is in them is not looked at.
     pub skipped: Vec<String>,
@@ -167,19 +167,29 @@ impl Scan {
 /// `ours` is asked about a `.xml` and a `.sqlite` by path relative to the library
 /// and on disk; a caller that keeps no memory of it answers `shown::ours`.
 pub(super) fn scan(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocKind, bool) -> bool) -> Scan {
+    scan_observing(root, ours, &mut |_| {})
+}
+
+/// Observe each input before reading it, so a change during the walk invalidates the next poll.
+pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocKind, bool) -> bool, observe: &mut impl FnMut(&Path)) -> Scan {
     /// True when something under `rel` is listed.
-    fn walk(root: &Path, rel: &str, rules: &mut Vec<crate::shown::Ignore>, ours: &mut dyn FnMut(&str, &Path, DocKind, bool) -> bool, out: &mut Scan) -> bool {
+    fn walk(root: &Path, rel: &str, rules: &mut Vec<crate::shown::Ignore>, ours: &mut dyn FnMut(&str, &Path, DocKind, bool) -> bool, out: &mut Scan, observe: &mut impl FnMut(&Path)) -> bool {
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+        observe(&dir);
         let Ok(rd) = crate::vfs::read_dir(&dir) else { out.partial = true; return false };
         let mut entries = vec![];
         for e in rd {
             let Ok(e) = e else { out.partial = true; continue };
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
-            let Ok(kind) = e.file_type() else { continue };
+            let Ok(kind) = e.file_type() else { out.partial = true; continue };
             entries.push((name, kind));
         }
         let names: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
-        let pushed = crate::shown::Ignore::read(&dir, rel, entries.iter().any(|(n, k)| n == ".git" && k.fs_is_dir()), entries.iter().any(|(n, k)| n == ".gitignore" && k.fs_is_file()));
+        let git = entries.iter().any(|(n, k)| n == ".git" && k.fs_is_dir());
+        let ignore = entries.iter().any(|(n, k)| n == ".gitignore" && k.fs_is_file());
+        if git { observe(&dir.join(".git/info/exclude")); }
+        if ignore { observe(&dir.join(".gitignore")); }
+        let pushed = crate::shown::Ignore::read(&dir, rel, git, ignore);
         let n_rules = pushed.len();
         rules.extend(pushed);
         let mut shows = false;
@@ -195,17 +205,20 @@ pub(super) fn scan(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocKind, bool)
             let child = join_rel(rel, &name);
             if kind.fs_is_dir() {
                 if crate::shown::skips_dir(&name, base_name(rel), &names) || crate::shown::ignored(rules, &child, true) { out.skipped.push(child); continue; }
-                if walk(root, &child, rules, ours, out) { out.dirs.push(child); shows = true; } else { out.empty.push(child); }
+                if walk(root, &child, rules, ours, out, observe) { out.dirs.push(child); shows = true; } else { out.empty.push(child); }
             } else if kind.fs_is_file() && let Some((k, md)) = crate::store::DocKind::of_name(&name) && !stem_of(&name).is_empty() {
                 if crate::shown::ignored(rules, &child, false) || !ours(&child, &dir.join(&name), k, md) { out.left.push(child); }
                 else { out.docs.push(child); shows = true; }
             }
         }
         rules.truncate(rules.len() - n_rules);
-        shows
+        // Nothing in it at all (a `.DS_Store` aside): a folder just made in the Finder, or emptied
+        // there, shows as the Finder shows it (#493). One holding only files that are not notes
+        // (a code checkout's `src`) stays out.
+        shows || (!rel.is_empty() && names.iter().all(|n| n.starts_with('.') && !n.ends_with(".icloud")))
     }
     let mut out = Scan::default();
-    walk(root, "", &mut vec![], ours, &mut out);
+    walk(root, "", &mut vec![], ours, &mut out, observe);
     out
 }
 

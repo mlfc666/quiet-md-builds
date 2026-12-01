@@ -1,4 +1,4 @@
-//! Quiet.md's document engine, free of any UI: the block model, DocxXML
+//! Quiet's document engine, free of any UI: the block model, DocxXML
 //! reading and writing, the editing core with undo, the library on disk,
 //! and Markdown / HTML import plus Markdown export.
 
@@ -9,17 +9,21 @@ pub mod changes;
 pub mod clip_html;
 pub mod data_images;
 pub mod diff;
+pub mod drop_later;
 pub mod docxml;
 pub mod editor;
 pub mod emoji;
 pub mod file_ids;
+pub mod guides;
 pub mod lang;
 pub mod markdown;
 pub mod merge;
 pub mod merge_file;
 pub mod model;
+pub mod natural;
 pub mod palette;
 pub mod paths;
+pub mod pins;
 pub mod paste;
 pub mod remote;
 pub mod shown;
