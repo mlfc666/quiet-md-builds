@@ -1,5 +1,7 @@
 #![recursion_limit = "512"]
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+// std calls that panic in a browser (clippy.toml); natively web_time is std, so only here.
+#![cfg_attr(target_family = "wasm", deny(clippy::disallowed_methods))]
 
 pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
 
@@ -54,6 +56,7 @@ mod modes;
 mod typewriter;
 mod zoom;
 mod import_sources;
+mod nav_history;
 #[cfg(target_os = "macos")]
 mod native_header;
 #[cfg(not(target_os = "macos"))]
@@ -62,6 +65,9 @@ mod native_header;
 mod mermaid;
 mod on_top;
 mod focus;
+mod regions;
+mod tree_keys;
+mod page_keys;
 mod printing;
 mod search;
 mod siyuan;
@@ -241,6 +247,7 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
     app::bind_keys(cx);
+    regions::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);

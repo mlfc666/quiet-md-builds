@@ -177,7 +177,7 @@ impl Focusable for TextField {
 impl TextField {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         TextField {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             sel: 0..0,
             reversed: false,
@@ -720,6 +720,8 @@ impl Render for TextField {
             marked: self.marked8(),
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
+            block_caret: false,
+            line_select: false,
             highlight: None,
             found: vec![],
             eq_counter: 0,
