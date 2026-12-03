@@ -59,7 +59,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
@@ -83,7 +83,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -105,7 +105,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -153,8 +153,7 @@ impl Workspace {
         self.row_menu = None;
         self.create_menu = None;
         self.doc_menu = false;
-        self.expanded.insert(id.to_string());
-        self.reveal_in_tree(id);
+        // The sidebar's folders stay as they are (#556); a click on the folder's own row unfolds it (`sidebar_click`).
         window.focus(&self.focus, cx);
         cx.notify();
         true
@@ -343,7 +342,7 @@ impl Workspace {
         let link = |key: String, label: String, target: Option<String>| {
             // the ring goes round the box, so the clipping is the label's own
             crate::design::focus::focusable(div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
-                .cursor_pointer()
+                .cursor_default()
                 .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(label).optical())), 6.)
                 .on_click(cx.listener(move |w, _, window, cx| match &target { Some(t) => w.open(t, window, cx), None => w.show_view(View::Default, cx) }))
@@ -417,6 +416,7 @@ impl Workspace {
             .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))
             .child(row("fr-move", "folder-input", tr("移动到", "Move to")).on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))))
             .when_some(self.store.folder_dir(Some(&m.id)), |d, dir| d.child(row("fr-reveal", "folder", crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
+            .children(crate::copy_path::items(&m.id, true, cx))
             .child(row("fr-delete", "bin", tr("删除", "Delete")).on_click(cx.listener(move |w, _, _, cx| w.ask_delete(&del, cx))))))
             .with_priority(2).into_any_element()]
     }
@@ -431,7 +431,7 @@ impl Workspace {
     pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> crate::design::focus::Focusable {
         let path = hidden.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" / ");
         let open = self.crumb_menu.is_some();
-        crate::design::focus::focusable(div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
+        crate::design::focus::focusable(div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_default()
             .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page())).when(open, |d| d.text_color(crate::ui::crumb_page()))
             .child(self.folder_page.track(key)).child("…")
             .when(!open, |d| d.tip(&path, None)), 4.)

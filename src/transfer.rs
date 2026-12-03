@@ -482,32 +482,8 @@ impl Workspace {
         let path = save_path(&format!("{}.md", file_name(&doc)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = path.await else { return };
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("doc").to_string();
-            let assets = format!("{stem}.assets");
-            let out = crate::markdown::export(&doc, &crate::markdown::Options { sub_pages: &subs, assets: all.then_some(assets.as_str()), ..Default::default() });
-            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            let mut missing = out.missing;
-            let written = fdl_core::vfs::write(&path, &out.text).and_then(|_| {
-                // a 画板's SVG and .excalidraw
-                for (rel, text) in &out.generated {
-                    let to = dir.join(rel);
-                    if let Some(p) = to.parent() { fdl_core::vfs::create_dir_all(p)?; }
-                    fdl_core::vfs::write(&to, text)?;
-                }
-                for (src, rel) in &out.files {
-                    let to = dir.join(rel);
-                    if let Some(p) = to.parent() {
-                        fdl_core::vfs::create_dir_all(p)?;
-                    }
-                    // A missing image only loses itself, but is reported.
-                    if crate::store::export_path(&src.to_string_lossy()).ok_or_else(|| anyhow::anyhow!("Asset outside library"))
-                        .and_then(|p| crate::store::read_bounded(&p, crate::store::EXPORT_FILE_LIMIT))
-                        .and_then(|bytes| Ok(fdl_core::vfs::write(&to, bytes)?)).is_err() {
-                        missing += 1;
-                    }
-                }
-                Ok(())
-            });
+            let written = crate::markdown::export_to(&doc, &path, &subs, all, &crate::store::Store::active_dir());
+            let missing = *written.as_ref().unwrap_or(&0);
             if written.is_err() {
                 let _ = this.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx));
             } else if missing > 0 {
@@ -647,7 +623,7 @@ impl Workspace {
                 if let Some(then) = then { then(w, &made); }
                 for (id, _) in b.made.iter().filter(|(_, folder)| *folder) { w.reveal_in_tree(id); }
                 // The last document, else the last folder.
-                if let Some(id) = b.last.clone().or_else(|| made.last().cloned()).filter(|_| open) { w.open(&id, window, cx); }
+                if let Some(id) = b.last.clone().or_else(|| made.last().cloned()).filter(|_| open) { w.reveal_in_tree(&id); w.open(&id, window, cx); }
                 if let Some(files) = b.too_many {
                     w.show_toast_kind(ToastKind::Error, &crate::localized_format!("共有 {} 个文件，一次最多导入 {} 个", "There are {} files; up to {} can be imported at once", files, IMPORT_FOLDER_LIMIT), cx);
                 } else if b.bad { w.show_toast_kind(ToastKind::Error, crate::settings::text("导入失败，请检查文件格式"), cx); }
@@ -1054,7 +1030,7 @@ impl Workspace {
                 .id(id)
                 .flex()
                 .items_center()
-                .cursor_pointer()
+                .cursor_default()
                 .child(radio(on))
                 .child(div().ml(px(8.)).child(label))
                 .on_click(cx.listener(move |w, _, _, cx| {

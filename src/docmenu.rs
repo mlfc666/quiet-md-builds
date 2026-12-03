@@ -256,7 +256,7 @@ impl Workspace {
                 }
                 // the copy is on disk and the window's: the task is over, so opening it (`save_before`) isn't held back
                 drop(task_guard);
-                if open && let [new] = &made[..] { w.open_beside(new, keys, window, cx); }
+                if open && let [new] = &made[..] { w.reveal_in_tree(new); w.open_beside(new, keys, window, cx); }
                 cx.notify();
             });
         }).detach();
@@ -488,7 +488,7 @@ impl Workspace {
                 .border_color(if on { color::ring() } else { color::border() })
                 .when(on, |d| d.shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]))
                 .bg(color::popover())
-                .cursor_pointer()
+                .cursor_default()
                 .when(!on, |d| d.hover(|s| s.bg(color::accent())))
                 .child(
                     div()

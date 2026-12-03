@@ -13,11 +13,15 @@ pub fn global_key() -> String { saved("global").unwrap_or_else(|| GLOBAL_DEFAULT
 pub const LAST_ID: &str = "global-last";
 pub const LAST_DEFAULT: &str = "cmd-alt-space";
 pub fn last_key() -> String { saved(LAST_ID).unwrap_or_else(|| LAST_DEFAULT.into()) }
+/// 显示 / 隐藏 Quiet from anywhere (#408): its id in the shortcuts file; no key until one is set.
+pub const TOGGLE_ID: &str = "global-toggle";
+pub const TOGGLE_DEFAULT: &str = "";
+pub fn toggle_key() -> String { saved(TOGGLE_ID).unwrap_or_else(|| TOGGLE_DEFAULT.into()) }
 fn saved(id: &str) -> Option<String> {
     fdl_core::vfs::read(path()).ok().and_then(|b| serde_json::from_slice::<BTreeMap<String,String>>(&b).ok()).and_then(|m| m.get(id).cloned())
 }
 /// The system-wide hotkeys: one stroke, kept apart from the app's.
-fn is_global(id: &str) -> bool { id == "global" || id == LAST_ID }
+fn is_global(id: &str) -> bool { id == "global" || id == LAST_ID || id == TOGGLE_ID }
 /// The host OS, the way GPUI spells keystrokes for it ("cmd-", "win-", "super-").
 pub const HOST_OS: OperatingSystem = if cfg!(target_os = "macos") { OperatingSystem::Mac } else if cfg!(target_os = "windows") { OperatingSystem::Windows } else { OperatingSystem::Linux };
 pub fn parse_key(stroke: &str) -> Result<Keystroke, InvalidKeystrokeError> { Keystroke::parse_with_os(stroke, HOST_OS) }
@@ -83,7 +87,9 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     // 后退 / 前进 also take Alt+← / Alt+→ there, as in browsers and Explorer:
     // kept as written (Alt with an arrow is otherwise Ctrl, the word moves).
     if binding.action().name().contains("nav_history::") && matches!(keys.as_str(), "alt-left" | "alt-right") { return load(&keys, &binding); }
-    let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() } else { keys.split(' ').map(|key| match key {
+    let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
+        // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
+        else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
         "cmd-left" => "home".into(), "cmd-right" => "end".into(),
         "cmd-shift-left" => "shift-home".into(), "cmd-shift-right" => "shift-end".into(),
         "cmd-up" => "ctrl-home".into(), "cmd-down" => "ctrl-end".into(),
@@ -104,6 +110,18 @@ fn load(keys: &str, like: &KeyBinding) -> Option<KeyBinding> {
 mod tests {
     use super::{migrate_quick_switch, pc_binding, store, stored, unparse};
     use std::collections::BTreeMap;
+    /// #408: 显示 / 隐藏 Quiet is a global key of one stroke with none by default; a key set is kept.
+    #[test]
+    fn show_hide_quiet_has_no_key_until_set() {
+        use super::{is_global, TOGGLE_DEFAULT, TOGGLE_ID};
+        assert!(is_global(TOGGLE_ID) && TOGGLE_DEFAULT.is_empty());
+        let mut custom = BTreeMap::new();
+        assert_eq!(stored(&custom, TOGGLE_ID, TOGGLE_DEFAULT), "");
+        store(&mut custom, TOGGLE_ID, "ctrl-alt-q", TOGGLE_DEFAULT);
+        assert_eq!(stored(&custom, TOGGLE_ID, TOGGLE_DEFAULT), "ctrl-alt-q");
+        store(&mut custom, TOGGLE_ID, "", TOGGLE_DEFAULT);
+        assert!(custom.is_empty());
+    }
     #[test]
     fn a_cleared_key_is_off_until_reset() {
         let mut custom = BTreeMap::new();
@@ -156,6 +174,16 @@ mod tests {
         assert_ne!(copy.keystrokes(), code.keystrokes());
         let md = pc_binding(KeyBinding::new("cmd-shift-c", crate::editor::keymap::CopyMarkdown, Some("Editor"))).unwrap();
         assert_eq!(md.keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["ctrl-shift-m"]);
+    }
+    /// 复制路径 / 复制相对路径 (#549): ⌥⇧⌘C / ⌥⇧⌘R, free of 代码块's and 复制样式's ⌥⌘C; Shift+Alt+C / R
+    /// on PCs, never Ctrl+Alt (AltGr), nor Ctrl+Shift+C (行内代码 there).
+    #[test]
+    fn copy_path_keys() {
+        use crate::copy_path::{CopyPath, CopyRelativePath, KEYS};
+        let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(|k| { let m = k.modifiers(); (m.control, m.alt, m.shift, m.platform, k.key().to_string()) }).collect::<Vec<_>>();
+        assert_eq!(keys(KeyBinding::new(KEYS[0], CopyPath, None)), [(false, true, true, false, "c".to_string())]);
+        assert_eq!(keys(KeyBinding::new(KEYS[1], CopyRelativePath, None)), [(false, true, true, false, "r".to_string())]);
+        assert!(!["cmd-alt-c", "cmd-shift-c", "cmd-ctrl-c"].contains(&KEYS[0]));
     }
     /// Vim 编辑模式's switch: ⌘⇧J, Ctrl+Shift+J on PCs, apart from 复制为 Markdown's Ctrl+Shift+M.
     #[test]
@@ -332,6 +360,9 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "ToggleFullScreen" => (0, "进入 / 退出全屏", "Enter / exit full screen"),
         "OpenSettings" => (0, "打开设置", "Open Settings"),
         "ToggleSidebar" => (0, "展开 / 收起侧栏", "Show / hide sidebar"),
+        "RevealInSidebar" => (0, "在侧栏中显示", "Reveal in sidebar"),
+        "CopyPath" => (1, "复制路径", "Copy path"),
+        "CopyRelativePath" => (1, "复制相对路径", "Copy relative path"),
         "ToggleFocus" => (1, "进入 / 退出专注模式", "Enter / exit Focus Mode"),
         "ToggleDarkMode" => (0, "切换深色 / 浅色", "Toggle dark mode"),
         "GoBack" => (0, "后退", "Back"),
@@ -414,6 +445,7 @@ fn migrate_quick_switch(custom: &mut BTreeMap<String, String>, quick_hotkey: boo
 fn default_key(s: &Shortcuts, id: &str) -> String {
     if id == "global" { return GLOBAL_DEFAULT.into(); }
     if id == LAST_ID { return LAST_DEFAULT.into(); }
+    if id == TOGGLE_ID { return TOGGLE_DEFAULT.into(); }
     if id.ends_with("::NewDoc") { return if cfg!(not(target_os = "macos")) { "ctrl-n" } else { "cmd-n" }.into(); }
     s.base.iter().find(|b| b.action().name() == id).map(|b| b.keystrokes().iter().map(unparse).collect::<Vec<_>>().join(" ")).unwrap_or_default()
 }
@@ -438,7 +470,7 @@ pub fn rows(cx: &App) -> Vec<(String, String, String)> {
         }
     }
     rows.sort_by_key(|r| r.0);
-    [("global".to_string(), tr("全局快速新建笔记窗口", "Quick note from anywhere").to_string(), global_key()), (LAST_ID.to_string(), tr("打开上次使用的文档", "Open last used document").to_string(), key_of(cx, LAST_ID))]
+    [("global".to_string(), tr("全局快速新建笔记窗口", "Quick note from anywhere").to_string(), global_key()), (LAST_ID.to_string(), tr("打开上次使用的文档", "Open last used document").to_string(), key_of(cx, LAST_ID)), (TOGGLE_ID.to_string(), tr("显示 / 隐藏 Quiet", "Show / hide Quiet").to_string(), key_of(cx, TOGGLE_ID))]
         .into_iter().filter(|_| cfg!(target_os = "macos"))
         .chain(rows.into_iter().map(|(_, id, t, k)| (id, t, k))).collect()
 }
@@ -510,12 +542,16 @@ fn change(id: &str, key: Option<String>, cx: &mut App) -> anyhow::Result<()> {
         if id != LAST_ID {
             anyhow::ensure!(!overlaps(&parsed, &sequence(last)?), tr("与全局打开上次文档的快捷键冲突，请先修改那一项", "Change the shortcut for opening the last document first"));
         }
+        let toggle = s.custom.get(TOGGLE_ID).map(String::as_str).unwrap_or(TOGGLE_DEFAULT);
+        if id != TOGGLE_ID {
+            anyhow::ensure!(!overlaps(&parsed, &sequence(toggle)?), tr("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Change the shortcut for showing and hiding Quiet first"));
+        }
     }
     for other in conflicts(s, id, &key) { custom.insert(other, String::new()); }
     // Empty means explicitly unbound, rather than falling back to the default.
     store(&mut custom, id, &key, &default_key(s, id));
     let old = stored(&s.custom, id, &default_key(s, id));
-    let set = |key: &str, cx: &mut App| match id { "global" => crate::quick_note::set_hotkey(key, cx), LAST_ID => crate::quick_note::set_last_hotkey(key, cx), _ => Ok(()) };
+    let set = |key: &str, cx: &mut App| match id { "global" => crate::quick_note::set_hotkey(key, cx), LAST_ID => crate::quick_note::set_last_hotkey(key, cx), TOGGLE_ID => crate::quick_note::set_toggle_hotkey(key, cx), _ => Ok(()) };
     // a global key is registered while it has one, let go when cleared
     set(&key, cx)?;
     if let Err(e) = write(&custom) { let _ = set(&old, cx); return Err(e); }
@@ -566,6 +602,8 @@ impl Workspace {
         for other in conflicts(&defaults, "global", &global_key) { custom.insert(other, String::new()); }
         let last_key = custom.get(LAST_ID).map(String::as_str).unwrap_or(LAST_DEFAULT).to_string();
         for other in conflicts(&defaults, LAST_ID, &last_key) { custom.insert(other, String::new()); }
+        let toggle_key = custom.get(TOGGLE_ID).map(String::as_str).unwrap_or(TOGGLE_DEFAULT).to_string();
+        for other in conflicts(&defaults, TOGGLE_ID, &toggle_key) { custom.insert(other, String::new()); }
         match write(&custom) {
             Ok(()) => { cx.global_mut::<Shortcuts>().custom = custom; self.shortcut_error = None; }
             Err(e) => self.shortcut_error = Some((String::new(), e.to_string())),
@@ -666,8 +704,9 @@ impl Workspace {
         // The system-wide shortcuts, laid out as the rest: a cleared key is off (not registered).
         let global = global_key();
         let last = key_of(cx, LAST_ID);
+        let toggle = key_of(cx, TOGGLE_ID);
         let matches = |zh: &str, en: &str, key: &str| q.is_empty() || [zh.to_lowercase(), en.to_lowercase(), key.to_lowercase()].iter().any(|s| s.contains(&q));
-        let show_global = cfg!(target_os = "macos") && (matches("快速新建笔记", "Quick note", &pretty(&global)) || matches("打开上次使用的文档", "Open last used document", &pretty(&last)));
+        let show_global = cfg!(target_os = "macos") && (matches("快速新建笔记", "Quick note", &pretty(&global)) || matches("打开上次使用的文档", "Open last used document", &pretty(&last)) || matches("显示 / 隐藏 Quiet", "Show / hide Quiet", &pretty(&toggle)));
         let empty = empty && !show_global;
         let global_row = |id: &'static str, n: u32, title: &'static str, key: String, default: &'static str, cx: &mut Context<Self>| {
             let recording = self.shortcut_recording.as_deref() == Some(id);
@@ -687,6 +726,8 @@ impl Workspace {
         let global_group = crate::settings::group("shortcuts-global", Some(tr("全局", "Global")), vec![
             global_row("global", 1, tr("快速新建笔记", "Quick note"), global, GLOBAL_DEFAULT, cx),
             global_row(LAST_ID, 2, tr("打开上次使用的文档", "Open last used document"), last, LAST_DEFAULT, cx),
+            // #408: brings Quiet to the front, or hides it when it is in front; no key by default.
+            global_row(TOGGLE_ID, 3, tr("显示 / 隐藏 Quiet", "Show / hide Quiet"), toggle, TOGGLE_DEFAULT, cx),
         ]);
         div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
             .children(general_error.map(|e| div().px(px(4.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e)))
