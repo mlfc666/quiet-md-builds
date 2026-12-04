@@ -4324,7 +4324,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_md"
-version = "0.2.1"
+version = "0.2.1-daily.20261204"
 dependencies = [
  "anyhow",
  "async-lock",
