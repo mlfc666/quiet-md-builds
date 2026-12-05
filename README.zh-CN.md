@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · 简体中文 · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a>
+  <a href="README.md">English</a> · 简体中文 · <a href="docs/readme/README.zh-TW.md">繁體中文</a> · <a href="docs/readme/README.ja.md">日本語</a> · <a href="docs/readme/README.ko.md">한국어</a> · <a href="docs/readme/README.es.md">Español</a> · <a href="docs/readme/README.fr.md">Français</a>
 </p>
 
 <p align="center">
@@ -39,11 +39,11 @@
 </p>
 
 > [!NOTE]
-> Quiet 目前是 **Beta 版本**，还在快速迭代。遇到 bug 或有想法，欢迎[提 issue](https://github.com/s1dashu/quiet-md/issues)，更欢迎直接提 PR，一起把它打磨好。
+> Quiet 目前是 **Beta 版本**，还在快速迭代。遇到 bug 或有想法，欢迎[提 issue](https://github.com/s1dashu/quiet-md/issues)。目前更推荐提 issue 而不是 PR：我们审核 PR 的精力有限。
 
 ## 为什么是 Quiet
 
-**📁 笔记就是普通文件。** 没有账号，没有云端，默认不联网（以下除外：可选的更新检查；应用和命令行工具 `quiet` 每天发送一次匿名使用次数，只有计数，例如应用打开了几次，可在「设置 › 通用 › 匿名使用统计」关闭；白板第一次用到中日韩手写字体、或者你选择可下载的文档字体时，会下载对应的字体文件）。侧栏里的每个文件夹都是磁盘上真实的文件夹，每篇笔记都是一个以标题命名的文件：Markdown 是 `.md`，富文本文档是 `.xml`。用 iCloud、Git 或任何同步工具都行；哪天不用 Quiet 了，文件也还在原地。
+**📁 笔记就是普通文件。** 没有账号，没有云端，默认不联网（以下除外：可选的更新检查；应用和命令行工具 `quiet` 每天发送一次匿名使用次数，只有计数，例如应用打开了几次，可在「设置 › 网络与隐私 › 匿名使用统计」关闭；白板第一次用到中日韩手写字体、或者你选择可下载的文档字体时，会下载对应的字体文件）。侧栏里的每个文件夹都是磁盘上真实的文件夹，每篇笔记都是一个以标题命名的文件：Markdown 是 `.md`，富文本文档是 `.xml`。用 iCloud、Git 或任何同步工具都行；哪天不用 Quiet 了，文件也还在原地。
 
 **⚡ 原生，而且快。** 整个界面由 Rust 和 [GPUI](https://www.gpui.rs/) 直接用 GPU 绘制，不是 Electron，也不是网页套壳。在一篇 100 万字的笔记里打字，每帧约 5 ms；120 Hz 屏幕给每帧的时间是 8.3 ms。
 
@@ -57,7 +57,7 @@
   <img src="docs/images/readme-write.webp" width="100%" alt="Quiet 里打开的一篇长笔记，有标题、行内公式和一张离子浓度表。">
 </p>
 
-标题、列表、待办、引用、高亮块、分栏、可合并单元格的表格、带语法高亮的代码、LaTeX 公式、图片、附件和封面。边写边用 Markdown 快捷输入，其余的都在 `/` 菜单里。提及另一篇笔记就能链接过去，对方会列出反向引用。数据库用单选、日期、数字、公式、查找引用、关联等字段记录信息，视图可以筛选、排序、分组，「笔记」列的每一格都是一篇真实的笔记。「…」菜单里有专注模式、打字机模式和段落聚焦，「显示」›「放大」只放大正文。
+标题、列表、待办、引用、高亮块、分栏、可合并单元格的表格、带语法高亮的代码、LaTeX 公式、图片、附件和封面。边写边用 Markdown 快捷输入，其余的都在 `/` 菜单里。提及另一篇笔记就能链接过去，对方会列出反向引用。数据库用单选、日期、数字、公式、查找引用、关联等字段记录信息，视图可以筛选、排序、分组，「笔记」列的每一格都是一篇真实的笔记。「…」菜单里有专注模式和打字机模式，⌘⇧F 打开段落聚焦，「显示」›「放大」只放大正文。
 
 ### 画
 
@@ -83,7 +83,7 @@
 - **快捷键**：按 `⌘ /` 查看全部快捷键，每一个都能改，也能清除。在 Windows 和 Linux 上，Ctrl 代替 ⌘，Alt 代替 ⌥。
 - **命令行和 Agent**：随应用附带的命令行工具 `quiet` 让 Claude Code、Codex 等 AI Agent 读写你的文档库，和你用的是同一个引擎。「设置 › Agent」给出一句话发给 Agent，它会自己装好；macOS 上一键安装命令行工具。详见[英文 README](README.md#work-with-agents)。
 - **语言**：英文、简体中文、繁体中文、日文、韩文、西班牙文、法文、阿拉伯文和土耳其文。阿拉伯文正确连写，从右往左排。
-- **清理**：「设置 › 文档库」能找出已经没有笔记在用的图片和文件，确认后才移出。
+- **清理**：「设置 › 同步」里每个文件夹的 ⋯ 菜单能找出已经没有笔记在用的图片和文件，确认后才移出。
 - **更新**：新版本在应用内安装，安装前会校验签名。自动检查可以关闭。
 
 ## 路线图
@@ -120,7 +120,7 @@
 | **Linux**（x86_64，实验性） | [quiet-md-x86_64.AppImage](https://download.quiet.md/latest/quiet-md-x86_64.AppImage) | glibc 2.35 及以上（Ubuntu 22.04 及更新） |
 | **macOS**（Intel） | [quiet-md-macos-x86_64.dmg](https://download.quiet.md/latest/quiet-md-macos-x86_64.dmg) | macOS 13 及以上 |
 
-- **macOS**：打开 `.dmg`，把 Quiet 拖到旁边的「应用程序」快捷方式上，再从「应用程序」打开。应用和磁盘映像都已签名并通过 Apple 公证。Releases 页面上的 `.zip` 是同一个应用，供应用内更新下载。
+- **macOS**：打开 `.dmg`，把 Quiet 拖到旁边的「应用程序」快捷方式上，再从「应用程序」打开。应用和磁盘映像都已签名并通过 Apple 公证。Releases 页面上的 `.zip` 是同一个应用，供应用内更新下载。也可以用 Homebrew 安装：`brew install --cask quiet-md`（同时把 `quiet` 放进 PATH）。
 - **Windows**：运行安装程序，默认只装到当前用户目录，卸载不会删除笔记。如果首次运行出现 SmartScreen 提示，点「更多信息 → 仍要运行」即可。
 - **Linux**（实验性）：`chmod +x quiet-md-*.AppImage` 后直接运行；没有 FUSE 时加 `--appimage-extract-and-run`。AppImage 从 0.1.10 起支持应用内更新；更早的 Linux 版本需先手动安装本版。目前只在 Omarchy（Wayland）上做过交互测试，详见 [Linux 说明](CONTRIBUTING.md#linux-experimental)。
 
@@ -150,7 +150,7 @@
 
 ## 贡献者
 
-感谢每一位参与 Quiet 的人。欢迎提 issue 和 PR，构建、测试和代码约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+感谢每一位参与 Quiet 的人。欢迎提 issue，目前更推荐 issue 而不是 PR。构建、测试和代码约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
@@ -162,15 +162,9 @@
 
 ## 近期更新
 
+- **0.2.3**（12 月 5 日）：修复桌面版无法用 Google 登录同步的问题（0.2.2 中登录会失败）。
+- **0.2.2**（12 月 5 日）：多端同步（测试版）、Vim 模式、拼音搜索、两端对齐和首行缩进、文件夹各自的排序、全键盘操作，Mermaid 图表回归；空闲时几乎不占 CPU；Markdown 和 Obsidian 库的兼容性大幅提升。
 - **0.2.1**（12 月 1 日）：应用改名为 Quiet，大文档库更省内存、更流畅，并修复了 0.2.0 之后大家反馈的问题。
-  - **改名 Quiet**：macOS 上是 Quiet.app，quiet.md 是官网。应用内更新会把旧的 quiet.md.app 换成 Quiet.app，旧的那份移到废纸篓；Windows 的快捷方式改名，安装位置不变。文档库、设置和 `quiet` 命令行都不受影响。
-  - **更省内存、更流畅**：1.5 万篇笔记的大文档库开两个窗口，内存从约 935 MB 降到约 330 MB。空闲时 CPU 不再被占着，文件夹页的列表只画看得见的行；悬停文件夹卡片、打开页面、窗口切换和打开大数据库都更快。
-  - **编辑**：从正文左右两侧的空白处按住拖动，可以框选多个块；按住 ⌘ 滚动滚轮或在触控板上捏合，可以缩放正文（Windows 和 Linux 上是 Ctrl+滚轮）；`/` 菜单在中文输入法还没上屏时就开始筛选，也认拼音，打 `/biao` 就能找到「表格」。
-  - **复制粘贴**：复制的内容在三个平台上都带格式，粘到飞书、Word、浏览器保留格式；单独复制的一张图片可以直接粘进豆包、WorkBuddy、微信和飞书的输入框。
-  - **Markdown**：脚注和 `> [!tip]` 这类提示块能正常显示，并原样保存；Obsidian 带 `|宽度` 的图片能显示；表格设置过的列宽重新打开后还在；Obsidian 风格的文件里不再多出空行。
-  - **文件夹和侧栏**：置顶和顶层文件夹可以拖动排序；标题按访达的方式排序（「第 2 章」排在「第 10 章」前面）；点开一项不会让列表当场重排；在访达里新建或清空的文件夹会显示出来；文件夹的菜单里有「在新窗口中打开」。
-  - **安全**：链接只用浏览器、邮件或 VS Code 打开；表格附件只打开文档库里的文件，能运行的附件（应用、脚本、安装程序）改为在访达里显示。
-  - **其他修复**：外部程序改写文档前先存一个版本，可以找回（#488）；中文输入法组字时删空内容不再崩溃（#505）；没调过宽度的表格跟随正文宽度（#485）。
 - **0.2.0**（11 月 28 日）：文件夹成为最上层，不再有单独的主页；界面换成参照 shadcn/ui 的统一设计系统；数据库正式开放；新增专注、打字机和段落聚焦三种写作模式；能让 AI Agent 使用的命令行工具 `quiet`；更清晰的深色模式；文档库升级到 FORMAT 6。
 - **0.1.14**（11 月 22 日）：查找替换支持正则表达式；Obsidian 的 `[[双链]]` 可以点击跳转；新增土耳其语界面，阿拉伯语从右往左排版；可以选择界面和文档字体，清理没有用到的图片和文件；大文档库搜索和批量删除更快。
 - **0.1.13**（11 月 17 日）：新增画板，按 Excalidraw 移植，可以插在文档里或直接打开 `.excalidraw` 文件；每篇文档都有版本历史；新增法语和阿拉伯语界面；复制为 Markdown；从网页粘贴的图片存进文档库。

@@ -1,5 +1,7 @@
 #![recursion_limit = "512"]
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+// std calls that panic in a browser (clippy.toml); natively web_time is std, so only here.
+#![cfg_attr(target_family = "wasm", deny(clippy::disallowed_methods))]
 
 pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
 
@@ -17,6 +19,7 @@ mod assets;
 mod changelog;
 mod guides;
 mod clipboard;
+mod cloud;
 #[cfg(feature = "devtools")]
 mod devtools;
 /// Without the `devtools` feature (release builds) nothing reads FDL_SCRIPT;
@@ -27,6 +30,7 @@ mod devtools {
     pub fn scripted() -> bool { crate::selftest::active() }
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
     pub fn opened(_: &mut gpui::Window, _: &mut gpui::App) {}
+    pub fn parked(options: gpui::WindowOptions, _: &gpui::App) -> gpui::WindowOptions { options }
     pub fn take_pick() -> Option<Vec<std::path::PathBuf>> { None }
     pub fn file_drag() -> bool { false }
     pub fn rows_begin(_: &gpui::Window) {}
@@ -35,9 +39,14 @@ mod devtools {
     pub fn frame_begin() {}
     pub fn frame_probe() -> Option<gpui::AnyElement> { None }
     pub fn span(_: &'static str) -> Option<()> { None }
+    pub fn parks() -> bool { false }
+    pub fn hide_cursor(cx: &mut gpui::App) { cx.hide_cursor_until_mouse_moves(); }
+    pub fn before_windows() {}
 }
 mod design;
+mod disk_watch;
 mod docinfo;
+mod copy_path;
 mod docmenu;
 mod editor;
 mod highlight;
@@ -50,15 +59,22 @@ mod modes;
 mod typewriter;
 mod zoom;
 mod import_sources;
+mod nav_history;
 #[cfg(target_os = "macos")]
 mod native_header;
 #[cfg(not(target_os = "macos"))]
 #[path = "native_header_fallback.rs"]
 mod native_header;
+mod mermaid;
 mod on_top;
 mod focus;
+mod regions;
+mod tree_keys;
+mod page_keys;
 mod printing;
 mod search;
+mod phone;
+mod phone_nav;
 mod siyuan;
 #[cfg(not(target_family = "wasm"))]
 mod selftest;
@@ -71,6 +87,8 @@ mod sidebar;
 mod local_files;
 mod loading;
 mod local_folders;
+#[cfg(any(windows, target_os = "linux", test))]
+mod single_instance;
 mod sidebar_drag;
 mod sidebar_drop;
 mod folder_card;
@@ -84,6 +102,12 @@ mod themes;
 mod fonts;
 mod font_classes;
 mod font_downloads;
+#[cfg(target_os = "ios")]
+mod url_session;
+#[cfg(target_os = "ios")]
+mod ios_auth;
+#[cfg(target_os = "ios")]
+mod ios_apple;
 mod gallery;
 mod shortcuts;
 #[allow(dead_code, unused_imports)]
@@ -103,6 +127,8 @@ mod update;
 mod usage;
 #[cfg(target_family = "wasm")]
 mod web;
+#[cfg(target_family = "wasm")]
+mod web_state;
 
 use fdl_core::{docxml, lang, markdown, model, palette, paste, store, time, whiteboard};
 
@@ -169,11 +195,23 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
 
 /// The main window, at `at` or else the remembered spot.
 pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) {
-    let options = main_window_options(scripted, at, cx);
+    let options = devtools::parked(main_window_options(scripted, at, cx), cx);
     cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
         selftest::start(window, cx);
         cx.new(|cx| app::Workspace::new(window, cx))
+    })
+    .expect("open window");
+}
+
+/// A main window that isn't shown, to take Markdown files from outside the library: each opens in a
+/// window of its own and this one closes, so opening a file from the Finder brings up that file
+/// alone (#523).
+pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
+    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
+    // A script plays in the window that shows (`devtools::opened`, or this one once it does): this one may close unseen.
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
     })
     .expect("open window");
 }
@@ -191,12 +229,15 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     for r in moved { changelog::migrated(&r); }
     // The top-level folder in front brings its own look (W21).
     settings::top_switched(cx);
-    // The web build has no global shortcut to register.
-    if !scripted && !cfg!(target_family = "wasm") { quick_note::install(cx); }
+    // The web build has no global shortcut to register; a scripted run takes ⌘⇧N but registers none.
+    if !cfg!(target_family = "wasm") { quick_note::install(cx, !scripted); }
     app::set_menus(cx);
     update::init(cx);
+    cloud::init(cx);
     usage::init(cx);
-    open_main_window(scripted, None, cx);
+    devtools::before_windows();
+    // Started to open Markdown files: they may all be outside the library, each in a window of its own (#523).
+    if incoming.only_markdown() { open_main_window_for_files(scripted, cx) } else { open_main_window(scripted, None, cx) }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
@@ -222,6 +263,7 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
     app::bind_keys(cx);
+    regions::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);
@@ -241,12 +283,24 @@ fn main() {
     // the design system's 组件库 panel alone: no library, no main window (src/gallery)
     if gallery::wanted() { return gallery::run(); }
     let scripted = devtools::scripted();
+    // Markdown files opened from the Finder or the command line are edited in place.
+    let incoming = local_files::Incoming::from_args();
+    // Windows and Linux start a copy for each file opened: the one running takes them (#436).
+    #[cfg(any(windows, target_os = "linux"))]
+    if !scripted {
+        if single_instance::hand_over(&incoming.handoff()) { return }
+        single_instance::listen();
+    }
     // No single-instance guard: copies may share a library (builds tested
-    // side by side). `Store` rereads an index another copy rewrote before
-    // writing its own, and `guides` seeds a new library only once.
+    // side by side; only files opened go to one running, `single_instance`).
+    // `Store` rereads an index another copy rewrote before writing its own,
+    // and `guides` seeds a new library only once.
     // The store asks the system whether a library is in iCloud through this.
     #[cfg(target_os = "macos")]
     store::set_ubiquity_probe(import_sources::ubiquitous);
+    // Other devices' conflict notes name this one "iPhone" / "iPad", not "iOS 15df".
+    #[cfg(target_os = "ios")]
+    if let Some(m) = ios_auth::device_model() { store::set_device_name(&m) }
     let root = store::Store::legacy_dir();
     let fixed = std::env::var_os("QUIET_MD_HOME").is_some();
     logging::write(&format!("library {}", root.display()));
@@ -260,8 +314,10 @@ fn main() {
     // opening the top-level folders (the guides come in the current format,
     // so a new library has nothing to upgrade) run beside GPUI's own
     // start-up, which takes longer; `start` waits for them.
-    let seed = (fixed || !existed) && (!scripted || selftest::active());
-    let first = !existed && !scripted && !fixed;
+    // iOS holds only the account's cloud folders (`cloud::sync_first`): no library of its own, no guides.
+    let local = !cloud::sync_first() || fixed;
+    let seed = local && (fixed || !existed) && (!scripted || selftest::active());
+    let first = local && !existed && !scripted && !fixed;
     let chinese = seed && settings::prefs().lang() == settings::Lang::Zh;
     let opening = std::thread::spawn(move || {
         if seed && let Err(err) = guides::initialize(&root, chinese) {
@@ -273,13 +329,17 @@ fn main() {
         tops
     });
     let app = gpui_platform::application().with_assets(assets::Assets);
-    // Markdown files opened from the Finder or the command line are edited in place.
-    let incoming = local_files::Incoming::from_args();
     let urls = incoming.clone();
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay
     // available); clicking the Dock icon then brings the main window back.
-    app.on_reopen(|cx| if cx.windows().is_empty() { open_main_window(false, None, cx); });
+    // A file opened from the Finder may come with the reopen: a moment later it has its window (#523).
+    app.on_reopen(|cx| {
+        cx.spawn(async |cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            cx.update(|cx| if cx.windows().is_empty() { open_main_window(false, None, cx) });
+        }).detach();
+    });
     app.run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         set_app_icon();

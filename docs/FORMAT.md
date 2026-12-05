@@ -32,6 +32,8 @@ Quiet.md/
     └── before-folders-4/   Pre-migration layout backup, removed after 30 days
 ```
 
+A document's right-click menu converts it between the two formats (`Store::convert`). The new file takes the old one's name, with a numbered suffix if that name is taken, and keeps the document's ID, so its place, settings and history stay with it. The old body is saved as a version and the old file goes to the trash as a separate page. Mentions, links and `[[…]]` naming the old file follow it to the new one, as for a rename. A folder's own document (`Plan/Plan.xml`) stays DocxXML; its child pages can each be converted on their own. Before converting to Markdown, the app lists what the file can't keep (`markdown::losses`, checked against what the writer and reader actually do). Going the other way, it warns if the file has front matter.
+
 The scanner recursively finds the files a folder shows (below), including files added in Finder. It skips names beginning with a dot, including `.quiet`, `.assets`, `.git` and `.obsidian`. Window dimensions belong to the device and live in local application data. Standalone whiteboards use official Excalidraw JSON and take their title from the filename. Older versions skip this extension. The write lock allows multiple app instances. It is local to the computer, in the application data folder (`quiet-md/locks/<library id>.lock`, the id in `format.json`, so every copy of the app and the CLI opening the folder share it), and is held briefly for each write: a lock inside the library would only sync to other devices and lock nothing there. A FORMAT 4 library also takes `.quiet/.lock`, which older versions use.
 
 ### What a folder shows
@@ -201,6 +203,14 @@ A Markdown page is written as standard Markdown (`markdown::write_file`): one bl
 - **A line break inside a block** (Shift + Enter) is `<br>`; `<br/>` and `<br />` read the same.
 - **Text that would read as one of these** is escaped: a paragraph saying `&nbsp;` is `\&nbsp;`, `&#32;` in text is `\&#32;`, `<br>` is `\<br>`.
 
+**An edited block keeps how the file wrote it.** A block that did change is written in standard form, then given back what the file had where that reads the same (`markdown::as_written`): the list marker of each line (`*`, `+`, `1)`, `[X]`), tabs for nesting, a `~~~` fence and the language name as written (an unknown one, such as `dataview`, unchanged), quote lines without `>` blank lines, a table's alignment row. Of the escapes standard form adds, only the ones the reader needs stay (`least_escaped`, judged by reading the result back); escapes the author wrote stay too. Text at the start of a line that would open a block (`1.`, `#`, `-`, `>`) is escaped. The result is read back before it is written; if it does not read as the document, the edited blocks are written fully escaped, and only then is the whole file written in standard form — not even then where standard form misreads too, so untouched lines are never given up for a form that is wrong anyway.
+
+In a file, `~x~` is text (pasted Markdown still reads it as a strikethrough), a heading has at most six `#`, and a fence label names a language only by its exact name or alias.
+
+**In an Obsidian vault** (a folder above the file holds `.obsidian/`), `.obsidian/app.json` is read, never written:
+- `alwaysUpdateLinks: false`: renaming or moving a page does not rewrite the `[[…]]` links and `![[…]]` embeds that name it; otherwise both are rewritten.
+- `attachmentFolderPath`, `useMarkdownLinks`, `newLinkFormat`: a library picture or file a Markdown file in the vault uses is copied, when the file is saved, to the attachment folder (a pasted picture named `Pasted image YYYYMMDDHHMMSS`, a clash numbered ` 1`), and linked as `![[…]]` or `![](…)` by the shortest unique path, from the vault's top, or from the file, as the vault is set. A picture without a caption is linked that way too when its block changes.
+
 Reading, `&#…;` and `&#x…;` anywhere in a line are the characters they name. Older builds read these lines as the text they spell (`&nbsp;`, `&#32;`, `<br>`); the library layout is unchanged, so `store::FORMAT` is too.
 
 ## DocxXML
@@ -226,9 +236,10 @@ DocxXML is Feishu/Lark's XML document format. The canonical representation of ev
 These constructs extend DocxXML. Other tools may treat them as unknown elements or attributes.
 
 - `<countdown duration start-time notify color timing/>` stores a countdown. Cloud countdowns are widgets outside DocxXML.
-- A Mermaid diagram is a code block, `<pre lang="mermaid"><code>…</code></pre>`, so its source survives in any tool and Markdown export writes a ```` ```mermaid ```` fence. Quiet shows it as a code block for now; `view="code"` (the block shows its code rather than a diagram) is read and written unchanged, for a future renderer.
+- A Mermaid diagram is a code block, `<pre lang="mermaid"><code>…</code></pre>`, so its source survives in any tool and Markdown export writes a ```` ```mermaid ```` fence. Quiet draws the diagram; `view="code"` keeps showing the code instead.
 - `<time … is-whole-day="true">` stores an all-day reminder. The model has `isWholeDay`, but the original XML has no equivalent attribute. Without it, a reminder at 23:59 local time also counts as all-day.
 - Local images and attachments use `path="…"` where the cloud uses `token` / `href`. A video or file is represented by `<figure><source path=… name=…/></figure>`.
+- A table caption is the plain-text line in `<table caption="…">`, shown above the table. The cloud format has no table caption; a table without one writes no attribute, so older files read and write the same bytes.
 
 - An embedded whiteboard uses `<whiteboard type="excalidraw" height="360">{"elements":[…],"files":{…}}</whiteboard>`. Its body is XML-escaped scene JSON with one element per line, stable key order (`board/json.rs`) and deleted elements omitted. The height is the on-page height. On read, `board/restore.rs` repairs the scene. Unreadable JSON and other types (e.g. Feishu's `type="blank"`) are preserved verbatim as unknown elements.
 
@@ -242,7 +253,7 @@ These constructs extend DocxXML. Other tools may treat them as unknown elements 
 Each file in `.quiet/history/<id>/` contains the on-disk body **before** a save, stored verbatim. Filenames use a 13-digit millisecond timestamp, a hyphen, an eight-digit UUID suffix and the XML or Markdown extension. Fixed-width timestamps sort lexically and UUIDs avoid collisions between devices. A named version has an adjacent `<snapshot-filename>.name` (one plain-text line, up to 40 characters). Clearing the name removes the sidecar. The directory is the index.
 
 - **Capture.** After writing a new body, `Store::save_now` snapshots the previous on-disk text. Identical content is skipped. The five-minute interval spaces only a library's own saves of one editing session (the text it replaces is one it wrote itself): a text it read — opened, written by another device, program or older build — is always kept. Everything else that rewrites a body keeps what it replaces first, whatever the interval: an external revision an open editor takes in, links rewritten for a move or rename, a title changed from the sidebar or its undo, a page back from the trash, and edits given up after a failed save. Leaving a document (or quitting) keeps what the library wrote last, so the text on disk is in the history too when something outside the app replaces it. Save Current Version bypasses the interval but still deduplicates identical text. Snapshot failures log warnings while the document save succeeds.
-- **Retention.** Keep 20 per document by default, configurable from 1 to 30 in Settings › Library. After each write, also enforce a 200 MiB cap across `.quiet/history/`, evicting oldest first.
+- **Retention.** Keep 20 per document by default, configurable from 1 to 30 in Settings › Editing. After each write, also enforce a 200 MiB cap across `.quiet/history/`, evicting oldest first.
 - **Trash.** `delete` moves each file, including name sidecars, to `.quiet/history-trash/<id>/`. `restore` moves them back. Purging or 30-day trash expiry permanently deletes them. Retention and budget eviction remove the matching name file too.
 - **Naming.** Hover a drawer entry to name it. The named-only filter finds milestones among automatic snapshots.
 - **Restore.** Force a snapshot of the current disk content before saving the historical body through the normal editor path, so a restore can itself be reversed. Save a Copy creates a new document ID and puts the version name or time in the title, e.g. “Product notes (First draft)”.

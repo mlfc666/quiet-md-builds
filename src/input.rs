@@ -177,7 +177,7 @@ impl Focusable for TextField {
 impl TextField {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         TextField {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             sel: 0..0,
             reversed: false,
@@ -256,6 +256,15 @@ impl TextField {
         cx.notify();
     }
 
+    /// Put the caret after the last character (a rendered caption opening its
+    /// source has no click position to map).
+    pub(crate) fn caret_to_end(&mut self, cx: &mut Context<Self>) {
+        self.sel = self.text.len()..self.text.len();
+        self.reversed = false;
+        self.marked = None;
+        cx.notify();
+    }
+
     /// Selects `r` (byte offsets, clamped; a caret when empty).
     pub fn select_range(&mut self, r: Range<usize>, cx: &mut Context<Self>) {
         let (a, b) = (r.start.min(self.text.len()), r.end.min(self.text.len()));
@@ -269,6 +278,11 @@ impl TextField {
 
     /// The selection (byte offsets; empty: the caret).
     pub fn selection(&self) -> Range<usize> { self.sel.clone() }
+
+    /// What is typed, without what an input method is still composing (the letters of 拼音
+    /// before a word is chosen): what a list filters by, so it holds still while a word is
+    /// picked (#563).
+    pub fn query(&self) -> std::borrow::Cow<'_, str> { without_marked(&self.text, self.marked8()) }
 
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
@@ -586,6 +600,11 @@ fn range8(s: &str, r: &Range<usize>) -> Range<usize> {
     from16(s, r.start).min(e)..e
 }
 
+/// `s` without the composition `marked` (live, from `live_marked`).
+fn without_marked(s: &str, marked: Option<Range<usize>>) -> std::borrow::Cow<'_, str> {
+    match marked { Some(r) if !r.is_empty() => format!("{}{}", &s[..r.start], &s[r.end..]).into(), _ => s.into() }
+}
+
 /// The composition still in the text: a stale one (the text changed under it) reads as none.
 pub(crate) fn live_marked(s: &str, marked: Option<Range<usize>>) -> Option<Range<usize>> { marked.filter(|r| clamp_range(s, r.clone()) == *r) }
 
@@ -708,9 +727,12 @@ impl Render for TextField {
             caret: Some(self.cursor()),
             caret_row_end: false,
             fit_content: false,
+            inert: false,
             marked: self.marked8(),
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
+            block_caret: false,
+            line_select: false,
             highlight: None,
             found: vec![],
             eq_counter: 0,
@@ -767,7 +789,7 @@ impl Render for TextField {
                     move |bounds, _, window, cx| {
                         window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                         if pointer_hidden {
-                            cx.hide_cursor_until_mouse_moves();
+                            crate::devtools::hide_cursor(cx);
                             let e = entity.clone();
                             window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
                                 if phase == DispatchPhase::Bubble {
@@ -815,6 +837,18 @@ mod tests {
         // a new step: the redo is gone
         h.remember(at("改过了"), 0, false);
         assert_eq!(h.step(false, at("")), None);
+    }
+
+    /// #563: a list filters by what is typed, not the 拼音 still being composed after it.
+    #[core::prelude::v1::test]
+    fn the_query_leaves_out_the_composition() {
+        let (mut text, mut sel, mut marked) = ("笔记".to_string(), 6..6, None);
+        for n in 1..=3 {
+            (sel, marked) = compose(&mut text, &sel, marked, None, &"xia"[..n], Some(n..n));
+        }
+        assert_eq!(text, "笔记xia");
+        assert_eq!((without_marked(&text, live_marked(&text, marked)).as_ref(), sel), ("笔记", 9..9));
+        assert_eq!(without_marked(&text, None), "笔记xia");
     }
 
     /// #505: 「xia」 composing, the field emptied under it (⌘X, Backspace…), then the input method

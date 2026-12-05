@@ -93,8 +93,8 @@ fn new_window_size(document: bool, opener: Option<Opener>, main: [f32; 2], quick
 
 /// `document` in a window of its own (`None`: a new quick note).
 pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut App) {
-    let stored = cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().quick_note_size);
-    let main = cx.try_global::<Sizes>().and_then(|s| s.main).unwrap_or_else(|| { let s = main_window_size(cx); [f32::from(s.width), f32::from(s.height)] });
+    let stored = cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().quick_note_size).and_then(sane);
+    let main = cx.try_global::<Sizes>().and_then(|s| s.main).and_then(sane).unwrap_or_else(|| { let s = main_window_size(cx); [f32::from(s.width), f32::from(s.height)] });
     let remembered = new_window_size(document.is_some(), opener, main, cx.try_global::<Sizes>().and_then(|s| s.quick).or(stored));
     let mut previous = None;
     let handles = cx.try_global::<QuickWindows>().map(|w| w.0.clone()).unwrap_or_default();
@@ -106,9 +106,13 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         }
     }
     cx.set_global(QuickWindows(alive));
-    let display = previous.as_ref().and_then(|(_, d)| d.clone()).or_else(|| cx.primary_display());
-    let mut bounds = Bounds::centered(display.as_ref().map(|d| d.id()), size(px(remembered[0].max(480.)), px(remembered[1].max(480.))), cx);
-    if let Some(display) = display {
+    let wanted = size(px(remembered[0].max(480.)), px(remembered[1].max(480.)));
+    // A scripted window opens parked (`devtools::parked`): the display a parked window is on says
+    // nothing about the size this one gets (it would be fitted to it), nor where to cascade it.
+    let parked = crate::devtools::parks();
+    let display = if parked { cx.primary_display() } else { previous.as_ref().and_then(|(_, d)| d.clone()).or_else(|| cx.primary_display()) };
+    let mut bounds = Bounds::centered(display.as_ref().map(|d| d.id()), wanted, cx);
+    if let Some(display) = display.filter(|_| !parked) {
         let screen = display.visible_bounds();
         bounds.size.width = bounds.size.width.min(screen.size.width - px(32.));
         bounds.size.height = bounds.size.height.min(screen.size.height - px(64.));
@@ -121,7 +125,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
     // Whole points: see `main_window_options`.
     bounds.origin = bounds.origin.map(|v| v.round());
     persist(cx);
-    let result = cx.open_window(WindowOptions {
+    let result = cx.open_window(crate::devtools::parked(WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_background: crate::theme::window_background(),
         app_id: Some(crate::APP_ID.into()),
@@ -135,7 +139,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         app_owns_titlebar_drag: true,
         focus: !crate::devtools::scripted(),
         ..Default::default()
-    }, |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
+    }, cx), |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
     match result {
         Ok(handle) => { cx.global_mut::<QuickWindows>().0.push(handle); if !crate::devtools::scripted() { cx.activate(true); } },
         Err(e) => eprintln!("无法打开快速笔记：{e}"),
@@ -158,27 +162,27 @@ mod hotkey {
         fn RegisterEventHotKey(key: u32, modifiers: u32, id: HotkeyId, target: Ref, options: u32, out: *mut Ref) -> i32;
         fn UnregisterEventHotKey(key: Ref) -> i32;
     }
-    thread_local! { static KEY: RefCell<(Ref, String)> = const { RefCell::new((ptr::null_mut(), String::new())) }; static LAST_KEY: RefCell<(Ref, String)> = const { RefCell::new((ptr::null_mut(), String::new())) }; static HELD: RefCell<[bool; 2]> = const { RefCell::new([false; 2]) }; static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) }; }
+    thread_local! { static KEY: RefCell<(Ref, String)> = const { RefCell::new((ptr::null_mut(), String::new())) }; static LAST_KEY: RefCell<(Ref, String)> = const { RefCell::new((ptr::null_mut(), String::new())) }; static TOGGLE_KEY: RefCell<(Ref, String)> = const { RefCell::new((ptr::null_mut(), String::new())) }; static HELD: RefCell<[bool; 3]> = const { RefCell::new([false; 3]) }; static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) }; }
     unsafe extern "C" fn pressed(_: Ref, event: Ref, _: Ref) -> i32 {
         let mut id = HotkeyId { signature: 0, id: 0 };
-        if unsafe { GetEventParameter(event, u32::from_be_bytes(*b"----"), u32::from_be_bytes(*b"hkid"), ptr::null_mut(), std::mem::size_of::<HotkeyId>(), ptr::null_mut(), &mut id as *mut _ as Ref) } != 0 || id.signature != u32::from_be_bytes(*b"FlNt") || !(1..=2).contains(&id.id) { return -9874; }
+        if unsafe { GetEventParameter(event, u32::from_be_bytes(*b"----"), u32::from_be_bytes(*b"hkid"), ptr::null_mut(), std::mem::size_of::<HotkeyId>(), ptr::null_mut(), &mut id as *mut _ as Ref) } != 0 || id.signature != u32::from_be_bytes(*b"FlNt") || !(1..=3).contains(&id.id) { return -9874; }
         let release = unsafe { GetEventKind(event) } == 6;
         let repeated = HELD.with(|held| { let mut held = held.borrow_mut(); let old = held[(id.id - 1) as usize]; held[(id.id - 1) as usize] = !release; old });
         if release || repeated { return 0; }
         APP.with(|app| {
             if let Some(cx) = app.borrow().clone() {
-                cx.foreground_executor().clone().spawn(async move { cx.update(|cx| if id.id == 2 { super::open_last(cx) } else { super::open(cx) }); }).detach();
+                cx.foreground_executor().clone().spawn(async move { cx.update(|cx| match id.id { 2 => super::open_last(cx), 3 => super::toggle_app(cx), _ => super::open(cx) }); }).detach();
             }
         });
         0
     }
     pub fn suspend() {
-        HELD.with(|h| *h.borrow_mut() = [false; 2]);
-        for slot in [&KEY, &LAST_KEY] { slot.with(|k| { let mut k = k.borrow_mut(); if !k.0.is_null() { unsafe { UnregisterEventHotKey(k.0); } } *k = (ptr::null_mut(), String::new()); }); }
+        HELD.with(|h| *h.borrow_mut() = [false; 3]);
+        for slot in [&KEY, &LAST_KEY, &TOGGLE_KEY] { slot.with(|k| { let mut k = k.borrow_mut(); if !k.0.is_null() { unsafe { UnregisterEventHotKey(k.0); } } *k = (ptr::null_mut(), String::new()); }); }
     }
-    /// Hotkey `id` (1 快速笔记, 2 打开上次的文档) on `combo`; an empty `combo` turns it off.
+    /// Hotkey `id` (1 快速笔记, 2 打开上次的文档, 3 显示 / 隐藏 Quiet) on `combo`; an empty `combo` turns it off.
     pub fn install(cx: &mut App, id: u32, code: u32, modifiers: u32, combo: &str) -> Result<(), i32> {
-        let slot = if id == 2 { &LAST_KEY } else { &KEY };
+        let slot = match id { 2 => &LAST_KEY, 3 => &TOGGLE_KEY, _ => &KEY };
         if slot.with(|k| k.borrow().1 == combo) { return Ok(()); }
         unsafe {
             let target = GetApplicationEventTarget();
@@ -200,21 +204,24 @@ mod hotkey {
     }
 }
 
-pub fn install(cx: &mut App) -> bool {
+pub fn install(cx: &mut App, hotkey: bool) -> bool {
     cx.on_action(|_: &QuickNew, cx| open(cx));
     // Settings › 快捷键 shows a failure under its row; no alert on every launch.
-    register(cx)
+    hotkey && register(cx)
 }
 
-/// Why each global hotkey (快速笔记, 打开上次的文档) isn't registered, if it failed.
-static HOTKEY_ERROR: std::sync::Mutex<[Option<String>; 2]> = std::sync::Mutex::new([None, None]);
+/// Why each global hotkey (快速笔记, 打开上次的文档, 显示 / 隐藏 Quiet) isn't registered, if it failed.
+static HOTKEY_ERROR: std::sync::Mutex<[Option<String>; 3]> = std::sync::Mutex::new([None, None, None]);
 pub fn hotkey_error(id: u32) -> Option<String> { HOTKEY_ERROR.lock().unwrap()[id as usize - 1].clone() }
 /// Register the global hotkeys from the shortcuts file, each on its own: a cleared one is let go.
 /// Whether 快速笔记's went through.
 pub fn register(cx: &mut App) -> bool {
+    // A phone or tablet has no system-wide shortcuts: nothing to register, nothing to report.
+    if cfg!(target_os = "ios") { return false }
     let r = set_hotkey(&crate::shortcuts::global_key(), cx);
     if let Err(e) = &r { eprintln!("全局快捷键注册失败：{e}"); }
     if let Err(e) = set_last_hotkey(&crate::shortcuts::last_key(), cx) { eprintln!("全局快捷键注册失败：{e}"); }
+    if let Err(e) = set_toggle_hotkey(&crate::shortcuts::toggle_key(), cx) { eprintln!("全局快捷键注册失败：{e}"); }
     r.is_ok()
 }
 
@@ -235,6 +242,8 @@ pub fn remember(window: &Window, frame: Frame, cx: &mut App) {
 /// `sizes` with a window's new frame written down as its `frame` says.
 fn remembered(mut sizes: Sizes, frame: Frame, bounds: gpui::Bounds<Pixels>, display: Option<String>) -> Sizes {
     let s = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
+    // A frame no window can have (none, a minimized one's) is not written down.
+    if sane(s).is_none() || !(f32::from(bounds.origin.x).is_finite() && f32::from(bounds.origin.y).is_finite()) { return sizes }
     match frame {
         Frame::Quick => sizes.quick = Some(s),
         Frame::Main => { sizes.main = Some(s); sizes.main_pos = Some(([f32::from(bounds.origin.x), f32::from(bounds.origin.y)], display)); }
@@ -265,7 +274,8 @@ pub fn main_window_bounds(cx: &App) -> (Option<DisplayId>, gpui::Bounds<Pixels>)
     let Some(display) = display else { return (None, gpui::Bounds { origin: point(px(0.), px(0.)), size: wanted }) };
     let usable = display.visible_bounds();
     let size = wanted.min(&usable.size);
-    let mut bounds = match saved.as_ref().and_then(|s| s.window_origin) {
+    // A spot written down with a size no window has (a closing window's, before 0.2.2) is as bad: centred.
+    let mut bounds = match saved.as_ref().filter(|s| s.window_size.and_then(sane).is_some()).and_then(|s| s.window_origin) {
         Some(o) => gpui::Bounds { origin: point(px(o[0]), px(o[1])), size },
         None => Bounds::centered_at(usable.center(), size),
     };
@@ -277,11 +287,17 @@ pub fn main_window_bounds(cx: &App) -> (Option<DisplayId>, gpui::Bounds<Pixels>)
     (Some(display.id()), bounds)
 }
 
-/// The main window's size: last used, or 1280 × 800 (also before there is a library).
+/// The main window's size: last used, or 1280 × 800 (also before there is a library, or when
+/// what was written down is no size a window can have).
 pub fn main_window_size(cx: &App) -> gpui::Size<Pixels> {
-    let s = cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().window_size).unwrap_or_else(|| first_window_size(cx));
+    let s = cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().window_size).and_then(sane).unwrap_or_else(|| first_window_size(cx));
     size(px(s[0].max(480.)), px(s[1].max(480.)))
 }
+
+/// A remembered window size, if a window can have it: about as large as the smallest one (480 × 480,
+/// `window_min_size`) and a number. Anything else (a frame taken from a window not yet placed or
+/// minimized, a hand-edited file) means the default instead of a sliver.
+fn sane(s: [f32; 2]) -> Option<[f32; 2]> { s.iter().all(|v| v.is_finite() && *v >= 400. && *v <= 100_000.).then_some(s) }
 
 /// The first window, before the user has sized one: 1280×800. At 16:10 the
 /// first-launch film fills it with little cropped, and the 280pt sidebar
@@ -298,6 +314,17 @@ fn first_window_size(cx: &App) -> [f32; 2] {
 pub fn set_hotkey(combo: &str, cx: &mut App) -> anyhow::Result<()> { set(1, combo, cx) }
 /// 打开上次使用的文档; empty: off.
 pub fn set_last_hotkey(combo: &str, cx: &mut App) -> anyhow::Result<()> { set(2, combo, cx) }
+/// 显示 / 隐藏 Quiet (#408); empty: off.
+pub fn set_toggle_hotkey(combo: &str, cx: &mut App) -> anyhow::Result<()> { set(3, combo, cx) }
+
+/// 显示 / 隐藏 Quiet: in front, the app hides (macOS's ⌘H); hidden or behind another app, it comes
+/// forward, with a main window if every window was closed.
+#[cfg(target_os = "macos")]
+fn toggle_app(cx: &mut App) {
+    if cx.active_window().is_some() { return cx.hide() }
+    if !cx.windows().iter().any(|w| w.downcast::<crate::app::Workspace>().is_some()) { return crate::open_main_window(false, None, cx) }
+    cx.activate(true);
+}
 
 #[cfg(target_os = "macos")]
 fn set(id: u32, combo: &str, cx: &mut App) -> anyhow::Result<()> {
@@ -313,7 +340,7 @@ fn set(id: u32, combo: &str, cx: &mut App) -> anyhow::Result<()> {
     r
 }
 
-pub fn suspend_hotkey() { #[cfg(target_os = "macos")] hotkey::suspend(); *HOTKEY_ERROR.lock().unwrap() = [None, None]; }
+pub fn suspend_hotkey() { #[cfg(target_os = "macos")] hotkey::suspend(); *HOTKEY_ERROR.lock().unwrap() = [None, None, None]; }
 
 #[cfg(not(target_os = "macos"))]
 fn set(id: u32, combo: &str, _: &mut App) -> anyhow::Result<()> {
@@ -359,5 +386,18 @@ mod tests {
         assert_eq!((quick.quick, quick.main, quick.main_pos.clone()), (Some([900., 700.]), start.main, start.main_pos.clone()));
         let main = remembered(start.clone(), Frame::Main, at(300., 1000.), Some("e".into()));
         assert_eq!((main.quick, main.main, main.main_pos), (start.quick, Some([1000., 700.]), Some(([300., 40.], Some("e".into())))));
+    }
+
+    #[test]
+    fn a_size_no_window_can_have_is_neither_kept_nor_used() {
+        let start = Sizes { quick: Some([640., 800.]), main: Some(MAIN), main_pos: Some(([10., 20.], None)) };
+        // a frame from a window not placed yet, or minimized, leaves the last good one
+        for w in [0., 1., 160., f32::NAN, f32::INFINITY] {
+            let b = gpui::Bounds { origin: point(px(-32000.), px(-32000.)), size: size(px(w), px(w)) };
+            assert_eq!(remembered(start.clone(), Frame::Main, b, None), start);
+            assert_eq!(super::sane([w, 800.]), None);
+        }
+        assert_eq!(super::sane([480., 480.]), Some([480., 480.]));
+        assert_eq!(super::sane([2560., 1440.]), Some([2560., 1440.]));
     }
 }

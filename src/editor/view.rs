@@ -18,6 +18,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// How long a caret blinks after the last thing done at it (`Editor::restart_blink`).
+const BLINK_FOR: Duration = Duration::from_secs(10);
+
 pub enum EditorEvent {
     Changed,
     /// ⌘S: write to disk now instead of waiting for the autosave debounce.
@@ -51,6 +54,8 @@ pub enum EditorEvent {
     LibraryChanged,
     /// A note edited in a 数据库's record panel was saved: its row follows.
     NoteSaved(Box<crate::table::NoteSaved>),
+    /// A pick on a cloud sync conflict bar: the record it settles and what to keep.
+    CloudPick(std::path::PathBuf, crate::cloud::Keep),
 }
 
 /// A child page shown by 子页面列表 blocks.
@@ -203,6 +208,8 @@ pub struct Editor {
     pub(super) marquee: Option<Marquee>,
     /// A touch long press selected a word and its drag extends the selection (iOS).
     pub(super) long_press: bool,
+    /// Touch mode: selection handles, the edit menu, a tap's block handle (`touch.rs`).
+    pub(super) touch: super::touch::Touch,
     /// Text drag: the pointer's last position and when the page last scrolled
     /// under it (`text_autoscroll`).
     drag_at: Option<Point<Pixels>>,
@@ -245,7 +252,7 @@ pub struct Editor {
     pub(super) below_h: f32,
     /// 放大 / 缩小's percentage and when it was shown (`zoom_badge_el`).
     pub(super) zoom_badge: Option<(u32, web_time::Instant)>,
-    /// ⌘-wheel and pinch towards the next 放大 / 缩小 step (`zoom_gesture`): a part of one step.
+    /// A pinch towards the next 放大 / 缩小 step (`zoom_gesture`): a part of one step.
     pub(super) zoom_acc: f32,
     /// 段落聚焦: the rows kept clear this frame, and the ones before with when
     /// that changed while the fade runs (`sync_lit`).
@@ -281,11 +288,17 @@ pub struct Editor {
     pub(super) layout: super::catalogue::PageLayout,
     /// 文档目录 pinned open (per document).
     pub cat_pinned: bool,
+    /// A phone's outline, opened from the top bar over the text (not saved).
+    pub cat_float: bool,
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
+    /// The outline's measured width, and the generation and UI font it was measured for.
+    pub(super) cat_width: (Option<(u64, &'static str)>, f32),
+    /// The outline row with a formula under the pointer: its rich label takes the hover colour.
+    pub(super) cat_hover: Option<BlockId>,
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -312,6 +325,8 @@ pub struct Editor {
     pub(super) drop_flash: Option<(Vec<BlockId>, web_time::Instant)>,
     /// The fold arrow turning after a click: block → start.
     pub(super) fold_anim: Option<(BlockId, web_time::Instant)>,
+    /// 放大 / 缩小 gliding to its size (`tick_zoom`).
+    pub(super) zoom_anim: Option<super::render::ZoomAnim>,
     /// Column widths easing to the document's after a column was added:
     /// grid → (widths before, start).
     pub(super) col_anim: HashMap<BlockId, (Vec<f32>, web_time::Instant)>,
@@ -319,6 +334,11 @@ pub struct Editor {
     pub(super) tables: super::table::TableUi,
     /// Name / description fields of code blocks and images (`caption.rs`).
     pub(super) captions: HashMap<BlockId, (Entity<TextField>, Vec<Subscription>)>,
+    /// The caption field holding focus this frame: it shows its source while
+    /// the other captions render their inline formulas.
+    pub(super) caption_editing: Option<BlockId>,
+    /// Code blocks' language buttons, window bounds as last drawn: the language menu hangs from them.
+    pub(super) lang_btns: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     pub(super) img: super::image::ImageUi,
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
@@ -351,15 +371,81 @@ pub struct Editor {
     pub history_drawer: bool,
     /// Blocks this snapshot added or rewrote, tinted while 显示改动 is on.
     pub diff_marks: Option<std::collections::HashMap<BlockId, fdl_core::changes::Change>>,
+    /// Cloud sync's conflict bars over this document (`cloud::ui::conflict`), which show the other
+    /// side, and where each sits as last placed (`cloud_place`).
+    pub cloud_bars: Vec<crate::cloud::ui::conflict::Bar>,
+    pub cloud_open: std::collections::HashSet<usize>,
+    pub(super) cloud_place: CloudPlace,
     /// The 文档信息 row under the title.
     pub info: crate::store::InfoRow,
     /// 阅读位置: where to put the page once this document's rows are laid out
     /// (item index, offset in item). Applied by the next render, then dropped.
     pub restore_top: Option<(usize, f32)>,
+    /// Vim 编辑模式 (设置 › 编辑): its mode, pending keys and register (src/editor/vim.rs).
+    pub(super) vim: fdl_core::editor::vim::VimState,
+    /// Vim's which-key card is up: a pending key held past `vim::WHICH_KEY_DELAY` (the timer);
+    /// and whether the window was active at the last frame (a window going to the back takes the card).
+    pub(super) which_key: (bool, Option<Task<()>>, bool),
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
+
+/// Where the conflict bars sit: over (or, `true`, under) a block, or over the title; worked out
+/// again when the document or the bars change (the key).
+#[derive(Default)]
+pub struct CloudPlace { pub key: Option<(u64, u64)>, pub at: rustc_hash::FxHashMap<BlockId, Vec<(usize, bool)>>, pub head: Vec<usize>, pub bars: u64 }
+
+impl Editor {
+    /// New conflict bars for this document (none: they all go).
+    pub fn set_cloud_bars(&mut self, bars: Vec<crate::cloud::ui::conflict::Bar>, cx: &mut Context<Self>) {
+        if bars == self.cloud_bars { return }
+        self.cloud_bars = bars;
+        self.cloud_open.clear();
+        self.cloud_place.bars = self.cloud_place.bars.wrapping_add(1);
+        cx.notify();
+    }
+
+    /// Place the bars on the document as it is now (`sync_items`); returns a value that changes
+    /// whenever any bar moves, appears or opens, so the rows round them re-measure.
+    pub(super) fn place_cloud_bars(&mut self) -> u64 {
+        let open: u64 = self.cloud_open.iter().map(|i| 1u64 << (i % 64)).fold(0, |a, b| a ^ b);
+        let key = (self.core.generation, self.cloud_place.bars);
+        if self.cloud_place.key != Some(key) {
+            self.cloud_place.key = Some(key);
+            self.cloud_place.at.clear();
+            self.cloud_place.head.clear();
+            for (i, b) in self.cloud_bars.iter().enumerate() {
+                match crate::cloud::ui::conflict::locate(&self.core.doc, &b.place) {
+                    Some((id, after)) => self.cloud_place.at.entry(id).or_default().push((i, after)),
+                    None => self.cloud_place.head.push(i),
+                }
+            }
+        }
+        if self.cloud_bars.is_empty() { 0 } else { self.cloud_place.bars.wrapping_mul(31) ^ open.wrapping_mul(0x9E37_79B9) ^ 1 }
+    }
+
+    /// The bars over (`after` false) or under block `id`, or over the title (`id` None).
+    pub(super) fn cloud_bars_el(&self, id: Option<BlockId>, after: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.cloud_bars.is_empty() || self.preview { return None }
+        let list: Vec<usize> = match id {
+            Some(id) => self.cloud_place.at.get(&id)?.iter().filter(|(_, a)| *a == after).map(|(i, _)| *i).collect(),
+            None => self.cloud_place.head.clone(),
+        };
+        if list.is_empty() { return None }
+        let can_edit = true;
+        let mut col = div().w_full().flex().flex_col();
+        for i in list {
+            let bar = &self.cloud_bars[i];
+            let record = bar.record.clone();
+            let pick = cx.listener(move |_: &mut Editor, keep: &crate::cloud::Keep, _, cx| cx.emit(EditorEvent::CloudPick(record.clone(), *keep)));
+            let fold = cx.listener(move |e: &mut Editor, _: &(), _, cx| { if !e.cloud_open.remove(&i) { e.cloud_open.insert(i); } cx.notify(); });
+            col = col.child(crate::cloud::ui::conflict::bar_el(format!("cloud-bar-{i}"), bar, self.cloud_open.contains(&i), can_edit,
+                move |keep, window, cx| pick(&keep, window, cx), move |window, cx| fold(&(), window, cx)));
+        }
+        Some(col.into_any_element())
+    }
+}
 
 impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -403,7 +489,11 @@ impl Editor {
             f.placeholder_color = theme::ta(0xbb, 0xbf, 0xc4, 1.);
             f
         });
+        let focus = cx.focus_handle().tab_stop(true);
         let mut subs = vec![
+            // the caret blinks only while it is focused in the front window (`restart_blink`)
+            cx.on_focus(&focus, window, |e, window, cx| e.restart_blink(window, cx)),
+            cx.observe_window_activation(window, |e, window, cx| { e.restart_blink(window, cx); cx.notify(); }),
             cx.subscribe_in(&number_field, window, |this, _, ev: &TextFieldEvent, window, cx| {
                 if !matches!(this.menu, Some(Menu::OrderedNumber { edit: true, .. })) { return }
                 match ev {
@@ -423,8 +513,10 @@ impl Editor {
                 let Some(Menu::Equation { block, offset }) = this.menu.clone() else { return };
                 match ev {
                     TextFieldEvent::Changed => {
-                        let src = field.read(cx).text.clone();
+                        let (src, at_end) = { let f = field.read(cx); (f.text.clone(), f.caret() == f.text.len()) };
                         this.core.set_equation_source(Pos::new(block, offset), &src);
+                        // typing or pasting at the end of a long source keeps it in sight (#516)
+                        if at_end { crate::design::scroll::handle("equation-input").scroll_to_bottom(); }
                         this.changed(window, cx);
                     }
                     TextFieldEvent::Cancel | TextFieldEvent::RightEdge => this.close_equation_editor(true, window, cx),
@@ -435,7 +527,7 @@ impl Editor {
             cx.subscribe_in(&emoji_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_emoji_field(ev, window, cx)),
             cx.subscribe_in(&lang_field, window, |this, _, ev: &TextFieldEvent, window, cx| {
                 let Some(Menu::Lang { block, selected }) = this.menu.clone() else { return };
-                let n = menus::filter_languages(&this.lang_field.read(cx).text).len();
+                let n = menus::filter_languages(&this.lang_field.read(cx).query()).len();
                 match ev {
                     TextFieldEvent::Changed => this.menu = Some(Menu::Lang { block, selected: 0 }),
                     TextFieldEvent::Up if n > 0 => {
@@ -443,7 +535,7 @@ impl Editor {
                     }
                     TextFieldEvent::Down if n > 0 => this.menu = Some(Menu::Lang { block, selected: (selected + 1) % n }),
                     TextFieldEvent::Submit => {
-                        if let Some(l) = menus::filter_languages(&this.lang_field.read(cx).text).get(selected) {
+                        if let Some(l) = menus::filter_languages(&this.lang_field.read(cx).query()).get(selected) {
                             this.set_lang(block, l, window, cx);
                         }
                         return;
@@ -462,7 +554,7 @@ impl Editor {
         subs.extend(rm_subs);
         let mut e = Editor {
             core: Core::new(doc),
-            focus: cx.focus_handle(),
+            focus: focus.clone(),
             cache: Default::default(),
             block_bounds: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
@@ -484,6 +576,7 @@ impl Editor {
             dragging: false,
             marquee: None,
             long_press: false,
+            touch: Default::default(),
             drag_at: None,
             drag_scrolled: None,
             drag_active: None,
@@ -532,9 +625,12 @@ impl Editor {
             page_width,
             layout: Default::default(),
             cat_pinned: false,
+            cat_float: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
             cat_generation: None,
+            cat_width: (None, 0.),
+            cat_hover: None,
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
@@ -552,9 +648,12 @@ impl Editor {
             rendered_top: Cell::new(None),
             drop_flash: None,
             fold_anim: None,
+            zoom_anim: None,
             col_anim: HashMap::default(),
             tables: Default::default(),
             captions: HashMap::new(),
+            caption_editing: None,
+            lang_btns: Rc::default(),
             img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             heading_orders: Default::default(),
@@ -568,6 +667,9 @@ impl Editor {
             preview: false,
             history_drawer: false,
             diff_marks: None,
+            cloud_bars: vec![],
+            cloud_open: Default::default(),
+            cloud_place: Default::default(),
             info: Default::default(),
             restore_top: None,
             cd,
@@ -576,6 +678,8 @@ impl Editor {
             table_file: false,
             btn,
             rm,
+            vim: Default::default(),
+            which_key: (false, None, false),
             _subs: subs,
         };
         e.cat_seen.1 = e.core.sel.head.block;
@@ -599,21 +703,33 @@ impl Editor {
             self.blink = None;
             return;
         }
+        // #497: only a caret the user is typing at blinks, in the focused editor of the front
+        // window, and only for BLINK_FOR after the last keystroke, click or caret move (GTK's
+        // cursor-blink-timeout; Windows stops a caret after 5 s). Then, and anywhere else, it
+        // stays still and no timer runs: each blink draws the window and wakes the app twice a
+        // second. Typing, a click, focus or the window coming back starts it again.
+        if !self.blinks(window) {
+            self.blink = None;
+            return;
+        }
+        let since = web_time::Instant::now();
         self.blink = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                let ok = this.update_in(cx, |e, window, cx| {
-                    if e.focus.is_focused(window) {
-                        e.caret_visible = !e.caret_visible;
-                        cx.notify();
-                    }
+                let go_on = this.update_in(cx, |e, window, cx| {
+                    let on = e.blinks(window) && since.elapsed() < BLINK_FOR;
+                    e.caret_visible = !e.caret_visible || !on;
+                    cx.notify();
+                    on
                 });
-                if ok.is_err() {
+                if !go_on.unwrap_or(false) {
                     break;
                 }
             }
         }));
     }
+
+    fn blinks(&self, window: &Window) -> bool { window.is_window_active() && self.focus.is_focused(window) }
 
     /// Markdown parsing allocates fresh block ids. Prefer the same paragraph
     /// near its old position, then fall back to that position in the new file.
@@ -659,7 +775,10 @@ impl Editor {
         self.menu = None;
         self.slash = None;
         self.cat_generation = None;
+        self.cat_width.0 = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
+        self.vim.reset_for_document();
+        (self.which_key.0, self.which_key.1) = (false, None);
         self.follow_open_board(board_at, cx);
         self.refresh_find(false, cx);
         cx.notify();
@@ -758,13 +877,19 @@ impl Editor {
     }
 
     fn guard(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if self.focus.is_focused(window) {
+        // a right-click or block menu is in front: the page takes no keys (Radix's menu has them)
+        if self.menu_holds_keys() && self.focus.is_focused(window) {
+            false
+        } else if self.focus.is_focused(window) {
             true
         } else {
             cx.propagate();
             false
         }
     }
+
+    /// The right-click menu or a block handle's menu is open: keys don't reach the page behind it.
+    fn menu_holds_keys(&self) -> bool { matches!(self.menu, Some(Menu::Ctx { .. } | Menu::Block { .. })) }
 
     pub(super) fn set_caret(&mut self, p: Pos, extend: bool) {
         self.core.cell_sel = None;
@@ -1164,6 +1289,7 @@ impl Editor {
             col_widths: vec![100.; cols],
             header_rows: 0,
             header_col: false,
+            caption: None,
             rows: (0..rows).map(|_| (0..cols).map(|_| TableCell::empty()).collect()).collect(),
         };
         let first = t.rows[0][0].blocks[0].id;
@@ -1184,19 +1310,15 @@ impl Editor {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(p) = paths.into_iter().next()
             {
-                let _ = this.update_in(cx, |e, window, cx| {
-                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("png").to_string();
-                    if let Ok(bytes) = fdl_core::vfs::read(&p) {
-                        e.insert_image_bytes(&bytes, &ext, window, cx);
-                    }
-                });
+                let _ = this.update_in(cx, |e, window, cx| e.insert_image_file(&p, window, cx));
             }
         })
         .detach();
     }
 
-    fn insert_image_bytes(&mut self, bytes: &[u8], ext: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let b = match super::image::image_block_from(bytes, ext) {
+    /// A picked picture: its copy in the assets keeps its name, as a dropped one's does.
+    fn insert_image_file(&mut self, p: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let b = match super::image::image_block_from_file(p) {
             Ok(b) => b,
             Err(msg) => return self.toast(msg, cx),
         };
@@ -1377,7 +1499,8 @@ impl Editor {
             Mark::Code => (|m| m.code, |m, v| m.code = v),
         };
         if let Some(ids) = self.whole_blocks() {
-            let all = ids.iter().all(|id| self.core.text_of(*id).is_none_or(|t| t.all_marks(0..t.len(), get)));
+            // Code takes no marks (`apply_marks_to_blocks`), so it has no say in whether they're all on.
+            let all = ids.iter().filter(|id| !self.core.is_code(**id)).all(|id| self.core.text_of(*id).is_none_or(|t| t.all_marks(0..t.len(), get)));
             if all {
                 self.core.apply_marks_to_blocks(&ids, move |m| set(m, false));
             } else {
@@ -1431,17 +1554,30 @@ impl Editor {
     }
 
     pub fn align(&mut self, a: Align, window: &mut Window, cx: &mut Context<Self>) {
-        // A Markdown file keeps alignment only as a table column's.
+        // A Markdown file keeps alignment only as a table column's, which
+        // has no justified form.
         if self.markdown {
-            if self.core.cell_sel.is_some() || self.core.cell_of(self.core.sel.head.block).is_some() {
+            if a != Align::Justify && (self.core.cell_sel.is_some() || self.core.cell_of(self.core.sel.head.block).is_some()) {
                 self.core.table_align_columns(a);
                 self.changed(window, cx);
             }
             return;
         }
-        let ids = self.core.selected_blocks();
+        let mut ids = self.core.selected_blocks();
+        if a == Align::Justify {
+            ids.retain(|id| self.justify_allowed(*id));
+            if ids.is_empty() {
+                return;
+            }
+        }
         self.core.set_align(&ids, a);
         self.changed(window, cx);
+    }
+
+    /// 两端对齐只作用于正文段落：与菜单里出现该入口的块型一致（标题、
+    /// 文档标题、表格单元格与引用容器跳过）。
+    fn justify_allowed(&self, id: BlockId) -> bool {
+        menus::justify_offered(&self.core, id)
     }
 
     pub fn current_align(&self) -> Align {
@@ -1502,7 +1638,13 @@ impl Editor {
         }
     }
 
-    fn move_v(&mut self, down: bool, extend: bool) {
+    fn move_v(&mut self, down: bool, extend: bool) { self.move_v_in(down, extend, false) }
+
+    /// Vim's `j` / `k`: rows as ↑/↓ go, but a selection never turns into a block selection and
+    /// nothing is added below the last line.
+    pub(super) fn move_v_vim(&mut self, down: bool, extend: bool) { self.move_v_in(down, extend, true) }
+
+    fn move_v_in(&mut self, down: bool, extend: bool, vim: bool) {
         let h = self.core.sel.head;
         let us = self.core.units();
         let Some(i) = us.iter().position(|u| u.id == h.block) else { return };
@@ -1531,7 +1673,7 @@ impl Editor {
                 return;
             }
         }
-        if extend && h.block != TITLE {
+        if extend && h.block != TITLE && !vim {
             drop(cache);
             // Past a table cell's first / last line it selects that one cell (Feishu).
             if let Some(s) = self.core.cell_edge_sel(h.block, down) {
@@ -1566,6 +1708,7 @@ impl Editor {
                 Pos::new(u.id, o.min(self.core.len_of(u.id)))
             }
             Some(u) => Pos::new(u.id, 0),
+            None if vim => return,
             None if down && h.block != TITLE => {
                 drop(cache);
                 let id = self.core.trailing_line();
@@ -1848,6 +1991,7 @@ impl Editor {
         } else {
             self.core.backspace_to_title = crate::settings::prefs().backspace_to_title;
             self.core.backspace();
+            self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Backspace);
         }
         self.toolbar_hidden = true;
         self.changed(window, cx);
@@ -1954,9 +2098,11 @@ impl Editor {
             let indent: String = text[line_start..h.offset].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
             self.core.break_coalescing();
             self.core.insert_text(&format!("\n{indent}"));
+            self.vim.note_inserted_text(&format!("\n{indent}"));
             self.core.break_coalescing();
-        } else if !self.core.markdown_enter_shortcut() {
-            self.core.enter();
+        } else {
+            if !self.core.markdown_enter_shortcut() { self.core.enter(); }
+            self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Enter);
         }
         self.changed(window, cx);
     }
@@ -1981,6 +2127,23 @@ impl Editor {
             }
         }
         self.changed(window, cx);
+    }
+
+    /// 全文首行缩进 (文档 menu): every plain paragraph in one undo step.
+    pub fn indent_all_paragraphs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return self.read_only_toast(cx);
+        }
+        let n = self.core.indent_all_paragraphs();
+        if n > 0 {
+            self.changed_preserving_viewport(window, cx);
+            let msg = crate::localized_count!(n, "已为 {} 段正文添加首行缩进", "Indented {} paragraph", "Indented {} paragraphs", n);
+            self.toast_kind(crate::editor_ui::ToastKind::Success, &msg, cx);
+        } else if self.core.para_indent_count() > 0 {
+            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("所有正文段落已有首行缩进", "All paragraphs are already indented"), cx);
+        } else {
+            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("文档中没有可缩进的正文段落", "No paragraphs to indent in this document"), cx);
+        }
     }
 
     fn on_tab(&mut self, _: &k::Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -2017,6 +2180,10 @@ impl Editor {
     }
 
     fn on_escape(&mut self, _: &k::Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_holds_keys() && self.focus.is_focused(window) {
+            self.menu = None;
+            return cx.notify();
+        }
         if !self.guard(window, cx) {
             return;
         }
@@ -2046,6 +2213,10 @@ impl Editor {
             self.core.cell_sel = None;
         } else if self.core.in_block_mode() {
             self.core.clear_block_sel();
+        } else if self.vim_enabled() {
+            // Vim: Esc goes back to Normal, never into a block selection.
+            self.discard_marked();
+            self.vim.enter_normal(&mut self.core);
         } else {
             let h = self.core.sel.head.block;
             self.core.select_block(h);
@@ -2226,6 +2397,12 @@ impl Editor {
             }
         } else if let Some(b) = internal {
             self.core.paste_blocks(b);
+        } else if let Some(files) = file_refs.filter(|f| rich_target && !f.is_empty() && !f.iter().all(|p| super::image::is_local_image_file(p))) {
+            // Files besides pictures (a PDF copied in the Finder; any file pasted on the web):
+            // in as a drop puts them, the pictures first and the rest as attachments after them.
+            let (files, target) = (files.to_vec(), self.caret_drop());
+            self.slash = None;
+            return self.insert_files(&files, target, window, cx);
         } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(image.is_some() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);
@@ -2441,6 +2618,12 @@ impl Editor {
         }
     }
 
+    fn on_align_justify(&mut self, _: &k::AlignJustify, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard(window, cx) {
+            self.align(Align::Justify, window, cx);
+        }
+    }
+
     fn move_block_by(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.core.selected_blocks();
         let (Some(first), Some(last)) = (ids.first().copied(), ids.last().copied()) else { return };
@@ -2498,6 +2681,11 @@ impl Editor {
             .on_action(guard(cx, Self::on_doc_end))
             .on_action(guard(cx, Self::on_select_to_doc_start))
             .on_action(guard(cx, Self::on_select_to_doc_end))
+            .on_action(guard(cx, |e, _: &k::VimCtrlR, w, cx| e.vim_ctrl('r', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlD, w, cx| e.vim_ctrl('d', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlU, w, cx| e.vim_ctrl('u', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlO, w, cx| e.vim_ctrl('o', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| e.vim_ctrl('i', w, cx)))
             .on_action(guard(cx, Self::on_backspace))
             .on_action(guard(cx, Self::on_delete))
             .on_action(guard(cx, Self::on_delete_word_back))
@@ -2547,6 +2735,7 @@ impl Editor {
             .on_action(guard(cx, Self::on_align_left))
             .on_action(guard(cx, Self::on_align_center))
             .on_action(guard(cx, Self::on_align_right))
+            .on_action(guard(cx, Self::on_align_justify))
             .on_action(guard(cx, Self::on_move_block_up))
             .on_action(guard(cx, Self::on_move_block_down))
     }
@@ -2597,6 +2786,9 @@ impl Editor {
 
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        let was = self.core.sel.is_collapsed().then_some(self.core.sel.head);
+        self.touch.menu = false;
+        self.touch_down(ev, window, cx);
         self.reminder_blur(window, cx);
         self.menu = None;
         self.menu_hovered = false;
@@ -2665,9 +2857,11 @@ impl Editor {
             self.set_caret(pos, false);
             self.caret_row_end = at_row_end.then_some((pos.block, pos.offset));
         }
+        self.touch_tap(was, ev.click_count, window, cx);
         // A click out of a `$x$` typed delimiters first makes it an equation.
         if self.core.equation_on_leave() { self.changed_preserving_viewport(window, cx); }
-        self.dragging = ev.click_count == 1;
+        // A finger moving pans the page: a tap starts no text drag (the handles do that).
+        self.dragging = ev.click_count == 1 && (!self.touch.on || self.touch.pinned);
         // Beside the text column a drag selects blocks instead (the caret above is a click's).
         if self.dragging && !ev.modifiers.shift && self.beside_column(ev.position) {
             self.marquee = self.top_block_near(ev.position.y).map(|anchor| Marquee { from: ev.position, scroll: self.list.scroll_px_offset_for_scrollbar().y, anchor, on: false, at: ev.position });
@@ -2731,11 +2925,36 @@ impl Editor {
     /// Touch: a long press selects the word under it (as a double click does)
     /// and moving the finger extends the selection.
     pub(super) fn on_long_press(&mut self, ev: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.touched(cx);
+        if ev.phase != TouchPhase::Moved { log::info!("touch: long press {:?} at {:?}", ev.phase, ev.position) }
         match ev.phase {
             TouchPhase::Started => {
+                // A link: lifted over its menu, with where it leads.
+                if self.hold_link(ev.position, cx) { window.prevent_default(); cx.stop_propagation(); return }
                 let Some((pos, _)) = self.pos_at(ev.position) else { return };
                 let text = self.core.text_of(pos.block).map(|t| t.text.clone()).unwrap_or_default();
-                if text.is_empty() { return; }
+                // An image: selected, for its toolbar (a tap opens it in the viewer).
+                if crate::design::touch() && !self.read_only && matches!(self.core.kind_of(pos.block), Some(BlockKind::Image { .. })) {
+                    crate::phone::haptic(crate::phone::Haptic::Medium);
+                    window.focus(&self.focus, cx);
+                    self.core.clear_block_sel();
+                    self.set_caret(Pos::new(pos.block, 0), false);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return cx.notify();
+                }
+                // A divider ...: nothing to select or put a caret in.
+                if pos.block != TITLE && !self.core.block(pos.block).is_some_and(|b| b.kind.has_text()) { return; }
+                // On the caret, or on an empty line: the caret's menu (粘贴 / 选择 / 全选).
+                if text.is_empty() || self.core.sel == Selection::caret(pos) {
+                    window.focus(&self.focus, cx);
+                    if text.is_empty() { self.core.clear_block_sel(); self.set_caret(pos, false); }
+                    self.touch.menu = true;
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return cx.notify();
+                }
+                self.touch.menu = false;
                 window.focus(&self.focus, cx);
                 self.core.clear_block_sel();
                 self.goal_x = None;
@@ -2746,13 +2965,19 @@ impl Editor {
                 self.core.sel.head = Pos::new(pos.block, r.end);
                 self.toolbar_hidden = false;
                 self.long_press = true;
+                crate::phone::haptic(crate::phone::Haptic::Medium);
                 window.prevent_default();
                 cx.stop_propagation();
                 self.restart_blink(window, cx);
                 cx.notify();
             }
             TouchPhase::Moved if self.long_press => self.drag_to(ev.position, cx),
-            TouchPhase::Ended | TouchPhase::Cancelled => self.long_press = false,
+            // Let go of a word or what the drag reached: its menu.
+            TouchPhase::Ended | TouchPhase::Cancelled if self.long_press => {
+                self.long_press = false;
+                self.touch.menu = true;
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -2858,11 +3083,15 @@ impl Editor {
             self.drag_at = None;
             self.drag_scrolled = None;
             self.drag_active = None;
+            self.vim_after_pointer();
             cx.notify();
         }
     }
 
     pub fn on_hover_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.touch.moused() {
+            cx.notify();
+        }
         if self.resizing_image() {
             return match ev.pressed_button {
                 Some(MouseButton::Left) => self.resize_to(ev.position.x, cx),
@@ -2914,25 +3143,29 @@ impl Editor {
         if ev.pressed_button.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
             return;
         }
-        let best = {
-            let bb = self.block_bounds.borrow();
-            let mut best: Option<(f32, BlockId)> = None;
-            for id in &self.handle_targets {
-                let Some(b) = bb.get(id) else { continue };
-                let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
-                if ext.contains(&p) {
-                    let area = f32::from(b.size.width) * f32::from(b.size.height);
-                    if best.is_none_or(|(a, _)| area < a) {
-                        best = Some((area, *id));
-                    }
-                }
-            }
-            best.map(|(_, id)| id)
-        };
+        let best = self.hover_target(p);
         if best.is_some() && best != self.hover {
             self.hover = best;
             cx.notify();
         }
+    }
+
+    /// The block whose handle `p` would show: the smallest handle target
+    /// under it, or in the 60px left of one.
+    pub(super) fn hover_target(&self, p: Point<Pixels>) -> Option<BlockId> {
+        let bb = self.block_bounds.borrow();
+        let mut best: Option<(f32, BlockId)> = None;
+        for id in &self.handle_targets {
+            let Some(b) = bb.get(id) else { continue };
+            let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
+            if ext.contains(&p) {
+                let area = f32::from(b.size.width) * f32::from(b.size.height);
+                if best.is_none_or(|(a, _)| area < a) {
+                    best = Some((area, *id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
     }
 
     /// Click in the empty area below the content: focus a trailing empty paragraph.
@@ -2984,6 +3217,10 @@ impl Editor {
                 self.core.select_block(block);
                 self.copy_selection(cx);
             }
+            BlockAct::Download => {
+                if let Some(BlockKind::File(f)) = self.core.block(block).map(|b| b.kind.clone()) { self.download_file(&f, cx); }
+                return cx.notify();
+            }
             BlockAct::Delete => {
                 self.core.select_block(block);
                 self.core.delete_selected_blocks();
@@ -2996,7 +3233,11 @@ impl Editor {
                 self.core.select_block(block);
                 self.core.outdent();
             }
-            BlockAct::Align(a) => self.core.set_align(&[block], a),
+            BlockAct::Align(a) => {
+                if a != Align::Justify || self.justify_allowed(block) {
+                    self.core.set_align(&[block], a);
+                }
+            }
             BlockAct::Turn(kind) => {
                 let kind = match kind {
                     BlockKind::Code { .. } => menus::code_block(&self.last_lang),
@@ -3051,6 +3292,7 @@ impl Editor {
             return;
         }
         self.core.insert_text(&s);
+        self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
         if s == " " {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();
@@ -3113,6 +3355,8 @@ pub enum Mark {
 pub enum BlockAct {
     Cut,
     Copy,
+    /// An attachment's 下载 (the web's handle menu).
+    Download,
     Delete,
     Indent,
     Outdent,
@@ -3166,7 +3410,7 @@ impl EntityInputHandler for Editor {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pointer_hidden = true;
-        if self.core.in_block_mode() {
+        if self.core.in_block_mode() || self.menu_holds_keys() {
             return;
         }
         let head = self.core.sel.head.block;

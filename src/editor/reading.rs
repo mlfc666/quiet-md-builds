@@ -41,6 +41,8 @@ impl Editor {
             return;
         }
         self.read_only = on;
+        // Vim's Insert ends here (its undo step closes); reading mode has no Vim.
+        if self.vim.mode == fdl_core::editor::vim::VimMode::Insert { self.vim.enter_normal(&mut self.core); }
         self.ro_doc = on.then(|| self.core.doc.clone());
         self.core.break_coalescing();
         self.menu = None;
@@ -95,7 +97,9 @@ impl Editor {
         let k = &ev.keystroke;
         let m = k.modifiers;
         if m.platform || m.control || m.function {
-            if m.platform && !m.control && matches!(k.key.as_str(), "v" | "x" | "z" | "b" | "i" | "u" | "k") {
+            // ⌘ with an editing key (Ctrl off the Mac), the other of the two not held
+            let other = if crate::shortcuts::mac() { m.control } else { m.platform };
+            if crate::shortcuts::secondary(&m) && !other && matches!(k.key.as_str(), "v" | "x" | "z" | "b" | "i" | "u" | "k") {
                 self.read_only_toast(cx);
             }
             return;

@@ -2774,6 +2774,11 @@ impl Window {
         }
     }
 
+    /// quiet.md: the last frame's tab stops in tab order (a focus trap keeps to those it contains).
+    pub fn tab_stops(&mut self) -> Vec<FocusHandle> {
+        self.rendered_frame.tab_stops.ordered()
+    }
+
     /// Move focus to previous tab stop.
     pub fn focus_prev(&mut self, cx: &mut App) {
         if !self.focus_enabled {
@@ -6124,6 +6129,9 @@ impl Window {
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            // Quiet: files dragged in come with the pointer (the drop's targets go by hover), not
+            // as mouse moves: right after typing, a drop would otherwise land on nothing.
+            PlatformInput::FileDrop(FileDropEvent::Entered { .. } | FileDropEvent::Pending { .. } | FileDropEvent::Submit { .. }) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
@@ -6386,6 +6394,11 @@ impl Window {
                 self.dispatch_mouse_event(&down, cx);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&up, cx);
+                // quiet.md: a finger leaves nothing hovered once lifted (UIKit has no hover for
+                // touches): park the pointer outside the window so the tapped row's hover style
+                // doesn't stay until the next touch.
+                self.mouse_position = point(px(-1.0e4), px(-1.0e4));
+                self.refresh();
             }
             RecognizedTouchGesture::TouchDrag(touch_drag) => {
                 self.mouse_position = touch_drag.start_position;
@@ -7189,6 +7202,11 @@ impl Window {
     /// into its own Mission Control space. Only has an effect on macOS.
     pub fn toggle_simple_fullscreen(&self) {
         self.platform_window.toggle_simple_fullscreen();
+    }
+
+    /// quiet.md: whether the system input method may compose in this window (`PlatformWindow::set_ime_active`).
+    pub fn set_ime_active(&self, active: bool) {
+        self.platform_window.set_ime_active(active);
     }
 
     /// Updates the IME panel position suggestions for languages like japanese, chinese.

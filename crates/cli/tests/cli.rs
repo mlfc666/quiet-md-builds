@@ -11,7 +11,10 @@ static N: AtomicU32 = AtomicU32::new(0);
 
 /// A fresh library holding `docs` (title, Markdown body).
 fn library(docs: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("quiet-cli-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    // The start time too: files beside it (`with_extension`: a usage file, sources) aren't removed, and a
+    // later run given the same process id would find them (a usage file already past its notice).
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("quiet-cli-test-{}-{}-{t}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     let mut store = Store::open_at(dir.clone()).unwrap();
     for (title, md) in docs {
@@ -99,6 +102,59 @@ fn a_failing_script_writes_nothing() {
     assert!(err.contains("boom (line 1); nothing was written"), "{err}");
     assert_eq!(std::fs::read(lib.join("Plan.xml")).unwrap(), before);
     assert!(!lib.join("Lost too.xml").exists());
+}
+
+#[test]
+fn set_turns_heading_auto_numbering_on_and_off() {
+    let lib = library(&[("Plan", PLAN)]);
+    let file = || std::fs::read_to_string(lib.join("Plan.xml")).unwrap();
+    // On: blocks, outline and read --as json say so, and the file keeps seq="auto".
+    assert!(ok(&lib, &["help", "set"]).contains("--seq-auto"));
+    assert!(ok(&lib, &["set", "Plan#Goals", "--seq-auto"]).contains("set #1"));
+    assert_eq!(json(&lib, &["blocks", "Plan", "--kind", "h1"])["blocks"][0]["seq_auto"], true);
+    assert_eq!(json(&lib, &["read", "Plan", "--as", "json"])["blocks"][0]["seq_auto"], true);
+    let outline = json(&lib, &["outline", "Plan"]);
+    let seq = |text: &str| outline["headings"].as_array().unwrap().iter().find(|h| h["text"] == text).unwrap()["seq_auto"].clone();
+    assert_eq!((seq("Goals"), seq("Notes")), (serde_json::json!(true), serde_json::json!(false)));
+    assert!(file().contains("<h1 seq=\"auto\">Goals</h1>"), "{}", file());
+    // Off again: the read says so and the attribute is gone from the file.
+    ok(&lib, &["set", "Plan#Goals", "--no-seq-auto"]);
+    assert_eq!(json(&lib, &["blocks", "Plan", "--kind", "h1"])["blocks"][0]["seq_auto"], false);
+    assert!(!file().contains("seq=\"auto\""), "{}", file());
+    // A heading inserted from Markdown, numbered in a second call.
+    ok(&lib, &["insert", "Plan", "--md", "## Appendix"]);
+    ok(&lib, &["set", "Plan#Appendix", "--seq-auto"]);
+    assert!(file().contains("<h2 seq=\"auto\">Appendix</h2>"), "{}", file());
+    // --kind still makes a heading with numbering off unless --seq-auto says otherwise.
+    ok(&lib, &["set", "Plan#Appendix", "--kind", "h2"]);
+    assert!(!file().contains("seq=\"auto\""));
+    ok(&lib, &["set", "Plan#Appendix", "--kind", "h2", "--seq-auto"]);
+    assert!(file().contains("<h2 seq=\"auto\">Appendix</h2>"));
+    // Only headings take it; other blocks say what they are.
+    let todo = at(&json(&lib, &["blocks", "Plan", "--kind", "todo", "--undone"])["blocks"][0]["ref"]);
+    let o = quiet(&lib, &["set", &format!("Plan{todo}"), "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("error[bad_kind]") && err.contains("only headings"), "{err}");
+    // Contradicting or malformed input is refused, not silently ignored.
+    for args in [&["set", "Plan#Goals", "--seq-auto", "--no-seq-auto"][..], &["set", "Plan#Goals", "--seq-auto=maybe"][..], &["set", "Plan#Goals", "--no-seq-auto=true"][..]] {
+        let o = quiet(&lib, args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[usage]"), "{args:?}");
+    }
+    let o = quiet(&lib, &["call", "set", r##"{"doc": "Plan", "at": "#1", "seq_auto": "yes"}"##]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[bad_args]"));
+    let o = quiet(&lib, &["read", "Plan", "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("apply to `quiet set` only"));
+    // A Markdown page cannot keep heading numbering: refused, and its file is untouched.
+    ok(&lib, &["new", "Note", "--kind", "md", "--md", "## T"]);
+    let before = std::fs::read(lib.join("Note.md")).unwrap();
+    let o = quiet(&lib, &["set", "Note#T", "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Markdown"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(std::fs::read(lib.join("Note.md")).unwrap(), before);
 }
 
 #[test]
@@ -309,10 +365,29 @@ fn imports_files_but_not_from_scripts() {
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[sandbox]"));
 }
 
+/// `quiet path` (#549): the file on disk, and its path from the folder; both name the document back.
+#[test]
+fn path_prints_the_file_and_takes_it_back() {
+    let lib = library(&[("Plan", PLAN)]);
+    ok(&lib, &["mkdir", "Work"]);
+    ok(&lib, &["new", "Report", "--in", "Work", "--md", "Weekly."]);
+    let v = json(&lib, &["path", "Report"]);
+    let file = v["file"].as_str().unwrap().to_string();
+    assert!(Path::new(&file).is_file() && Path::new(&file).starts_with(&lib), "{file}");
+    assert_eq!(v["relative"], "Work/Report.xml");
+    assert_eq!(ok(&lib, &["path", "Report"]).trim(), file);
+    assert_eq!(ok(&lib, &["path", "Report", "--relative"]).trim(), "Work/Report.xml");
+    assert!(ok(&lib, &["read", &file]).contains("Weekly."));
+    assert!(ok(&lib, &["read", "Work/Report.xml"]).contains("Weekly."));
+    let dir = json(&lib, &["path", "Work"]);
+    assert!(Path::new(dir["file"].as_str().unwrap()).is_dir());
+    assert_eq!(dir["relative"], "Work");
+}
+
 #[test]
 fn every_command_has_help() {
     let lib = library(&[]);
-    for c in ["ls", "find", "outline", "read", "blocks", "links", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin"] {
+    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
         let out = ok(&lib, &["help", c]);
         assert!(out.starts_with(&format!("quiet {c}")), "{c}: {out}");
     }
@@ -663,12 +738,12 @@ fn new_documents_land_in_one_folder() {
     assert!(!work.join("Kitchen").exists());
     let made = folders_json(&file, &["new", "Notes", "--dry-run"]);
     assert_eq!(made["path"], "Work/Notes.xml");
-    // No moving between top-level folders yet; nor out beside the top-level folders.
-    let o = folders_run(&file, &["mv", "Work/Plan", "Personal/Kitchen"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("error[cross_folder]"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Not out beside the top-level folders; into another one, the file goes over (as a drag there).
     let o = folders_run(&file, &["mv", "Work/Plan", "/"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("error[bad_args]"));
     assert!(work.join("Plan.xml").is_file());
+    let out = folders_ok(&file, &["mv", "Work/Plan", "Personal/Kitchen"]);
+    assert!(out.contains("moved across Personal/Kitchen/Plan.xml") && personal.join("Kitchen/Plan.xml").is_file() && !work.join("Plan.xml").exists(), "{out}");
     // Each top-level folder's own 回收站: trashed in Personal, back in Personal.
     folders_ok(&file, &["rm", "Personal/Shopping"]);
     let trash = folders_json(&file, &["trash"]);

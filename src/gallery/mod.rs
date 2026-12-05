@@ -9,6 +9,7 @@
 //! never opens, reads or sets up a library.
 
 mod pages;
+mod sync;
 
 use crate::design::{Button, ButtonSize, Segment, Segmented, Toast, ToastTone, color, icon};
 use crate::input::{TextField, TextFieldEvent};
@@ -45,7 +46,7 @@ fn open(cx: &mut App) {
         focus: !crate::devtools::scripted(),
         ..Default::default()
     };
-    let _ = cx.open_window(options, |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) });
+    let _ = cx.open_window(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) });
 }
 
 /// A piece of state: its name and, for pieces in rows, which one.
@@ -53,7 +54,7 @@ pub(crate) type K = (&'static str, usize);
 
 /// The pages: name, what is on it, how to draw it.
 type Page = fn(&mut Gallery, &mut Window, &mut Context<Gallery>) -> Div;
-const PAGES: [(&str, &str, Page); 14] = [
+const PAGES: [(&str, &str, Page); 15] = [
     ("按钮", "Button：六种变体、五种尺寸、图标按钮、工具按钮", pages::buttons),
     ("输入", "Field、Select、Textarea、Label", pages::fields),
     ("选择控件", "Checkbox、Radio、Switch、Segmented、Swatch、Slider", pages::toggles),
@@ -68,6 +69,7 @@ const PAGES: [(&str, &str, Page); 14] = [
     ("记录详情", "展开一条记录", pages::record),
     ("单元格编辑器", "日期、关联、编辑选项", pages::editors),
     ("编辑器工具条", "Toggle、ButtonGroup、Toolbar；选中文字工具条、块手柄", pages::toolbars),
+    ("同步", "云同步：设置 › 同步的各状态、文件夹行、侧栏标记、冲突提示条；Progress、Avatar、Spinner、StatusDot、Notice", sync::sync),
 ];
 
 /// The text inputs the pages type into.
@@ -219,6 +221,8 @@ impl Element for Scheme {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::design::menu::set_viewport(window);
+        // the panel has the keys when nothing in it does (Tab starts from here, `focus::root`)
+        if window.focused(cx).is_none() { window.focus(&self.focus, cx); }
         // the inputs' colours follow the theme
         for e in self.inputs.all() { e.update(cx, |t, _| { t.color = color::foreground(); t.placeholder_color = color::placeholder(); }); }
         let dark = crate::theme::dark();
@@ -258,7 +262,7 @@ impl Render for Gallery {
                 .child(div().text_size(px(13.)).text_color(color::muted_foreground()).child(note)))
             .child(body));
         let toast = self.toast.as_ref().map(|(s, _)| div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(Toast::new(ToastTone::Success, s.clone())));
-        div().track_focus(&self.focus).key_context("Gallery").relative().size_full().flex().flex_col().bg(color::background()).font_family(crate::theme::ui_family()).text_color(color::foreground())
+        crate::design::focus::root(div().track_focus(&self.focus).key_context("Gallery")).relative().size_full().flex().flex_col().bg(color::background()).font_family(crate::theme::ui_family()).text_color(color::foreground())
             .on_key_down(cx.listener(|g, e: &KeyDownEvent, _, cx| if e.keystroke.key == "escape" {
                 // the open menu or dialog (Esc on the toasts closes the front one there)
                 g.open = None; g.dialog = None; cx.notify();

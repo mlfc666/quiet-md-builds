@@ -5,7 +5,7 @@ The website's [example notebooks](../site/public/notebooks/) run Quiet itself, c
 ## Platform differences
 
 - **Files.** The web library lives in memory (`fdl_core::vfs`). Desktop delegates to `std::fs`. The browser unpacks a library bundle on startup. Edits persist within the tab until refresh. Query paths through `PathExt` (e.g. `p.fs_exists()`), since native `Path` methods query the real filesystem. Use `fs_is_absolute()` because `Path::is_absolute()` always returns false on wasm32-unknown-unknown. Pictures are fetched on first display, so until then they don't exist: check `vfs::lazy(p)` beside `p.fs_is_file()` where a missing file would be dropped.
-- **Time and processes.** Use `web_time::{Instant, SystemTime}`, which maps to std on desktop. In a browser, `std::time::Instant::now()` panics, and the clock starts at 0 when the page loads, so `Instant::now() - d` panics during the first `d`: keep "long ago" as `None` or use `checked_sub`. Similarly, use `vfs::temp_dir()` and `vfs::process_id()` in place of `std::env::temp_dir()` and `std::process::id()`.
+- **Time and processes.** Use `web_time::{Instant, SystemTime}`, which maps to std on desktop. In a browser, `std::time::Instant::now()` panics, and the clock starts at 0 when the page loads, so `Instant::now() - d` panics during the first `d`: keep "long ago" as `None` or use `checked_sub`. Similarly, use `vfs::temp_dir()` and `vfs::process_id()` in place of `std::env::temp_dir()` and `std::process::id()`. Clippy denies those std calls in the wasm32 build (`clippy.toml`), and both `scripts/check.sh` (when the target is installed) and CI on every push to main lint that build, so a std time where core's `vfs` hands out `web_time` fails there too.
 - **Fonts.** The browser cannot enumerate system fonts, and asking for a family it doesn't have panics (so the Chinese punctuation face, `ui::CJK_PUNCT_FONT`, is off). The page downloads Inter and JetBrains Mono (OFL) from `fonts/` and uses browser fallback for Chinese (`CanvasFontFallback::EmojiAndCjk`). Vendor patch 0029 maps `.SystemUIFont` to Inter.
 - **Images.** The bundle excludes `.assets/`. Images sit alongside it and download on first display via `vfs::add_lazy`, with a loading indicator while pending.
 - **Shortcuts.** Mac browsers use macOS bindings (⌘), and other platforms use PC bindings (`shortcuts::mac()`).
@@ -22,7 +22,25 @@ web/build.sh site/public/demo          # Production: web profile and wasm-opt -O
 FAST=1 web/build.sh <directory>        # Debugging: release profile, skip wasm-opt
 ```
 
-The generated `site/public/demo/` directory stays outside version control and deploys with the site (`cd site && npx wrangler@4 deploy`). Compressed transfers are about 7 MB of Wasm (Brotli) and 2 MB of fonts. Startup waits only for the five fonts the first screen needs (regular and monospace, preloaded in `web/index.html` alongside the Wasm and the bundle); italics and the rest load once the window is up. The site's home page prefetches the Wasm when idle.
+The generated `site/public/demo/` directory stays outside version control and deploys with the site (`cd site && npx wrangler@4 deploy`). Compressed transfers are about 7 MB of Wasm (Brotli) and 2 MB of fonts. Startup waits only for the five fonts the first screen needs (Inter's upright weights and monospace, preloaded in `web/index.html` alongside the Wasm and the bundle); italics, and `assets-late.bin` (board and math fonts, cover pictures, the guides: build.rs `LATE`) load once the window is up. The site's home page prefetches the Wasm when idle.
+
+## Web client (app.quiet.md)
+
+The same build opens the account's cloud folders when its page sets `QUIET_CLOUD` (`web/cloud.html` and `boot.js`; design in docs/design/cloud-sync.md §12). The editor is unchanged. `src/cloud/web.rs` stands in for the desktop's sync runtime and starts `sync-worker.js`, a module worker that runs the `quiet_web_sync` crate (`crates/web-sync`, built as `quiet_sync.js`). The worker keeps each folder's copy in the origin private file system, syncs over synchronous XHR to the page's own `/v1` with the session cookie, and listens on a WebSocket per folder. Folders open at `/Cloud/<name>`, listed in `folders.json`, and the page and worker mirror each other's file changes through the vfs journal.
+
+```sh
+web/build-cloud.sh                      # into cloud/web/public/ (gitignored), then deploy the web Worker
+FAST=1 web/build-cloud.sh <directory>   # debugging (brotli level 5, no wasm-opt)
+```
+
+How it opens fast (`web/hash-cloud.py` lays the files out):
+
+- Every file but the page goes in `a/` under a name by its content (`boot.<hash>.js`). The edge serves those itself, kept a year (`public/_headers`; `run_worker_first` in cloud/web/wrangler.jsonc leaves `/a/*` and `/sw.js` out). Only the page, from the Worker for a signed-in browser, is asked for again (`no-store`).
+- The wasm files and `assets-late.bin` are kept only as brotli at level 11, in `z/` (`<name>.br`), smaller than the edge's own compression; the Worker sends them as they are (`compressed()` in cloud/web/src/index.ts). They aren't in `a/` because the edge answers every `a/` address itself, a missing one with 404.
+- `boot.js` knows every address (`window.QUIET_ASSETS`, written in by the build). It starts the sync worker at once (it reads OPFS and asks who is signed in while the editor downloads; `src/cloud/web.rs` takes it over and hears what it said meanwhile), draws the window as it will be (the sidebar as pictured at the last visit, `localStorage["quiet.snap"]`, else laid out like src/sidebar.rs with the last visit's folders from `localStorage["quiet.shell"]`; a bar with the wasm's real progress), and compiles the wasm as it streams in. `src/web.rs` removes that picture once it draws: the sidebar at once, the note's grey lines with a short fade.
+- `sw.js` keeps the page and the build's files: a later visit opens from it at once, also offline. The page is asked for behind it, and a new build's files are fetched in the background and used from the next visit on.
+
+Locally: `npm run dev` and `npm run dev:web` in `cloud/` (api on 8787, web on 8788, which is the api's `PUBLIC_WEB` in dev). Sign in with `POST /auth/test` (`id_token=dev:<email>`, `next=/`), then open `http://localhost:8788/`.
 
 ## Example libraries
 

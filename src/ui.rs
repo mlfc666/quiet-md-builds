@@ -195,7 +195,7 @@ impl Render for Tooltip {
 
 /// Tooltip anchored on the element rather than the mouse.
 pub trait TipExt: Sized {
-    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ]）").
+    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ⌥ + B）").
     fn tip(self, text: &str, keys: Option<&str>) -> Self {
         let text = crate::settings::label(text);
         let label = match keys {
@@ -258,7 +258,7 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
     let ink = crate::design::color::foreground();
     // Windows must receive mouse-down to arm its native caption buttons.
     let button = |id: &'static str, area: WindowControlArea, label: &'static str| {
-        div().id(id).size(px(crate::app::HEADER_ACTIONS_H)).mx(px(7.)).rounded(px(8.)).flex_none().flex().items_center().justify_center().cursor_pointer()
+        div().id(id).size(px(crate::app::HEADER_ACTIONS_H)).mx(px(7.)).rounded(px(8.)).flex_none().flex().items_center().justify_center().cursor_default()
             .occlude()
             .when(cfg!(target_os = "linux"), |d| d.no_drag())
             .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
@@ -420,12 +420,13 @@ pub fn cjk_punct_font() -> Option<&'static str> { crate::fonts::cjk_punct_instal
 /// caches its first, unconstrained measurement when nowrap).
 pub struct UiText {
     text: SharedString,
-    hit: Option<(std::ops::Range<usize>, Hsla)>,
+    hit: Option<(Vec<std::ops::Range<usize>>, Hsla)>,
     optical: bool,
+    strut: bool,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None, optical: false }
+    UiText { text: text.into(), hit: None, optical: false, strut: false }
 }
 
 pub struct UiTextLayout {
@@ -434,6 +435,7 @@ pub struct UiTextLayout {
     line_height: Pixels,
     ellipsis: Option<SharedString>,
     full: Rc<RefCell<Option<ShapedLine>>>,
+    font: Font,
 }
 
 impl UiText {
@@ -443,14 +445,21 @@ impl UiText {
     /// traffic lights). Lifted so the middle of the capitals sits on the line's middle.
     pub fn optical(mut self) -> Self { self.optical = true; self }
 
-    pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
-        self.hit = range.map(|r| (r, color));
+    /// The baseline where the text's own font puts it, as a CSS strut does under a fixed line height
+    /// and as `TextField` (the editor's text) does: GPUI takes the tallest run's ascent, so a line with
+    /// a full-width bracket or comma (`CJK_PUNCT_FONT`) or a fallback face sat half a point off the
+    /// same text being edited.
+    pub fn strut(mut self) -> Self { self.strut = true; self }
+
+    /// `ranges` in `color` (搜索's hits; each term's, #467).
+    pub fn hits(mut self, ranges: Vec<std::ops::Range<usize>>, color: Hsla) -> Self {
+        self.hit = (!ranges.is_empty()).then_some((ranges, color));
         self
     }
 
     fn runs(&self, style: &TextStyle) -> Vec<TextRun> {
         match &self.hit {
-            Some((r, c)) => ui_runs(&self.text, style, std::slice::from_ref(r), *c),
+            Some((r, c)) => ui_runs(&self.text, style, r, *c),
             None => ui_runs(&self.text, style, &[], style.color),
         }
     }
@@ -519,16 +528,30 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
 
 thread_local! {
     /// `cap_height`'s answers, by font and size (measured once, then read every frame).
-    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Pixels>> = RefCell::new(std::collections::HashMap::new());
+    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Option<Pixels>>> = RefCell::new(std::collections::HashMap::new());
 }
 
-/// The capitals' height from an "H" (the font's own cap height where it has none).
-fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Pixels {
+/// The capitals' height from the outline of an "H", else the font's own cap height; None when
+/// neither is a height inside the font's ascent. CoreText and DirectWrite measure the outline;
+/// cosmic-text (Linux, the website) answers with the glyph's advance box, as wide as its advance
+/// (an outline is narrower: an H has side bearings) and as tall as its vertical advance, ascent +
+/// descent in a font without vertical metrics: taken as the cap height it pushed `optical` text
+/// down by the descent, 3 pt below the icons on its line.
+fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Option<Pixels> {
     let key = (id, f32::from(size).to_bits());
     if let Some(c) = CAPS.with(|m| m.borrow().get(&key).copied()) { return c }
-    let c = ts.typographic_bounds(id, size, 'H').map(|b| b.size.height.abs()).unwrap_or_else(|_| ts.cap_height(id, size));
+    let advance = ts.advance(id, size, 'H').map(|a| a.width).unwrap_or_default();
+    let h = ts.typographic_bounds(id, size, 'H').ok().map(|b| b.size.map(|v| v.abs()));
+    let c = pick_cap(h, advance, ts.cap_height(id, size), ts.ascent(id, size));
     CAPS.with(|m| m.borrow_mut().insert(key, c));
     c
+}
+
+/// `cap_height`'s choice: the "H"'s box `h` when it is narrower than the H's `advance` (an outline),
+/// else the font's own cap height `font_cap`; either only inside the `ascent`.
+fn pick_cap(h: Option<Size<Pixels>>, advance: Pixels, font_cap: Pixels, ascent: Pixels) -> Option<Pixels> {
+    let fits = |c: &Pixels| *c > px(0.) && *c < ascent;
+    h.filter(|b| b.width < advance - px(0.01)).map(|b| b.height).filter(fits).or_else(|| Some(font_cap).filter(fits))
 }
 
 impl Element for UiText {
@@ -572,7 +595,7 @@ impl Element for UiText {
             }
             size(w, line_height)
         });
-        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full })
+        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full, font: style.font() })
     }
 
     fn prepaint(
@@ -610,10 +633,18 @@ impl Element for UiText {
                 // the capitals' height from an "H": PingFang's own cap height (0.86 em) is its ideographs',
                 // and taken at its word it pushed Latin text a point down instead of centring it
                 let id = ts.resolve_font(&run.font);
-                let cap = cap_height(&ts, id, layout.font_size);
                 // the capitals' middle sits (ascent - descent - cap) / 2 below the box's; to whole device pixels
-                let sf = window.scale_factor();
-                origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+                if let Some(cap) = cap_height(&ts, id, layout.font_size) {
+                    let sf = window.scale_factor();
+                    origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+                }
+            }
+            if self.strut {
+                let ts = window.text_system().clone();
+                let id = ts.resolve_font(&layout.font);
+                let (a, d) = (ts.ascent(id, layout.font_size), px(f32::from(ts.descent(id, layout.font_size)).abs()));
+                // GPUI's baseline is (lh - ascent - descent) / 2 + ascent of the line's; moved to the font's
+                origin.y += ((a - d) - (line.ascent - line.descent)) / 2.;
             }
             let _ = line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
         }
@@ -728,33 +759,6 @@ pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElemen
     }).absolute().inset_0()
 }
 
-/// A capsule filled to `fraction` from the left, its edge a moving wave (the
-/// update pill's download progress). Redraws every frame while shown.
-pub fn wave_fill(fraction: f32, color: Hsla) -> impl IntoElement {
-    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
-    let t = START.get_or_init(web_time::Instant::now).elapsed().as_secs_f32();
-    canvas(|bounds, _, _| bounds, move |_, b, window, _| {
-        window.request_animation_frame();
-        let f = fraction.clamp(0., 1.);
-        if f <= 0. { return }
-        let (x, y) = (f32::from(b.left()), f32::from(b.top()));
-        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        let r = h / 2.;
-        // The capsule's left and right walls at height v (0 = top).
-        let wall = |v: f32| (r * r - (v - r).powi(2)).max(0.).sqrt();
-        // A 2pt swell, one crest per pill height, drifting downwards; flat when full.
-        let amp = if f >= 1. { 0. } else { 2. };
-        let edge = |v: f32| (x + f * w + amp * (std::f32::consts::TAU * v / h - t * 5.).sin()).clamp(x + r - wall(v), x + w - r + wall(v));
-        const N: usize = 24;
-        let mut path = PathBuilder::fill();
-        path.move_to(point(px(edge(0.)), px(y)));
-        for i in 1..=N { let v = h * i as f32 / N as f32; path.line_to(point(px(edge(v)), px(y + v))); }
-        for i in (0..=N).rev() { let v = h * i as f32 / N as f32; path.line_to(point(px(x + r - wall(v)), px(y + v))); }
-        path.close();
-        if let Ok(path) = path.build() { window.paint_path(path, color); }
-    }).absolute().inset_0()
-}
-
 
 /// A path as people read it: the home folder as "~".
 pub(crate) fn tilde(p: &std::path::Path) -> String {
@@ -779,3 +783,29 @@ pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Butto
     crate::design::Button::ghost(id).icon(name).size(px(crate::app::HEADER_ACTIONS_H)).no_drag()
 }
 
+/// 展开侧栏 in a page's header, with the sidebar hidden. Without traffic lights it takes the place
+/// of the sidebar's 收起侧栏 (`sidebar_header`) at its size, so the icon stays put as the sidebar opens
+/// and closes; by the traffic lights, the plain button.
+pub fn sidebar_opener(id: &'static str) -> crate::design::Button {
+    if theme::traffic_lights() { crate::design::Button::ghost(id).icon("sidebar").no_drag() } else { header_icon(id, "sidebar") }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::pick_cap;
+    use gpui::{px, size};
+
+    /// The three answers `typographic_bounds('H')` gives at 14 px (the breadcrumbs, 2026-12-04).
+    #[test]
+    fn the_cap_height_comes_from_an_outline_only() {
+        // CoreText (SF): the outline, side bearings and all
+        assert_eq!(pick_cap(Some(size(px(7.875), px(9.864))), px(10.4), px(9.864), px(13.535)), Some(px(9.864)));
+        // DirectWrite (Microsoft YaHei UI): the outline
+        assert_eq!(pick_cap(Some(size(px(8.094), px(10.589))), px(10.8), px(10.6), px(14.219)), Some(px(10.589)));
+        // cosmic-text (Arial): the advance box, ascent + descent tall; the font's cap height instead
+        assert_eq!(pick_cap(Some(size(px(10.11), px(15.64))), px(10.11), px(10.03), px(12.67)), Some(px(10.03)));
+        // ... and a font without one (DejaVu Sans: 0): no lift, the font's box centred as it is
+        assert_eq!(pick_cap(Some(size(px(10.53), px(16.30))), px(10.53), px(0.), px(13.0)), None);
+        assert_eq!(pick_cap(None, px(10.), px(10.03), px(12.67)), Some(px(10.03)));
+    }
+}

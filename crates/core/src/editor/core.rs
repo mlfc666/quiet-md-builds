@@ -360,6 +360,10 @@ impl Snapshot {
 /// The object replacement character standing for an equation.
 pub const EQUATION: &str = "\u{fffc}";
 
+/// A plain paragraph's first-line indent: two full-width spaces kept as body
+/// text, so Markdown, reading mode and export all show the same thing.
+pub const PARA_INDENT: &str = "\u{3000}\u{3000}";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
     Typing,
@@ -440,9 +444,25 @@ pub struct Core {
     /// Backspace at the start of the body merges the first paragraph into the
     /// title and moves the caret there (设置 › 退格键回到标题).
     pub backspace_to_title: bool,
+    /// A Markdown file: shortcuts for what only DocxXML keeps (heading
+    /// auto-numbering) leave the typed text as it is.
+    pub markdown: bool,
     /// Where the caret last typed between a `$` / `$$` pair (#69): the pair
     /// becomes an equation once the caret leaves it (`equation_on_leave`).
     typed_in_equation: Option<Pos>,
+    /// An open edit group (`begin_group`): its edits are one undo step.
+    group: EditGroup,
+}
+
+/// Vim's undo unit (one command, or one Insert from the command that began it to Esc), however
+/// many checkpoints its edits take and however slowly it is typed: `Some(false)` open with no
+/// snapshot yet, `Some(true)` once its first checkpoint took one. A copy of the `Core` (another
+/// window taking this document) starts outside any group: its own edits must record their own.
+#[derive(Debug, Default)]
+struct EditGroup(Option<bool>);
+
+impl Clone for EditGroup {
+    fn clone(&self) -> Self { EditGroup(None) }
 }
 
 impl Core {
@@ -467,7 +487,9 @@ impl Core {
             path_misses: Cell::new((0, 1)),
             notice: None,
             backspace_to_title: false,
+            markdown: false,
             typed_in_equation: None,
+            group: EditGroup(None),
         }
     }
 
@@ -674,9 +696,10 @@ impl Core {
             Some((k, t, b)) if k == kind && kind != EditKind::Other && b == block
                 && (kind == EditKind::Equation || now.duration_since(t) < Duration::from_millis(700))
         );
-        if !coalesce {
+        if !coalesce && self.group.0 != Some(true) {
             self.push_undo(Snapshot::new(self.doc.clone(), self.sel));
         }
+        if self.group.0.is_some() { self.group.0 = Some(true); }
         self.last_edit = Some((kind, now, block));
         self.redo.clear();
         self.dirty = true;
@@ -689,6 +712,7 @@ impl Core {
         self.block_sel = None;
         self.cell_sel = None;
         self.last_edit = None;
+        if self.group.0.is_some() { self.group.0 = Some(false); }
         self.dirty = false;
         self.fix_selection();
     }
@@ -760,6 +784,18 @@ impl Core {
         self.last_edit = None;
     }
 
+    /// Opens an edit group (see `EditGroup`): the edits until `end_group` undo as one step.
+    /// Nothing when one is open already.
+    pub fn begin_group(&mut self) {
+        if self.group.0.is_none() { self.group.0 = Some(false); self.last_edit = None; }
+    }
+
+    /// Closes the edit group; the next edit starts a step of its own.
+    pub fn end_group(&mut self) {
+        self.group.0 = None;
+        self.last_edit = None;
+    }
+
     fn push_undo(&mut self, s: Snapshot) {
         self.undo.push_back(std::sync::Arc::new(s));
         let mut total: usize = self.undo.iter().map(|s| s.bytes).sum();
@@ -792,6 +828,8 @@ impl Core {
     pub fn undo(&mut self) -> bool {
         self.typed_in_equation = None;
         let Some(s) = self.undo.pop_back() else { return false };
+        // An open group's step is gone (or redone): what it edits next records its own.
+        if self.group.0.is_some() { self.group.0 = Some(false); }
         self.generation += 1;
         let mut doc = s.doc.clone();
         keep_outside_history(&self.doc, &mut doc);
@@ -809,6 +847,7 @@ impl Core {
     pub fn redo(&mut self) -> bool {
         self.typed_in_equation = None;
         let Some(s) = self.redo.pop() else { return false };
+        if self.group.0.is_some() { self.group.0 = Some(false); }
         self.generation += 1;
         let mut doc = s.doc.clone();
         keep_outside_history(&self.doc, &mut doc);
@@ -852,10 +891,18 @@ impl Core {
                     Pos::new(p.block, o)
                 }
                 None if us.iter().any(|u| u.id == p.block) => Pos::new(p.block, 0),
+                // A picture or other atomic block a fold hides is still there (`reveal_caret` shows it).
+                None if core.block(p.block).is_some_and(|b| !b.kind.is_container() && !matches!(b.kind, BlockKind::Table(_))) => Pos::new(p.block, 0),
                 None => Pos::new(us.get(1).map(|u| u.id).unwrap_or(TITLE), 0),
             }
         };
         self.sel = Selection { anchor: fix(self, self.sel.anchor), head: fix(self, self.sel.head) };
+        // A text selection stays inside one table cell or outside tables (an undo can bring back
+        // one that crossed: its blocks have moved since); then it is the caret where its head is.
+        let scope = |id: BlockId| us.iter().find(|u| u.id == id).map(|u| u.scope);
+        if self.cell_sel.is_none() && scope(self.sel.anchor.block) != scope(self.sel.head.block) {
+            self.sel = Selection::caret(self.sel.head);
+        }
     }
 
     // ---- primitive mutations (no checkpoint)
@@ -1841,6 +1888,67 @@ impl Core {
         true
     }
 
+    /// Whether 全文首行缩进 indents a paragraph (two full-width spaces): a
+    /// plain paragraph outside table cells, quotes, callouts and list items.
+    pub fn para_indent_scope(&self, id: BlockId) -> bool {
+        if id == TITLE || !matches!(self.kind_of(id), Some(BlockKind::Text)) || self.is_in_table(id) {
+            return false;
+        }
+        let Some(p) = self.path(id) else { return false };
+        (1..p.len()).all(|n| {
+            block_at(&self.doc.blocks, &p[..n]).is_some_and(|b| {
+                !matches!(b.kind, BlockKind::Quote | BlockKind::Callout { .. }) && !b.kind.is_list()
+            })
+        })
+    }
+
+    /// How many plain paragraphs the 全文首行缩进 action applies to.
+    pub fn para_indent_count(&self) -> usize {
+        let mut n = 0;
+        self.doc.for_each_block(|b| {
+            if matches!(b.kind, BlockKind::Text) && !b.text.text.is_empty() && self.para_indent_scope(b.id) {
+                n += 1;
+            }
+        });
+        n
+    }
+
+    /// 全文首行缩进: every plain paragraph outside table cells, quotes,
+    /// callouts and lists gets the first-line indent once, as one undo step;
+    /// returns how many changed. An empty paragraph has no first line to
+    /// indent and keeps its place.
+    pub fn indent_all_paragraphs(&mut self) -> usize {
+        let mut ids = vec![];
+        self.doc.for_each_block(|b| {
+            if matches!(b.kind, BlockKind::Text) && !b.text.text.is_empty() && self.para_indent_scope(b.id) {
+                ids.push(b.id);
+            }
+        });
+        let todo: Vec<BlockId> = ids
+            .into_iter()
+            .filter(|id| self.text_of(*id).is_some_and(|t| !t.text.starts_with(PARA_INDENT)))
+            .collect();
+        if todo.is_empty() {
+            return 0;
+        }
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        for id in &todo {
+            let Some(marks) = self.text_of(*id).map(|t| t.marks_at(0)) else { continue };
+            if let Some(text) = self.text_mut(*id) {
+                text.insert_plain(0, PARA_INDENT, marks);
+            }
+        }
+        // The indent moves the characters after it right; keep the selection on
+        // its own characters (the fuzz test caught it going off the text).
+        for p in [&mut self.sel.anchor, &mut self.sel.head] {
+            if todo.contains(&p.block) && p.offset > 0 {
+                p.offset += PARA_INDENT.len();
+            }
+        }
+        todo.len()
+    }
+
     /// Numbering is scoped to siblings, including lists inside cells and containers.
     pub fn ordered_number_options(&self, id: BlockId) -> Option<(u32, Option<u32>)> {
         let path = self.path(id)?;
@@ -1935,7 +2043,8 @@ impl Core {
             let adjacent = last.as_ref().is_some_and(|l| {
                 l.len() == p.len()
                     && l[..l.len() - 1] == p[..p.len() - 1]
-                    && seg_index(*l.last().unwrap()) + 1 == seg_index(*p.last().unwrap())
+                    // (the next in the same list: a table's next cell is another)
+                    && with_index(*l.last().unwrap(), seg_index(*l.last().unwrap()) + 1) == *p.last().unwrap()
             });
             if adjacent {
                 groups.last_mut().unwrap().push(id);
@@ -2084,10 +2193,8 @@ impl Core {
     /// history). A caret inside the code it hides leaves for the block itself.
     /// Returns whether anything changed.
     pub fn set_code_folded(&mut self, id: BlockId, folded: bool) -> bool {
+        if !self.block(id).is_some_and(|b| matches!(b.kind, BlockKind::Code { .. }) && b.folded != folded) { return false; }
         let Some(b) = self.block_mut(id) else { return false };
-        if !matches!(b.kind, BlockKind::Code { .. }) || b.folded == folded {
-            return false;
-        }
         b.folded = folded;
         self.generation += 1;
         self.dirty = true;
@@ -2303,10 +2410,7 @@ impl Core {
         if ids.iter().any(|id| self.path(*id).is_none_or(|p| tp.starts_with(&p))) {
             return false;
         }
-        // Only text blocks and the containers a drop can open hold children.
-        if place == DropPlace::FirstChild
-            && !self.kind_of(target).is_some_and(|k| k.nests() || matches!(k, BlockKind::Quote | BlockKind::Callout { .. } | BlockKind::Column { .. }))
-        {
+        if place == DropPlace::FirstChild && !self.holds_dropped(target) {
             return false;
         }
         let before = self.doc.blocks.clone();
@@ -2337,6 +2441,11 @@ impl Core {
             self.sel = Selection::caret(self.sel.head);
         }
         true
+    }
+
+    /// Only text blocks and the containers a drop can open hold children.
+    fn holds_dropped(&self, id: BlockId) -> bool {
+        self.kind_of(id).is_some_and(|k| k.nests() || matches!(k, BlockKind::Quote | BlockKind::Callout { .. } | BlockKind::Column { .. }))
     }
 
     /// Side drops accept a single image and a root image or an existing grid column.
@@ -2385,11 +2494,29 @@ impl Core {
         true
     }
 
-    /// New blocks (dropped files) placed relative to `target`, as one edit.
+    /// The whole document swapped for `doc` (a version from elsewhere restored), as one edit that
+    /// ⌘Z takes back; the caret goes to the start.
+    pub fn replace_document(&mut self, doc: Document) {
+        self.checkpoint(EditKind::Other);
+        // The icon is file-level meta (see `restore`), so it stays as it is.
+        self.doc.title = doc.title;
+        self.doc.cover = doc.cover;
+        self.doc.blocks = doc.blocks;
+        if self.doc.blocks.is_empty() { self.doc.blocks.push(Block::text("")); }
+        self.normalize();
+        self.clear_block_sel();
+        self.cell_sel = None;
+        self.sel = Selection::caret(Pos::new(TITLE, 0));
+        self.fix_selection();
+    }
+
+    /// New blocks (dropped files) placed relative to `target`, as one edit; into one
+    /// that holds no children (a picture, code), after it.
     pub fn insert_blocks_at(&mut self, blocks: Vec<Block>, target: BlockId, place: DropPlace) {
         if blocks.is_empty() || self.path(target).is_none() {
             return;
         }
+        let place = if place == DropPlace::FirstChild && !self.holds_dropped(target) { DropPlace::After } else { place };
         self.checkpoint(EditKind::Other);
         match place {
             DropPlace::Before => blocks.into_iter().for_each(|b| self.insert_before(target, b)),
@@ -2522,11 +2649,11 @@ impl Core {
         }
     }
 
-    /// Apply to whole blocks (block menu → 颜色).
+    /// Apply to whole blocks (block menu → 颜色). Code keeps no marks, as with a text selection.
     pub fn apply_marks_to_blocks(&mut self, ids: &[BlockId], f: impl Fn(&mut Marks) + Copy) {
         self.checkpoint(EditKind::Other);
-        for id in ids {
-            if let Some(t) = self.text_mut(*id) {
+        for &id in ids {
+            if !self.is_code(id) && let Some(t) = self.text_mut(id) {
                 let len = t.len();
                 t.update_marks(0..len, f);
             }
@@ -3051,11 +3178,23 @@ impl Core {
             && num.bytes().all(|c| c.is_ascii_digit())
         {
             let n: u32 = num.parse().ok()?;
-            // On a heading, "1. " switches on heading auto-numbering instead.
+            // On a heading, "1. " switches on heading auto-numbering instead
+            // (not in Markdown, which can't keep it).
             if let BlockKind::Heading { level, .. } = cur {
-                return Some(BlockKind::Heading { level: *level, seq_auto: true });
+                return (!self.markdown).then_some(BlockKind::Heading { level: *level, seq_auto: true });
             }
             return Some(BlockKind::Ordered { seq: (n != 1).then_some(n) });
+        }
+        // "1.1. ", "1.1.1. " … on a heading switch auto-numbering on too and
+        // keep the heading's level; the depth comes from the levels the page
+        // uses, so missing outer headings fall back to its highest level.
+        if let BlockKind::Heading { level, .. } = cur
+            && !self.markdown
+            && let Some(num) = body.strip_suffix('.').or_else(|| body.strip_suffix('。'))
+            && num.contains('.')
+            && num.split('.').all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return Some(BlockKind::Heading { level: *level, seq_auto: true });
         }
         if let Some(lang) = body.strip_prefix("```") {
             return code(lang);
@@ -3137,7 +3276,8 @@ impl Core {
         }
         let Some(t) = self.text_of(p.block) else { return false };
         let Some(before) = t.text[..p.offset].strip_suffix(' ') else { return false };
-        let start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        // after the last space, which may be wider than a byte (U+3000)
+        let start = before.char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
         let word = before[start..].trim_end_matches(|c: char| ".,;:!?)]}'\"。，；：！？）】、".contains(c));
         let lower = word.to_ascii_lowercase();
         let rest = ["https://", "http://", "www."].iter().find_map(|s| lower.strip_prefix(s));
@@ -3456,11 +3596,17 @@ impl Core {
     }
 
     /// Put the caret at the end of the last text unit inside block `id`
-    /// (or on it when atomic).
+    /// (or on it when atomic). Found in the tree, folds or not: blocks pasted
+    /// after a folded heading get their caret all the same (`reveal_caret` opens it).
     pub fn caret_to_end_of(&mut self, id: BlockId) {
-        let us = units(&self.doc);
-        let inside = inside_of(path_index(&self.doc.blocks), &[id]);
-        let target = us.iter().rev().find(|u| u.id == id || inside(u.id)).map(|u| u.id).unwrap_or(id);
+        fn last(b: &Block) -> Option<BlockId> {
+            let inner = match &b.kind {
+                BlockKind::Table(t) => t.rows.iter().flatten().rev().find_map(|c| c.blocks.iter().rev().find_map(last)),
+                _ => b.children.iter().rev().find_map(last),
+            };
+            inner.or_else(|| (!b.kind.is_container() && !matches!(b.kind, BlockKind::Table(_))).then_some(b.id))
+        }
+        let target = self.block(id).and_then(last).unwrap_or(id);
         let len = self.len_of(target);
         self.sel = Selection::caret(Pos::new(target, len));
     }
@@ -3770,6 +3916,83 @@ mod tests {
         c.units()[n].id
     }
 
+    #[test]
+    fn paragraph_indent_skips_non_body_and_container_paragraphs() {
+        let mut c = doc(
+            "<title>T</title><h1>h</h1><ul><li>l<p>list child</p></li></ul>\
+             <blockquote><p>q</p></blockquote>\
+             <callout><p>c</p></callout><pre lang=\"plaintext\"><code>x</code></pre>\
+             <table><tr><td><p>cell</p></td></tr></table><p>正文</p>",
+        );
+        let list_child = c.block_order(false).into_iter().find(|id| c.text_of(*id).is_some_and(|t| t.text == "list child")).unwrap();
+        assert!(matches!(c.kind_of(list_child), Some(BlockKind::Text)));
+        assert!(!c.para_indent_scope(list_child));
+        let body = c.block_order(false).into_iter().last().unwrap();
+        for id in c.block_order(false) {
+            assert_eq!(c.para_indent_scope(id), id == body);
+        }
+        // Only the plain paragraph at the end takes the indent.
+        assert_eq!(c.indent_all_paragraphs(), 1);
+        assert_eq!(xml(&c).matches(PARA_INDENT).count(), 1, "{}", xml(&c));
+        assert!(xml(&c).ends_with(&format!("<p>{PARA_INDENT}正文</p>\n")), "{}", xml(&c));
+        // Typing right after the indent keeps the paragraph's styling.
+        let mut c = doc("<title>T</title><p><b>粗</b>正文</p>");
+        let p = id(&c, 1);
+        assert_eq!(c.indent_all_paragraphs(), 1);
+        c.sel = Selection::caret(Pos::new(p, PARA_INDENT.len()));
+        c.insert_text("新");
+        let t = c.text_of(p).unwrap();
+        assert_eq!(t.text, format!("{PARA_INDENT}新粗正文"));
+        let bold_at = |off: usize| t.spans().find(|(r, _)| r.contains(&off)).is_some_and(|(_, m)| m.bold);
+        assert!(bold_at(PARA_INDENT.len()));
+        assert!(bold_at(PARA_INDENT.len() + "新".len()));
+    }
+
+    #[test]
+    fn paragraph_indent_survives_markdown_round_trip() {
+        let mut c = doc("<title>T</title><p>第一行</p>");
+        assert_eq!(c.indent_all_paragraphs(), 1);
+        let saved = crate::markdown::write_file(&c.doc, "", None);
+        assert!(saved.contains(&format!("{PARA_INDENT}第一行")), "{saved}");
+        let again = crate::markdown::parse_file(&saved, "T", None);
+        assert_eq!(again.blocks[0].text.text, format!("{PARA_INDENT}第一行"));
+    }
+
+    #[test]
+    fn indent_all_paragraphs_is_one_undo_step() {
+        let mut c = doc(
+            "<title>T</title>\
+             <p>一</p>\
+             <p>\u{3000}\u{3000}二</p>\
+             <h1>标题</h1>\
+             <ul><li>列表项<p>列表里的段落</p></li></ul>\
+             <blockquote><p>引用</p></blockquote>\
+             <callout><p>高亮块</p></callout>\
+             <table><tr><td><p>格</p></td></tr></table>\
+             <pre lang=\"plaintext\"><code>f()</code></pre>",
+        );
+        let before = xml(&c);
+        assert_eq!(c.para_indent_count(), 2, "只有两句普通正文在范围内");
+        // A selection inside an indented paragraph moves with its characters.
+        c.sel = Selection { anchor: Pos::new(id(&c, 1), 0), head: Pos::new(id(&c, 1), 3) };
+        assert_eq!(c.indent_all_paragraphs(), 1, "已缩进的那句不重复补");
+        assert_eq!(c.sel, Selection { anchor: Pos::new(id(&c, 1), 0), head: Pos::new(id(&c, 1), 3 + PARA_INDENT.len()) });
+        assert_eq!(c.indent_all_paragraphs(), 0);
+        let mut texts = vec![];
+        c.doc.for_each_block(|b| {
+            if !b.text.text.is_empty() {
+                texts.push(b.text.text.clone());
+            }
+        });
+        let has = |s: &str| texts.iter().any(|t| t.as_str() == s);
+        assert!(has("\u{3000}\u{3000}一"), "{texts:?}");
+        assert!(has("\u{3000}\u{3000}二"), "{texts:?}");
+        assert!(has("列表项") && has("列表里的段落") && has("引用") && has("高亮块") && has("格"), "{texts:?}");
+        assert!(c.undo());
+        assert_eq!(xml(&c), before, "一次撤销退回全文缩进");
+        assert!(!c.undo());
+    }
+
     /// 右键: a click inside the selection keeps it, one outside replaces it.
     #[test]
     fn right_click_keeps_the_selection_it_lands_in() {
@@ -3827,6 +4050,22 @@ mod tests {
             assert!(c.undo());
             assert_eq!(c.doc.title.text, title);
         }
+    }
+
+    #[test]
+    fn unchanged_code_fold_keeps_pending_edit_generation_valid() {
+        let mut c = doc("<title>T</title><p>a</p><pre lang=\"plaintext\"><code>x</code></pre>");
+        let code = id(&c, 2);
+        let generation = c.generation;
+        for block in [code, TITLE, id(&c, 1)] {
+            assert!(!c.set_code_folded(block, false));
+            assert_eq!(c.generation, generation);
+        }
+        assert!(c.set_code_folded(code, true));
+        let folded_generation = c.generation;
+        assert!(folded_generation > generation);
+        assert!(!c.set_code_folded(code, true));
+        assert_eq!(c.generation, folded_generation);
     }
 
     /// A code block's fold is saved with the document, outside the edit history.
@@ -3887,6 +4126,58 @@ mod tests {
         let mut c = doc("<title>T</title><hr/><p>a</p>");
         let (hr, a) = (id(&c, 1), id(&c, 2));
         assert!(!c.move_blocks(&[a], hr, DropPlace::FirstChild));
+        // Found by the fuzzer: dropped files went in as a code block's or a divider's
+        // children, which nothing shows or saves; they go after it.
+        let mut c = doc("<title>T</title><pre lang=\"rust\"><code>c</code></pre><hr/>");
+        let (code, hr) = (id(&c, 1), id(&c, 2));
+        c.insert_blocks_at(vec![Block::text("x")], code, DropPlace::FirstChild);
+        c.insert_blocks_at(vec![Block::text("y")], hr, DropPlace::FirstChild);
+        assert_eq!(xml(&c), "<title>T</title>\n<pre lang=\"rust\"><code>c</code></pre>\n<p>x</p>\n<hr/>\n<p>y</p>\n");
+    }
+
+    /// Found by the fuzzer: ⌘B or a color with blocks selected (Esc, a marquee, cells) styled a
+    /// code block among them, which saving then dropped.
+    #[test]
+    fn marks_on_selected_blocks_skip_code() {
+        let mut c = doc("<title>T</title><p>a</p><pre lang=\"rust\"><code>fn</code></pre>");
+        let (p, code) = (id(&c, 1), id(&c, 2));
+        c.select_blocks(p, code);
+        let ids = c.block_sel_ids();
+        assert_eq!(ids, [p, code]);
+        c.apply_marks_to_blocks(&ids, |m| m.bold = true);
+        c.apply_marks_to_blocks(&ids, |m| m.text_color = Some(ColorName("red".into())));
+        assert_eq!(xml(&c), "<title>T</title>\n<p><span text-color=\"red\"><b>a</b></span></p>\n<pre lang=\"rust\"><code>fn</code></pre>\n");
+        assert!(c.block(code).unwrap().text.runs.iter().all(|r| r.marks == Marks::default()));
+    }
+
+    /// Found by the fuzzer: Markdown with a quote pasted on an empty folded heading left the
+    /// caret on the quote itself (no place for a caret): the end of what was pasted was looked
+    /// for among the blocks on screen, and the fold hid it.
+    #[test]
+    fn paste_after_a_folded_heading_puts_the_caret_in_it() {
+        for md in ["> 引\n>\n> 二段", "| a |\n| - |\n| b |"] {
+            let mut c = doc("<title>T</title><h1 folded=\"true\"></h1><p>藏</p>");
+            c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+            c.paste_markdown(md);
+            c.reveal_caret();
+            let h = c.sel.head.block;
+            assert!(c.units().iter().any(|u| u.id == h && u.text), "{md:?}: caret on {:?} in\n{}", c.block(h).map(|b| &b.kind), xml(&c));
+            assert_eq!(c.text_of(h).unwrap().text, if md.starts_with('>') { "二段" } else { "b" });
+        }
+    }
+
+    /// Found by the fuzzer: ⌘⇧↓ on blocks ending in a picture, with a folded heading next, put
+    /// the heading above them; the fold hid the picture and the selection's end jumped to the
+    /// document's first place (here a table cell), across the table's edge.
+    #[test]
+    fn a_selection_end_on_a_picture_a_fold_hides_stays_on_it() {
+        let mut c = doc("<title>T</title><table><tr><td><p>c</p></td></tr></table><p>a</p><img src=\"x.png\"/><h1 folded=\"true\">H</h1><p>藏</p>");
+        let [a, img, h] = [1, 2, 3].map(|i| c.doc.blocks[i].id);
+        c.sel = Selection { anchor: Pos::new(a, 0), head: Pos::new(img, 0) };
+        c.move_block(h, a, false);
+        assert_eq!(c.sel, Selection { anchor: Pos::new(a, 0), head: Pos::new(img, 0) });
+        c.reveal_caret();
+        assert!(c.units().iter().any(|u| u.id == img), "{}", xml(&c));
     }
 
     /// #237: the unused-asset sweep reads the disk, so an editor has to say
@@ -4240,6 +4531,36 @@ mod tests {
         assert!(c.in_block_mode());
         c.delete_selected_blocks();
         assert_eq!(xml(&c), "<title>T</title>\n<p>keep</p>\n");
+    }
+
+    #[test]
+    fn a_table_caption_survives_editing_saving_and_reopening() {
+        let mut c = doc("<title>T</title><table><tr><td><p>a</p></td></tr></table><p>b</p>");
+        let t = c.doc.blocks[0].id;
+        // 编辑表注:界面按 Typing 检查点后直接改表字段。
+        c.checkpoint(EditKind::Typing);
+        let Some(b) = c.block_mut(t) else { panic!() };
+        let BlockKind::Table(tt) = &mut b.kind else { panic!("table expected") };
+        tt.caption = Some("材料 $x^2$".into());
+        let saved = xml(&c);
+        assert!(saved.contains("<table caption=\"材料 $x^2$\">"), "{saved}");
+        // 保存后重开:表注仍在,原样再存一次一个字节都不变。
+        let mut c2 = doc(&saved);
+        let t2 = c2.doc.blocks[0].id;
+        let BlockKind::Table(t2t) = &c2.doc.blocks[0].kind else { panic!() };
+        assert_eq!(t2t.caption.as_deref(), Some("材料 $x^2$"));
+        assert_eq!(xml(&c2), saved);
+        // 清空表注等于没有:不写属性,读回是 None。
+        c2.checkpoint(EditKind::Typing);
+        let BlockKind::Table(t3) = &mut c2.block_mut(t2).unwrap().kind else { panic!() };
+        t3.caption = None;
+        assert!(!xml(&c2).contains("caption="), "{}", xml(&c2));
+        // 撤销回到有表注的版本。
+        assert!(c2.undo());
+        assert!(xml(&c2).contains("caption=\"材料 $x^2$\""));
+        // 最初那次编辑也只是一步撤销。
+        assert!(c.undo());
+        assert!(!xml(&c).contains("caption="));
     }
 
     #[test]
@@ -4738,6 +5059,73 @@ mod tests {
         assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: true })));
     }
 
+    /// "1.1. ", "1.1.1. " … at a heading's start switch auto-numbering on at
+    /// any depth, keep the level and the text; elsewhere the prefix stays.
+    #[test]
+    fn multilevel_heading_shortcuts() {
+        for (level, prefix) in [(2u8, "1.1. "), (3, "1.1.1. "), (4, "1.1.1.1. "), (2, "1.1。 "), (2, "1．1． ")] {
+            let mut c = doc(&format!("<title>T</title><h{level}>内容</h{level}>"));
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: l, seq_auto: true }) if *l == level), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, "内容");
+            assert!(c.undo());
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { seq_auto: false, .. })));
+            assert_eq!(c.text_of(b).unwrap().text, format!("{prefix}内容"), "{prefix:?}");
+            assert!(c.undo());
+            assert_eq!(c.text_of(b).unwrap().text, "内容");
+        }
+        // Only headings trigger; a body paragraph keeps the prefix as typed.
+        for prefix in ["1.1. ", "1.1.1. ", "1..1. ", "1.1 ", "1.1.2 "] {
+            let mut c = doc("<title>T</title><p></p>");
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Text)), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, prefix);
+        }
+        // The single-level "1. " still turns a heading's numbering on.
+        let mut c = doc("<title>T</title><h2></h2>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "1. ");
+        assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: true })));
+    }
+
+    /// Markdown can't keep heading auto-numbering, so there "1. " and "1.1. "
+    /// stay as typed.
+    #[test]
+    fn markdown_headings_keep_typed_numbers() {
+        for prefix in ["1. ", "1.1. "] {
+            let mut c = doc("<title>T</title><h2></h2>");
+            c.markdown = true;
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: false })), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, prefix);
+        }
+    }
+
+    /// The numbers fall back to the highest heading level the page uses: one
+    /// auto-numbered h3 is "1.", while h2 + h4 are "1." and "1.1".
+    #[test]
+    fn multilevel_numbering_falls_back_to_the_used_levels() {
+        let mut c = doc("<title>T</title><h3></h3>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "1.1. ");
+        assert_eq!(heading_orders(&c.doc.blocks).get(&b).map(String::as_str), Some("1."));
+        let mut c = doc("<title>T</title><h2 seq=\"auto\"></h2><h4></h4>");
+        let ids: Vec<BlockId> = c.block_order(false).into_iter().filter(|id| matches!(c.kind_of(*id), Some(BlockKind::Heading { .. }))).collect();
+        c.sel = Selection::caret(Pos::new(ids[1], 0));
+        typed(&mut c, "1.1.1. ");
+        let orders = heading_orders(&c.doc.blocks);
+        assert_eq!(orders.get(&ids[0]).map(String::as_str), Some("1."));
+        assert_eq!(orders.get(&ids[1]).map(String::as_str), Some("1.1"), "{orders:?}");
+    }
+
     #[test]
     fn markdown_inline_rules() {
         let cases = [
@@ -4767,6 +5155,17 @@ mod tests {
         assert_eq!(c.doc.blocks[0].children.len(), 2);
         c.toggle_turn_into(&[a, b], BlockKind::Quote);
         assert_eq!(xml(&c), "<title>T</title>\n<p>a</p>\n<p>b</p>\n");
+    }
+
+    /// Found by the edit fuzzer: blocks first in one cell and second in the next were taken
+    /// for neighbours (the same place in their cells) and wrapped as one group: a panic.
+    #[test]
+    fn turn_into_a_quote_across_cells_wraps_each_cells_own() {
+        let mut c = doc("<title>T</title><table><tr><td><p>a</p></td><td><p>b</p><p>c</p></td></tr><tr><td><p>d</p><p>e</p></td><td><p>f</p></td></tr></table>");
+        let ids = |c: &Core, cell: (usize, usize), i: usize| match &c.doc.blocks[0].kind { BlockKind::Table(t) => t.rows[cell.0][cell.1].blocks[i].id, _ => unreachable!() };
+        let (b, e) = (ids(&c, (0, 1), 0), ids(&c, (1, 0), 1));
+        c.turn_into(&[b, e], BlockKind::Quote);
+        assert_eq!(xml(&c), "<title>T</title>\n<table>\n  <colgroup><col width=\"100\"/><col width=\"100\"/></colgroup>\n  <tbody>\n    <tr><td><p>a</p></td><td><blockquote><p>b</p></blockquote><p>c</p></td></tr>\n    <tr><td><p>d</p><blockquote><p>e</p></blockquote></td><td><p>f</p></td></tr>\n  </tbody>\n</table>\n");
     }
 
     #[test]
@@ -4837,7 +5236,8 @@ mod tests {
         assert_eq!(c.equation_source(p).as_deref(), Some("x^2+1"));
         assert_eq!(c.sel, Selection::caret(Pos::new(b, 2 + EQUATION.len())));
         let after = xml(&c);
-        assert!(after.contains("<p>a <latex>x^2+1</latex> b</p>"), "{after}");
+        // (bold like the text it was: its first run's marks, links and code aside)
+        assert!(after.contains("<p>a <b><latex>x^2+1</latex></b> b</p>"), "{after}");
         // Markdown keeps it as `$...$`, and reads it back as the same equation.
         let md = crate::markdown::write_file(&c.doc, "", None);
         assert!(md.contains("a $x^2+1$ b"), "{md}");

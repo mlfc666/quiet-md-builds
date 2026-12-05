@@ -132,6 +132,7 @@ fn parse_align(e: &Element) -> Align {
     match e.attr("align") {
         Some("center") => Align::Center,
         Some("right") => Align::Right,
+        Some("justify") => Align::Justify,
         _ => Align::Left,
     }
 }
@@ -428,17 +429,19 @@ fn parse_table(e: &Element) -> Table {
     // Place cells by HTML occupancy: each cell takes the next free slot of
     // its row; the slots its spans cover become `TableCell::covered`.
     let mut taken: Vec<Vec<bool>> = vec![];
-    // Per row: whether it sits in <thead>, is all <th>, starts with <th>.
-    let mut kinds: Vec<(bool, bool, bool)> = vec![];
+    // Per row: whether it sits in <thead>, is all <th>, starts with <th> (`None`: a cell from a
+    // row above covers its first slot), is one cell from the first column.
+    let mut kinds: Vec<(bool, bool, Option<bool>, bool)> = vec![];
     for (r, (tr, head)) in trs.iter().enumerate() {
         if rows.len() <= r {
             rows.resize_with(r + 1, Vec::new);
             taken.resize_with(r + 1, Vec::new);
         }
-        // A row whose first slot a cell above covers counts as starting with <th>
-        // when that cell does (checked through the row that holds it).
-        let (mut all_th, mut any) = (true, false);
-        let mut first_th = taken[r].first().copied().unwrap_or(false);
+        // A row whose first slot a cell above covers says nothing of its own (the cell is
+        // checked through the row that holds it).
+        let (mut all_th, mut any, mut cells) = (true, false, 0);
+        let mut first_th = if taken[r].first().copied().unwrap_or(false) { None } else { Some(false) };
+        let mut first_col = false;
         let mut c = 0;
         for n in &tr.children {
             if let Node::El(td) = n
@@ -448,10 +451,12 @@ fn parse_table(e: &Element) -> Table {
                     c += 1;
                 }
                 if c == 0 {
-                    first_th = td.name == "th";
+                    first_th = Some(td.name == "th");
+                    first_col = true;
                 }
                 all_th &= td.name == "th";
                 any = true;
+                cells += 1;
                 let colspan: usize = td.attr("colspan").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
                 let rowspan: usize = td.attr("rowspan").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, trs.len() - r);
                 for rr in r..r + rowspan {
@@ -479,14 +484,18 @@ fn parse_table(e: &Element) -> Table {
                 c += colspan;
             }
         }
-        kinds.push((*head, any && all_th, first_th));
+        kinds.push((*head, any && all_th, first_th, cells == 1 && first_col));
     }
     header_rows = kinds.iter().take_while(|k| k.0).count();
-    if header_rows == 0 && kinds.first().is_some_and(|k| k.1) {
+    // A first row all <th> without <thead> is a header row, as other apps write one; but one
+    // cell in the first column, with every row starting with <th>, is the 标题列 alone (a header
+    // row is written in <thead>).
+    if header_rows == 0 && kinds.first().is_some_and(|k| k.1 && !(k.3 && kinds.iter().all(|k| k.2 != Some(false)))) {
         header_rows = 1;
     }
     let body = &kinds[header_rows.min(kinds.len())..];
-    let header_col = !body.is_empty() && body.iter().all(|k| k.2);
+    // (a header row's cell merged down into the body tells nothing of a 标题列)
+    let header_col = body.iter().any(|k| k.2 == Some(true)) && body.iter().all(|k| k.2 != Some(false));
     let ncols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     while col_widths.len() < ncols {
         col_widths.push(Table::DEFAULT_WIDTH);
@@ -499,7 +508,7 @@ fn parse_table(e: &Element) -> Table {
             }
         }
     }
-    let mut t = Table { col_widths, header_rows, header_col, rows };
+    let mut t = Table { col_widths, header_rows, header_col, caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string), rows };
     t.repair();
     t
 }
@@ -765,6 +774,7 @@ fn align_attr(a: Align) -> &'static str {
         Align::Left => "",
         Align::Center => " align=\"center\"",
         Align::Right => " align=\"right\"",
+        Align::Justify => " align=\"justify\"",
     }
 }
 
@@ -947,6 +957,7 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
                 Align::Left => " align=\"left\"",
                 Align::Center => " align=\"center\"",
                 Align::Right => " align=\"right\"",
+                Align::Justify => " align=\"justify\"",
             });
             s.push_str("/>\n");
         }
@@ -1007,7 +1018,11 @@ fn fmt_num(v: f32) -> String {
 }
 
 fn write_table(t: &Table, s: &mut String, depth: usize) {
-    s.push_str("<table>\n");
+    s.push_str("<table");
+    if let Some(c) = &t.caption {
+        s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));
+    }
+    s.push_str(">\n");
     indent(s, depth + 1);
     s.push_str("<colgroup>");
     for w in &t.col_widths {
@@ -1104,20 +1119,20 @@ fn write_inline(t: &RichText, s: &mut String) {
         }
     };
     for (range, m) in t.spans() {
-        if let Some(obj) = &m.inline {
-            close_to(&mut stack, 0, s);
-            // Adjacent identical objects share one run.
-            for _ in t.text[range].chars() {
-                s.push_str(&obj.xml);
-            }
-            continue;
-        }
+        // An object in bold, a link, ... sits inside those tags as text does (they read back so).
         let want = wrappers(m);
         let keep = stack.iter().zip(&want).take_while(|(a, b)| a == b).count();
         close_to(&mut stack, keep, s);
         for w in &want[keep..] {
             s.push_str(&w.0);
             stack.push(w.clone());
+        }
+        if let Some(obj) = &m.inline {
+            // Adjacent identical objects share one run.
+            for _ in t.text[range].chars() {
+                s.push_str(&obj.xml);
+            }
+            continue;
         }
         let mut first = true;
         for part in t.text[range].split('\n') {
@@ -1334,6 +1349,17 @@ mod tests {
         assert_eq!(serialize(&doc), x);
     }
 
+    /// A link to a heading of the same page is a plain `<a>` with a fragment.
+    #[test]
+    fn heading_links_round_trip() {
+        let x = "<title>T</title>\n<h2>第 3 节</h2>\n<p>见<a href=\"#第-3-节\">第 3 节</a></p>\n";
+        let doc = parse(x).unwrap();
+        let link = doc.blocks[1].text.spans().find_map(|(_, m)| m.link.clone());
+        assert_eq!(link.as_deref(), Some("#第-3-节"));
+        assert_eq!(crate::markdown::find_heading(&doc, "#第-3-节"), Some(doc.blocks[0].id));
+        assert_eq!(serialize(&doc), x);
+    }
+
     #[test]
     fn reminders_round_trip() {
         let doc = parse("<title>T</title><p>交付 <time expire-time=\"1761200000000\" notify-time=\"1761199700000\" should-notify=\"false\">x</time> 前</p>").unwrap();
@@ -1371,6 +1397,48 @@ mod tests {
         assert_eq!((t2.header_rows, t2.header_col, t2.rows.len()), (1, true, 3));
     }
 
+    /// Found by the fuzzer: a 标题列 with no 标题行 in a one-column table (or under a first row
+    /// merged across) writes a first row of one <th>, which read back as a header row too.
+    #[test]
+    fn a_header_column_alone_is_not_read_as_a_header_row() {
+        for x in [
+            "<title>T</title>\n<table>\n  <colgroup><col width=\"100\"/></colgroup>\n  <tbody>\n    <tr><th><p>a</p></th></tr>\n    <tr><th><p>b</p></th></tr>\n  </tbody>\n</table>\n",
+            "<title>T</title>\n<table>\n  <colgroup><col width=\"100\"/><col width=\"100\"/></colgroup>\n  <tbody>\n    <tr><th colspan=\"2\"><p>a</p></th></tr>\n    <tr><th><p>b</p></th><td><p>c</p></td></tr>\n  </tbody>\n</table>\n",
+        ] {
+            let doc = parse(x).unwrap();
+            let BlockKind::Table(t) = &doc.blocks[0].kind else { panic!() };
+            assert_eq!((t.header_rows, t.header_col), (0, true), "{x}");
+            assert_eq!(serialize(&doc), x);
+        }
+        // Without <thead>, a first row of <th> is still a header row (other apps write it so).
+        for (x, want) in [("<title>T</title><table><tr><th><p>h</p></th></tr><tr><td><p>b</p></td></tr></table>", (1, false)),
+            ("<title>T</title><table><tr><th><p>h</p></th><th><p>i</p></th></tr><tr><th><p>b</p></th><td><p>c</p></td></tr></table>", (1, true))] {
+            let BlockKind::Table(t) = &parse(x).unwrap().blocks[0].kind else { panic!() };
+            assert_eq!((t.header_rows, t.header_col), want, "{x}");
+        }
+    }
+
+    #[test]
+    fn table_caption_round_trips() {
+        let x = "<title>T</title>\n<table caption=\"轴承材料 &amp; 性能\">\n  <colgroup><col width=\"120\"/></colgroup>\n  <tbody>\n    <tr><td><p>a</p></td></tr>\n  </tbody>\n</table>\n";
+        let doc = parse(x).unwrap();
+        let BlockKind::Table(t) = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(t.caption.as_deref(), Some("轴承材料 & 性能"));
+        let out = serialize(&doc);
+        assert!(out.contains("<table caption=\"轴承材料 &amp; 性能\">"), "{out}");
+        let again = parse(&out).unwrap();
+        let BlockKind::Table(t2) = &again.blocks[0].kind else { panic!() };
+        assert_eq!(t2.caption.as_deref(), Some("轴承材料 & 性能"));
+        // 没有表注的表格不写这个属性，旧文件行为不变。
+        let plain = parse("<title>T</title><table><tbody><tr><td><p>a</p></td></tr></tbody></table>").unwrap();
+        assert!(!serialize(&plain).contains("caption="));
+        // 空字符串与缺失同义：不写属性，读回是 None。
+        let blank = parse("<title>T</title><table caption=\"\"><tbody><tr><td><p>a</p></td></tr></tbody></table>").unwrap();
+        let BlockKind::Table(t3) = &blank.blocks[0].kind else { panic!() };
+        assert_eq!(t3.caption, None);
+        assert!(!serialize(&blank).contains("caption="));
+    }
+
     #[test]
     fn files_round_trip() {
         let x = "<title>T</title>\n<figure view-type=\"Preview\" align=\"center\"><source path=\"/a/报告 &amp; 1.docx\" name=\"报告 &amp; 1.docx\"/></figure>\n<figure view-type=\"Card\"><source token=\"boxcnX\" name=\"b.zip\"/></figure>\n<p>见 <source path=\"/a/c.pdf\" name=\"c.pdf\"/> 附件</p>\n";
@@ -1389,6 +1457,29 @@ mod tests {
         assert_eq!((f.name.as_str(), f.view), ("y.mp4", FileView::Card));
     }
 
+    /// Found by the format fuzzer: an equation made bold with its text (or linked, colored)
+    /// lost that on save, though `<b><latex>` reads as a bold equation.
+    #[test]
+    fn marks_on_an_inline_object_are_written() {
+        let x = "<title></title>\n<p><b>a<latex>x^2</latex></b><a href=\"https://a.com\"><span text-color=\"red\"><footnote-ref id=\"1\"/></span></a></p>\n";
+        let doc = parse(x).unwrap();
+        let ms: Vec<_> = doc.blocks[0].text.runs.iter().map(|r| (r.marks.bold, r.marks.link.is_some(), r.marks.inline.is_some())).collect();
+        assert_eq!(ms, [(true, false, false), (true, false, true), (false, true, true)]);
+        assert_eq!(serialize(&doc), x.replace("<a href=\"https://a.com\"><span text-color=\"red\">", "<span text-color=\"red\"><a href=\"https://a.com\">").replace("</span></a>", "</a></span>"));
+    }
+
+    /// Found by the format fuzzer: a header row's cell merged down over the first column of the
+    /// row below read back as a 标题列 too.
+    #[test]
+    fn a_header_cell_merged_into_the_body_is_not_a_header_column() {
+        let x = "<title></title><table><thead><tr><th rowspan=\"2\"><p>a</p></th><th><p>b</p></th></tr></thead><tbody><tr><td><p>c</p></td></tr><tr><td><p>d</p></td><td><p>e</p></td></tr></tbody></table>";
+        let BlockKind::Table(t) = &parse(x).unwrap().blocks[0].kind else { panic!() };
+        assert_eq!((t.header_rows, t.header_col), (1, false));
+        let with_col = x.replace("<td><p>d", "<th><p>d").replace("d</p></td>", "d</p></th>");
+        let BlockKind::Table(t) = &parse(&with_col).unwrap().blocks[0].kind else { panic!() };
+        assert_eq!((t.header_rows, t.header_col), (1, true));
+    }
+
     /// A cell's 垂直对齐 is one of the four kept; anything else is not read.
     #[test]
     fn unknown_vertical_align_is_not_read() {
@@ -1399,6 +1490,17 @@ mod tests {
         };
         for v in ["top", "center", "middle", "bottom"] { assert_eq!(cell(v).as_deref(), Some(v)); }
         for v in ["x;background:url(//e.x)", "middle&quot; onclick=&quot;x", "Middle", ""] { assert_eq!(cell(v), None, "{v}"); }
+    }
+
+    #[test]
+    fn justify_alignment_round_trips_and_unknown_values_read_as_left() {
+        let doc = parse("<title>T</title><p align=\"justify\">两端对齐</p>").unwrap();
+        assert_eq!(doc.blocks[0].align, Align::Justify);
+        let out = serialize(&doc);
+        assert!(out.contains("<p align=\"justify\">"), "{out}");
+        let unknown = parse("<title>T</title><p align=\"middle\">两端对齐</p>").unwrap();
+        assert_eq!(unknown.blocks[0].align, Align::Left);
+        assert!(!serialize(&unknown).contains("middle"));
     }
 
     /// Every block kind, in the canonical saved form: loading and saving it changes nothing.

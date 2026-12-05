@@ -28,7 +28,7 @@ pub(super) const META: &str = "meta";
 pub(super) const FOLDER_ITEM: &str = "_root";
 /// The fields of an item this build reads and writes; others (a newer
 /// build's) are kept as they are.
-pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths"];
+pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths", "folds"];
 
 type Fields = BTreeMap<String, (Value, u64)>;
 
@@ -249,7 +249,7 @@ pub(super) fn written(p: &Path, m: Option<&crate::vfs::Metadata>, dataless: bool
     { let _ = m; if !dataless && let Ok(b) = crate::vfs::read(p) { b.hash(&mut h); } }
     // The web build's files change only through this process.
     #[cfg(target_family = "wasm")]
-    { let _ = (p, m, dataless); }
+    { let _ = (p, m, dataless); 0u8.hash(&mut h); }
     h.finish()
 }
 
@@ -666,7 +666,7 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
     if !own.fs_is_dir() && out.values().all(BTreeMap::is_empty) { return Ok(()) }
     crate::vfs::create_dir_all(&own)?;
     let mut wrote = vec!["device.json".to_string()];
-    put_shard(&own.join("device.json"), &serde_json::to_vec_pretty(me)?)?;
+    let mut written = put_shard(&own.join("device.json"), &serde_json::to_vec_pretty(me)?)? as usize;
     for (n, items) in out {
         let (name, p) = (shard_name(n), own.join(shard_name(n)));
         let rel = format!("{}/{name}", me.id);
@@ -675,14 +675,22 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
             merged.last.remove(&rel);
         } else {
             let last = items.values().flat_map(|f| f.values().map(|x| x.1)).max().unwrap_or(0);
-            put_shard(&p, &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?)?;
+            written += put_shard(&p, &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?)? as usize;
             merged.last.insert(rel, (me.id.clone(), last));
         }
         wrote.push(name);
     }
-    // The folder's entries synced once, for every shard written.
+    // The folder's entries synced once, for every shard written. A write of several (a first open,
+    // an import, a migration) ends with one full flush: on Apple storage F_FULLFSYNC flushes the
+    // whole device's cache, not just this descriptor, so every shard ordered before it is on the
+    // disk once it returns. One or two (a pin, a move, a rename) stay ordered: old or new after a
+    // power cut, not waited for. What holds is each shard old or new; a write of several stopped
+    // part way can leave some shards new and others old (not the whole write or nothing), which
+    // the merged view reads as it reads another device's half-arrived files.
     #[cfg(unix)]
-    crate::vfs::File::open(&own)?.sync_all()?;
+    sync_file(&crate::vfs::File::open(&own)?, if written > 2 { Flush::Full } else { Flush::Ordered })?;
+    #[cfg(not(unix))]
+    let _ = written;
     if let Some(files) = merged.files.as_mut() {
         for name in wrote {
             let rel = format!("{}/{name}", me.id);
@@ -698,14 +706,27 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
 /// `bytes` already, the folder's entry left for the caller to sync. Its
 /// `.bak` (for `load_json`) is a cache: not synced to the disk, it costs a
 /// shard no second sync.
-fn put_shard(path: &Path, bytes: &[u8]) -> Result<()> {
+fn put_shard(path: &Path, bytes: &[u8]) -> Result<bool> {
     if hold_dataless(path) { return Err(not_written(path)) }
     match crate::vfs::read(path) {
-        Ok(old) if old == bytes => return Ok(()),
+        Ok(old) if old == bytes => return Ok(false),
         Ok(old) => { let _ = write_cache(&with_suffix(path, ".bak"), &old); }
         Err(_) => {}
     }
-    write_atomic_then(path, bytes, false)
+    // Ordered, not flushed: old or new after a power cut; `write_own` decides on the flush.
+    write_atomic_with(path, bytes, false, Flush::Ordered)?;
+    Ok(true)
+}
+
+// Tests: the shard writes from now on fail before replacing their file once `n` have been
+// made (`set_crash_after`), as a crash there would leave them.
+#[cfg(test)]
+thread_local! { static CRASH_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+pub(crate) fn set_crash_after(n: Option<usize>) { CRASH_AFTER.with(|c| c.set(n)); }
+#[cfg(test)]
+pub(crate) fn crash_point() -> bool {
+    CRASH_AFTER.with(|c| match c.get() { Some(0) => true, Some(n) => { c.set(Some(n - 1)); false } None => false })
 }
 
 /// `write_own` for a device with one whole file (FORMAT 5).
@@ -815,8 +836,12 @@ pub(super) fn to_shards(root: &Path, me: &Device, warnings: &mut Vec<String>) ->
     let mut shards: BTreeMap<u8, BTreeMap<String, Fields>> = BTreeMap::new();
     for (item, fields) in f.items { shards.entry(shard_of(&item)).or_default().insert(item, fields); }
     crate::vfs::create_dir_all(&tmp)?;
-    write_atomic(&tmp.join("device.json"), &serde_json::to_vec_pretty(me)?)?;
-    for (n, items) in shards { write_atomic(&tmp.join(shard_name(n)), &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?)?; }
+    // Nothing in the temporary folder is seen until it is renamed into place: its files need only
+    // be ordered before that rename, and the folder holding it is fully flushed after.
+    write_atomic_with(&tmp.join("device.json"), &serde_json::to_vec_pretty(me)?, false, Flush::Ordered)?;
+    for (n, items) in shards { write_atomic_with(&tmp.join(shard_name(n)), &serde_json::to_vec_pretty(&ShardFile { v: 1, items })?, false, Flush::Ordered)?; }
+    #[cfg(unix)]
+    sync_file(&crate::vfs::File::open(&tmp)?, Flush::Ordered)?;
     crate::vfs::rename(&tmp, &own)?;
     #[cfg(unix)]
     crate::vfs::File::open(&d)?.sync_all()?;
@@ -873,7 +898,8 @@ pub fn device() -> Device {
             if let Some(p) = path.parent() { let _ = crate::vfs::create_dir_all(p); }
             let _ = write_atomic(&path, &serde_json::to_vec_pretty(&d).unwrap_or_default());
         }
-        d.platform = std::env::consts::OS.to_string();
+        // In a browser (the web client, which writes this file for itself): `web`.
+        d.platform = if cfg!(target_family = "wasm") { "web".into() } else { std::env::consts::OS.to_string() };
         if d.name.is_empty() { d.name = whoami_host(); }
         d
     }).clone();
@@ -882,15 +908,24 @@ pub fn device() -> Device {
     d
 }
 
-/// The computer's name as the system shows it (macOS 电脑名称), handed in by
-/// the app at launch: the core does not ask the system. Set it before the
-/// first top-level folder opens; an empty name keeps the environment's.
+/// A name handed in by the app at launch (an iPhone's model, the browser's
+/// "Chrome on macOS"), over the system's (`whoami_host`). Set it before the
+/// first top-level folder opens; an empty name keeps the system's.
 pub fn set_device_name(name: &str) { *NAME.write().unwrap_or_else(|e| e.into_inner()) = name.trim().to_string(); }
 static NAME: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 
-/// A name for this computer, for 移除已停用的设备 later.
+/// A name for this computer, for 移除已停用的设备 later and the cloud's list of
+/// devices: the same for the app and `quiet` (one device). macOS's 电脑名称
+/// ("Sida's MacBook Pro"), Windows' computer name, else the host name.
 fn whoami_host() -> String {
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default()
+    let env = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    if !env.trim().is_empty() || cfg!(any(target_family = "wasm", target_os = "ios")) { return env.trim().to_string() }
+    #[cfg(target_os = "macos")]
+    for args in [["--get", "ComputerName"], ["--get", "LocalHostName"]] {
+        let out = std::process::Command::new("/usr/sbin/scutil").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+        if let Ok(o) = out && o.status.success() && let Ok(s) = String::from_utf8(o.stdout) && !s.trim().is_empty() { return s.trim().to_string() }
+    }
+    ["/proc/sys/kernel/hostname", "/etc/hostname"].iter().find_map(|f| std::fs::read_to_string(f).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())).unwrap_or_default()
 }
 
 impl Device {
@@ -899,7 +934,7 @@ impl Device {
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() { return self.name.trim().to_string() }
         let platform = match self.platform.as_str() {
-            "macos" => "macOS", "ios" => "iOS", "windows" => "Windows", "linux" => "Linux", "android" => "Android",
+            "macos" => "macOS", "ios" => "iOS", "web" => "Web", "windows" => "Windows", "linux" => "Linux", "android" => "Android",
             "" => "?", p => p,
         };
         format!("{platform} {}", self.id.chars().take(4).collect::<String>())
