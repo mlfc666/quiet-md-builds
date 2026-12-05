@@ -104,12 +104,106 @@ pub fn parse(xml: &str) -> Result<Document> {
             });
             continue;
         }
+        if let Node::El(e) = n && e.name == "properties" {
+            doc.props = Some(props_yaml(e));
+            continue;
+        }
         parse_block_node(n, &mut doc.blocks);
     }
     if doc.blocks.is_empty() {
         doc.blocks.push(Block::text(""));
     }
     Ok(doc)
+}
+
+/// The Feishu ids [`parse_with_ids`] read off a document: the title's (the document's own id)
+/// and each block's, by its [`BlockPath`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockIds {
+    pub doc: Option<String>,
+    pub blocks: Vec<(BlockPath, String)>,
+}
+
+/// Where a block sits: indices from `Document::blocks` down through `children`; a table cell's
+/// blocks are one step further, the cell's slot in the table's grid (`row * ncols + col`), then
+/// the block's index in the cell.
+pub type BlockPath = Vec<usize>;
+
+/// A Feishu document read with its block ids (`docs_ai` fetch with `export_block_id`): every
+/// block's `id="…"` taken off into [`BlockIds`] (blocks kept verbatim lose theirs and their
+/// inner blocks' too), the document as [`parse`] reads the same XML without them.
+pub fn parse_with_ids(xml: &str) -> Result<(Document, BlockIds)> {
+    let doc_id = parse_dom(xml)?.into_iter().find_map(|n| match n { Node::El(e) if e.name == "title" => e.attr("id").map(str::to_string), _ => None });
+    let outer = IDS.replace(Some(Default::default()));
+    let doc = parse(xml);
+    let map = IDS.replace(outer).unwrap_or_default();
+    let doc = doc?;
+    let mut ids = BlockIds { doc: doc_id, blocks: vec![] };
+    fn walk(bs: &[Block], at: &mut BlockPath, map: &std::collections::HashMap<u64, String>, out: &mut Vec<(BlockPath, String)>) {
+        for (i, b) in bs.iter().enumerate() {
+            at.push(i);
+            if let Some(id) = map.get(&b.id.0) { out.push((at.clone(), id.clone())) }
+            walk(&b.children, at, map, out);
+            if let BlockKind::Table(t) = &b.kind {
+                for (slot, cell) in t.rows.iter().flatten().enumerate() {
+                    at.push(slot);
+                    walk(&cell.blocks, at, map, out);
+                    at.pop();
+                }
+            }
+            at.pop();
+        }
+    }
+    walk(&doc.blocks, &mut vec![], &map, &mut ids.blocks);
+    Ok((doc, ids))
+}
+
+/// `<properties>` as the YAML `Document::props` holds: one `<property name type>`
+/// a line (`props::set` writes it), a `yaml` one as its lines.
+fn props_yaml(e: &Element) -> String {
+    use crate::props::Value;
+    let text = |n: &[Node]| n.iter().map(|c| match c { Node::Text(t) => t.as_str(), _ => "" }).collect::<String>();
+    let mut yaml = String::new();
+    for p in e.children.iter().filter_map(|n| match n { Node::El(p) if p.name == "property" => Some(p), _ => None }) {
+        let key = p.attr("name").unwrap_or_default();
+        if key.is_empty() { continue }
+        let t = text(&p.children);
+        let value = match p.attr("type").unwrap_or("text") {
+            "list" => Value::List(p.children.iter().filter_map(|n| match n { Node::El(i) if i.name == "item" => Some(text(&i.children)), _ => None }).collect()),
+            "number" => Value::Number(t),
+            "checkbox" => Value::Checkbox(t.trim() == "true"),
+            "date" => Value::Date(t),
+            "datetime" => Value::DateTime(t),
+            "yaml" => { yaml.push_str(t.trim_end_matches('\n')); yaml.push('\n'); continue }
+            _ => Value::Text(t),
+        };
+        yaml = crate::props::set(&yaml, key, &value);
+    }
+    yaml
+}
+
+/// `Document::props` as `<properties>` (nothing when there are none). What
+/// the YAML has besides properties (comments) a DocxXML page doesn't keep.
+fn write_props(yaml: &str, s: &mut String) {
+    use crate::props::Value;
+    let props = crate::props::parse(yaml);
+    if props.is_empty() { return }
+    s.push_str("<properties>\n");
+    for p in &props {
+        let (ty, body) = match &p.value {
+            Value::Text(t) => ("", esc(t)),
+            Value::List(v) => ("list", v.iter().map(|i| format!("<item>{}</item>", esc(i))).collect()),
+            Value::Number(t) => ("number", esc(t)),
+            Value::Checkbox(b) => ("checkbox", b.to_string()),
+            Value::Date(t) => ("date", esc(t)),
+            Value::DateTime(t) => ("datetime", esc(t)),
+            Value::Raw(t) => ("yaml", esc(t).replace('\n', "&#10;")),
+        };
+        let ty = if ty.is_empty() { String::new() } else { format!(" type=\"{ty}\"") };
+        indent(s, 1);
+        s.push_str(&format!("<property name=\"{}\"{ty}>{body}</property>\n", esc_attr(&p.key)));
+    }
+    s.push_str("</properties>\n");
 }
 
 pub(crate) fn is_block_tag(name: &str) -> bool {
@@ -177,7 +271,42 @@ fn parse_blocks(children: &[Node]) -> Vec<Block> {
     out
 }
 
+thread_local! {
+    /// While [`parse_with_ids`] reads: each block's Feishu `id`, by the block's own id.
+    static IDS: std::cell::RefCell<Option<std::collections::HashMap<u64, String>>> = const { std::cell::RefCell::new(None) }
+}
+
+/// `e` without its `id` (taken into `IDS` for the block made of it), when ids are being read.
+fn take_id(e: &Element) -> (Option<String>, Option<Element>) {
+    if !feishu() { return (None, None) }
+    let Some(id) = e.attr("id").map(str::to_string) else { return (None, None) };
+    let mut e = e.clone();
+    e.attrs.retain(|(k, _)| k != "id");
+    (Some(id), Some(e))
+}
+
+fn note_id(id: Option<String>, b: &Block) {
+    if let Some(id) = id { IDS.with_borrow_mut(|m| if let Some(m) = m { m.insert(b.id.0, id); }) }
+}
+
+/// A block kept verbatim carries no Feishu ids of its own or of blocks inside it.
+fn strip_ids(e: &Element) -> Element {
+    let mut e = e.clone();
+    e.attrs.retain(|(k, _)| k != "id");
+    for c in &mut e.children { if let Node::El(c) = c && is_block_tag(&c.name) { *c = strip_ids(c) } }
+    e
+}
+
 fn parse_block(e: &Element, out: &mut Vec<Block>) {
+    let (id, stripped) = take_id(e);
+    let e = stripped.as_ref().unwrap_or(e);
+    let at = out.len();
+    parse_block_inner(e, out);
+    // (a list's items note their own)
+    if out.len() == at + 1 { note_id(id, &out[at]) }
+}
+
+fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
     let name = e.name.as_str();
     // Ours: an Excalidraw scene. Other boards (飞书's `type="blank"`, cloud
     // ones), or a scene that doesn't read, stay as they came.
@@ -260,7 +389,7 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
             Block::new(
                 BlockKind::Code {
                     lang: crate::lang::from_token(e.attr("lang").unwrap_or("")),
-                    caption: e.attr("caption").map(str::to_string),
+                    caption: caption_of(e),
                     wrap: e.attr("wrap") == Some("true"),
                     show_code: e.attr("view") == Some("code"),
                 },
@@ -276,9 +405,9 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
                 BlockKind::Image {
                     src_kind: kind,
                     src,
-                    width: e.attr("width").and_then(|v| v.parse().ok()),
-                    height: e.attr("height").and_then(|v| v.parse().ok()),
-                    caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string),
+                    width: e.attr("width").and_then(|v| v.parse::<f32>().ok()).map(|w| scaled(e, w)),
+                    height: e.attr("height").and_then(|v| v.parse::<f32>().ok()).map(|h| scaled(e, h)),
+                    caption: caption_of(e).filter(|c| !c.is_empty()),
                     crop: e.attr("crop").and_then(parse_crop),
                 },
                 RichText::default(),
@@ -305,8 +434,10 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
                 })
                 .map(|c| {
                     let ratio = c.attr("width-ratio").and_then(|v| v.parse().ok()).unwrap_or(0.5);
-                    Block::new(BlockKind::Column { ratio }, RichText::default())
-                        .with_children(non_empty(parse_blocks(&c.children)))
+                    let b = Block::new(BlockKind::Column { ratio }, RichText::default())
+                        .with_children(non_empty(parse_blocks(&c.children)));
+                    note_id(take_id(c).0, &b);
+                    b
                 })
                 .collect();
             Block::new(BlockKind::Grid, RichText::default()).with_children(cols)
@@ -318,16 +449,36 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
             Block::new(BlockKind::File(file_of(figure_source(e).unwrap_or(e), view)), RichText::default())
         }
         _ if is_inline_object(name) => Block::new(BlockKind::Text, inline_text(std::slice::from_ref(&Node::El(e.clone())))),
+        _ if feishu() => Block::new(BlockKind::Raw { tag: e.name.clone(), xml: serialize_el(&strip_ids(e)) }, RichText::default()),
         _ => Block::new(BlockKind::Raw { tag: e.name.clone(), xml: serialize_el(e) }, RichText::default()),
     };
     block.align = parse_align(e);
-    // Images are centred by default.
-    if e.name == "img" && e.attr("align").is_none() {
+    // Images are centred by default (飞书's are left: it leaves `align` out for left).
+    if e.name == "img" && e.attr("align").is_none() && !feishu() {
         block.align = Align::Center;
     }
     block.folded = e.attr("folded") == Some("true");
     block.bg = parse_bg(e, &block.kind);
     out.push(block);
+}
+
+/// Reading a Feishu document ([`parse_with_ids`]).
+fn feishu() -> bool { IDS.with_borrow(|m| m.is_some()) }
+
+/// A code block's or image's caption; Feishu ends every one with a newline (an empty one is just that).
+fn caption_of(e: &Element) -> Option<String> {
+    let c = e.attr("caption")?;
+    if !feishu() { return Some(c.to_string()) }
+    let c = c.strip_suffix('\n').unwrap_or(c);
+    (!c.is_empty()).then(|| c.to_string())
+}
+
+/// Feishu keeps an image's natural size and the `scale` it is shown at; the model keeps the size shown.
+fn scaled(e: &Element, v: f32) -> f32 {
+    match e.attr("scale").and_then(|s| s.parse::<f32>().ok()).filter(|s| feishu() && s.is_finite() && *s > 0.) {
+        Some(s) => (v * s).round(),
+        None => v,
+    }
 }
 
 fn non_empty(mut v: Vec<Block>) -> Vec<Block> {
@@ -338,14 +489,24 @@ fn non_empty(mut v: Vec<Block>) -> Vec<Block> {
 }
 
 fn parse_li(li: &Element, ordered: bool) -> Block {
+    let (id, stripped) = take_id(li);
+    let li = stripped.as_ref().unwrap_or(li);
+    let b = parse_li_inner(li, ordered);
+    note_id(id, &b);
+    b
+}
+
+fn parse_li_inner(li: &Element, ordered: bool) -> Block {
     let (inline, mut nested) = split_inline_and_blocks(&li.children);
-    // A <li> whose only content is a <p> uses the paragraph's text.
+    // A <li> whose only content is a <p> uses the paragraph's text (and its nested blocks).
     let mut text = inline_text(&inline);
     if text.is_empty()
         && let Some(first) = nested.first()
         && matches!(first.kind, BlockKind::Text)
     {
-        text = nested.remove(0).text;
+        let first = nested.remove(0);
+        text = first.text;
+        nested.splice(0..0, first.children);
     }
     let kind = if ordered {
         let seq = li.attr("seq").and_then(|s| s.parse().ok());
@@ -686,7 +847,8 @@ fn walk_inline(nodes: &[Node], marks: &Marks, out: &mut RichText) {
                     "u" => m.underline = true,
                     "del" | "s" => m.strike = true,
                     "code" => m.code = true,
-                    "a" if e.attr("type") != Some("url-preview") || e.attr("href").is_some() => {
+                    // 飞书's 链接预览 (`<a type="url-preview">`) has no style here: kept whole, as an object.
+                    "a" if e.attr("type") != Some("url-preview") => {
                         m.link = e.attr("href").map(str::to_string);
                     }
                     "span" => {
@@ -739,8 +901,19 @@ pub fn serialize(doc: &Document) -> String {
     s.push('>');
     write_inline(&doc.title, &mut s);
     s.push_str("</title>\n");
+    if let Some(yaml) = &doc.props { write_props(yaml, &mut s); }
     write_blocks(&doc.blocks, &mut s, 0);
     s
+}
+
+/// DocxXML on one line, nothing indented: what goes to Feishu, which takes the spaces and
+/// newlines between blocks for text (feishu-sync.md §8.2). Written as table cells are (newlines
+/// in content as `&#10;`), so it reads back as [`serialize`]'s output does.
+pub fn serialize_compact(doc: &Document) -> String {
+    let outer = IN_CELL.replace(true);
+    let s = serialize(doc);
+    IN_CELL.set(outer);
+    s.replace('\n', "")
 }
 
 thread_local! {

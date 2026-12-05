@@ -1279,6 +1279,14 @@ impl Core {
         }
     }
 
+    /// 属性: the document's front matter becomes `yaml` (`props::set` and kin
+    /// write it), one undo step; the caret stays where it is.
+    pub fn set_props(&mut self, yaml: String) {
+        if self.doc.props.as_deref().unwrap_or("") == yaml { return }
+        self.checkpoint(EditKind::Other);
+        self.doc.props = Some(yaml);
+    }
+
     /// The 日期提醒 at `p`.
     pub fn reminder_at(&self, p: Pos) -> Option<InlineReminder> {
         self.object_at(p)?.reminder().copied()
@@ -3706,7 +3714,7 @@ fn md_boundary(c: Option<char>) -> bool { c.is_none_or(|c| c.is_whitespace() || 
 /// (`$5 and $`), on boundaries, not in code or around an inline object.
 fn equation_between(t: &RichText, open: usize, close: usize, delim: &str) -> Option<String> {
     let inner = &t.text[open + delim.len()..close];
-    let money = delim == "$" && inner.starts_with(|c: char| c.is_ascii_digit()) && !crate::paste::is_numeric_math(inner);
+    let money = delim == "$" && crate::paste::is_money(inner);
     if money || inner.trim().is_empty()
         || inner.starts_with('$')
         || inner.ends_with('$')

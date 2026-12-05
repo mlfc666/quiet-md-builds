@@ -25,15 +25,28 @@ pub const LARGE: u64 = 50 * 1024 * 1024;
 /// A first download's batches: files up to `BATCH_SMALL` come together, up to
 /// `BATCH_BYTES` and `BATCH_COUNT` a request (and that much in memory); larger ones alone, in pieces.
 const BATCH_SMALL: u64 = 8 << 20;
-// Four of the service's batch answers (`api::MAX_BATCH_BYTES`): the cloud fetches them side by side.
-#[cfg(not(target_family = "wasm"))]
-const BATCH_BYTES: u64 = 64 << 20;
-// One at a time in a browser, where a batch is also one step of the page's sync.
-#[cfg(target_family = "wasm")]
+// The cloud fetches a batch in four requests side by side, about 4 MB each: on a slow link
+// (a phone at 50 KB/s) each still comes inside a request's time, and a batch cut short costs
+// 16 MB, not the 64 MB that 0.2.1's phones fetched again and again and never got (stuck at 9%).
+// In a browser a batch is also one step of the page's sync.
 const BATCH_BYTES: u64 = 16 << 20;
 const BATCH_COUNT: usize = 200;
 
 // ------------------------------------------------------------ what is synced
+
+/// The file an iCloud placeholder stands for: `.<name>.icloud` is `<name>`, its contents left in
+/// iCloud ("Optimize Mac Storage", macOS 13 and earlier; later ones keep the name and fetch on read).
+/// Never uploaded itself, and never taken as its file gone ([`scan`]).
+pub fn placeholder(path: &str) -> Option<String> {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+    let real = name.strip_prefix('.')?.strip_suffix(".icloud").filter(|r| !r.is_empty())?;
+    Some(if dir.is_empty() { real.to_string() } else { format!("{dir}/{real}") })
+}
+
+fn stub_of(path: &str) -> String {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(d, n)| (d, n));
+    if dir.is_empty() { format!(".{name}.icloud") } else { format!("{dir}/.{name}.icloud") }
+}
 
 /// Whether `path` (relative to the library, with `/`) is a file Quiet
 /// manages and so goes to the remote (D10): documents, `.assets/` but its
@@ -41,6 +54,7 @@ const BATCH_COUNT: usize = 200;
 /// trash, themes). Never the history (D3), locks, temporary files, system
 /// litter or anything in a folder of another app (`.git/`, `.obsidian/` …).
 pub fn synced(path: &str) -> bool {
+    if placeholder(path).is_some() { return false }
     let parts: Vec<&str> = path.split('/').collect();
     let name = parts[parts.len() - 1];
     if matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || [".lock", ".tmp", ".sqlite-journal"].iter().any(|s| name.ends_with(s)) { return false }
@@ -60,6 +74,10 @@ pub fn synced(path: &str) -> bool {
         _ => !parts.iter().any(|p| p.starts_with('.')) && is_document(name),
     }
 }
+
+/// Quiet's own bookkeeping, there as soon as a device opens a library: its marker and the
+/// devices' metadata (not the trash, nor themes: someone put those there).
+fn own_only(path: &str) -> bool { path == FORMAT_FILE || path.starts_with(".quiet/meta/") }
 
 /// The library's marker: its layout version and its id, one library-wide value each; the one file
 /// of `.quiet/` every device has.
@@ -188,6 +206,16 @@ pub struct Dir(pub PathBuf);
 
 fn local(path: &Path, e: std::io::Error) -> Error { Error::Local(format!("{}: {e}", path.display())) }
 
+impl Dir {
+    /// A file coming from the remote in the place of an iCloud placeholder: the placeholder goes
+    /// first, or iCloud keeps both (`name 2`). Its file was unchanged here ([`scan`]), so what
+    /// iCloud held is what the remote replaces.
+    fn unstub(&self, path: &str) {
+        let stub = self.0.join(stub_of(path));
+        if stub.fs_is_file() { let _ = vfs::remove_file(&stub); }
+    }
+}
+
 impl Folder for Dir {
     fn list(&self) -> Result<Vec<Local>> {
         fn walk(root: &Path, rel: &str, out: &mut Vec<Local>) -> Result<()> {
@@ -220,6 +248,7 @@ impl Folder for Dir {
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
+        self.unstub(path);
         crate::store::write_atomic(&p, bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 
@@ -228,6 +257,7 @@ impl Folder for Dir {
     fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> {
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
+        self.unstub(path);
         crate::store::write_atomic_with(&p, bytes, false, crate::store::Flush::Ordered).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 
@@ -247,6 +277,7 @@ impl Folder for Dir {
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
+        self.unstub(path);
         // The remote's error (a piece that didn't come) stops the write and is the one returned.
         let mut failed = None;
         let r = crate::store::write_atomic_stream(&p, &mut |w| {
@@ -262,6 +293,7 @@ impl Folder for Dir {
     /// Folders left empty go too, as git has no empty folders.
     fn remove(&self, path: &str) -> Result<()> {
         let p = self.0.join(path);
+        self.unstub(path);
         match vfs::remove_file(&p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(local(&p, e)),
             _ => {}
@@ -271,7 +303,7 @@ impl Folder for Dir {
         Ok(())
     }
 
-    fn exists(&self, path: &str) -> bool { self.0.join(path).fs_exists() }
+    fn exists(&self, path: &str) -> bool { self.0.join(path).fs_exists() || self.0.join(stub_of(path)).fs_is_file() }
 }
 
 // ------------------------------------------------------------ what this device remembers
@@ -356,6 +388,9 @@ impl State {
         vfs::create_dir_all(dir).map_err(|e| local(dir, e))?;
         let p = dir.join(STATE);
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| Error::Local(e.to_string()))?;
+        // A round that changed nothing (every focus pulls each folder) leaves the file as it is:
+        // no rewrite, no full flush of the disk.
+        if vfs::read(&p).is_ok_and(|b| b == bytes) { return Ok(()) }
         crate::store::write_atomic(&p, &bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 }
@@ -366,7 +401,9 @@ impl State {
 pub fn unsynced(folder: &dyn Folder, dir: &Path) -> Result<Vec<String>> {
     let mut state = State::load(dir)?;
     let ours = scan(folder, &mut state)?;
-    Ok(ours.into_iter().filter(|(p, s)| state.files.get(p) != Some(s)).map(|(p, _)| p).collect())
+    // Before anything went up, Quiet's bookkeeping alone is held back on purpose (`sync`): nothing lost.
+    let first = state.commit.is_none();
+    Ok(ours.into_iter().filter(|(p, s)| state.files.get(p) != Some(s) && !(first && own_only(p))).map(|(p, _)| p).collect())
 }
 
 /// The person dealt with a conflict copy by keeping it as a document of its
@@ -571,9 +608,12 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     match (&state.commit, &head) {
         (_, None) => {}
         (None, Some(h)) => {
-            if !ours.is_empty() && o.first == First::Ask { out.needs_choice = true; return Ok(()) }
+            let tree = remote.tree(h)?;
+            // Only Quiet's own bookkeeping (another device opened the library before any file reached it,
+            // e.g. the web while this one's first upload was going): nothing to choose between.
+            if !ours.is_empty() && o.first == First::Ask && tree.iter().any(|e| synced(&e.path) && !own_only(&e.path)) { out.needs_choice = true; return Ok(()) }
             // The list first, the contents as they are written (below).
-            for e in remote.tree(h)? {
+            for e in tree {
                 if !synced(&e.path) { continue }
                 sizes.insert(e.sha.clone(), e.size);
                 theirs.insert(e.path, e.sha);
@@ -786,7 +826,10 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     }
     out.too_large.dedup();
     out.large.dedup();
-    if changes.is_empty() { state.sending.clear(); return finish(dir, state) }
+    // A library's first commit never of Quiet's bookkeeping alone: a device that only opened an empty
+    // library would otherwise put it there first, and the device whose upload is under way
+    // would find files on both sides.
+    if changes.is_empty() || head.is_none() && changes.iter().all(|(p, _)| own_only(p)) { state.sending.clear(); return finish(dir, state) }
     // Noted before it goes, with the bases kept: if no answer comes, the next round finds out
     // whether it landed (attempts on an older head were settled when this round read the head).
     state.sending.retain(|s| s.parent == head);
@@ -946,6 +989,12 @@ fn scan(folder: &dyn Folder, state: &mut State) -> Result<BTreeMap<String, Sha>>
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let mut out = BTreeMap::new();
     let mut seen = BTreeMap::new();
+    // A file left in iCloud (its placeholder here) is as it was last synced: not gone, not changed.
+    // One never synced waits until it is downloaded.
+    for real in files.iter().filter_map(|f| placeholder(&f.path)) {
+        if present.contains(real.as_str()) || !synced(&real) { continue }
+        if let Some(sha) = state.files.get(&real) { out.insert(real, sha.clone()); }
+    }
     for f in files {
         if !synced(&f.path) || state.held.contains(&f.path) { continue }
         let sha = match state.seen.get(&f.path) {

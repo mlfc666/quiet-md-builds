@@ -494,18 +494,33 @@ fn status_and_records_round_trip() {
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
+        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None }),
+        setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
+        space: None,
     };
     let j = serde_json::to_string(&s).unwrap();
     assert!(!j.contains("adding"), "{j}");
     // A way to sign in added, as the service asks for it.
     assert_eq!(serde_json::to_value(api::LinkSignIn::Apple { identity_token: "t".into(), authorization_code: String::new(), nonce: "n".into(), name: None }).unwrap(), serde_json::json!({ "provider": "apple", "identity_token": "t", "nonce": "n" }));
-    assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: "g".into() }).unwrap(), serde_json::json!({ "provider": "google", "id_token": "g" }));
+    assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: "g".into(), code: None }).unwrap(), serde_json::json!({ "provider": "google", "id_token": "g" }));
+    // Google's code for the service to trade, flat beside the provider, as for signing in.
+    let code = api::GoogleCode { code: "c".into(), code_verifier: "v".into(), redirect_uri: "http://127.0.0.1:5".into(), nonce: "n".into() };
+    let both = serde_json::json!({ "provider": "google", "code": "c", "code_verifier": "v", "redirect_uri": "http://127.0.0.1:5", "nonce": "n" });
+    assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: String::new(), code: Some(code.clone()) }).unwrap(), both);
+    assert_eq!(serde_json::from_value::<api::LinkSignIn>(both).unwrap(), api::LinkSignIn::Google { id_token: String::new(), code: Some(code.clone()) });
+    let b = api::GoogleSignIn { id_token: String::new(), code: Some(code), device_id: "d".into(), device_name: "n".into(), platform: "windows".into() };
+    assert_eq!(serde_json::to_value(&b).unwrap(), serde_json::json!({ "code": "c", "code_verifier": "v", "redirect_uri": "http://127.0.0.1:5", "nonce": "n", "device_id": "d", "device_name": "n", "platform": "windows" }));
+    assert_eq!(serde_json::from_value::<api::GoogleSignIn>(serde_json::json!({ "id_token": "t", "device_id": "d", "device_name": "n", "platform": "cli" })).unwrap().code, None);
     // An older service's `/v1/me` has none.
     let me: api::Me = serde_json::from_str(r#"{"user":{"id":"u","email":"a@b","name":"","plan":"free"},"usage":{"current":0,"history":0,"quota":1},"limits":{"max_file_bytes":1,"max_files_per_library":1,"upload_bytes_per_hour":1}}"#).unwrap();
     assert!(me.sign_ins.is_empty());
     assert!(!j.contains("sign_in_error"), "{j}");
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
+    assert!(j.contains(r#""setup":{"kind":"link","#), "{j}");
+    // Quiet's own service: neither is written.
+    let j = serde_json::to_string(&CloudStatus { server: None, setup: None, ..s.clone() }).unwrap();
+    assert!(!j.contains("server") && !j.contains("setup"), "{j}");
 
     let data = temp("appdata");
     let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), theirs_device_id: String::new(), regions: vec![], time: 5, reverse: false };

@@ -92,7 +92,7 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 - [x] Fichiers Markdown, ouverts et modifiés sur place
 - [x] Tableaux blancs : schémas et croquis à main levée, dans les notes ou à part
 - [x] Ouvrir n'importe quel dossier sur place, côte à côte dans la barre latérale
-- [x] Import depuis Obsidian, Logseq, SiYuan, Typora, iA Writer et tout dossier Markdown
+- [x] Import depuis Obsidian, Logseq, SiYuan (ses bases de données en tables de données), Typora, iA Writer et tout dossier Markdown
 - [x] Modes d'écriture : concentration, machine à écrire et focus sur le paragraphe
 - [x] Thèmes, mode sombre et neuf langues
 - [x] Une CLI `quiet` et une skill pour les agents d'IA
@@ -128,6 +128,15 @@ Vous pouvez aussi télécharger depuis [quiet.md](https://quiet.md/?lang=fr). Ch
 
 Au premier lancement, Quiet ouvre directement un dossier **Quiet Notes** dans vos Documents (ou le dossier `Quiet.md` qu'une version précédente y a créé), avec le guide **Getting started** : une visite de dix minutes des principales fonctionnalités. Les notes existantes ne sont jamais écrasées. Ajoutez d'autres dossiers ou importez les notes d'autres apps quand vous voulez, depuis le menu Fichier.
 
+## Synchroniser via votre propre serveur
+
+Vous préférez ne pas utiliser de compte Quiet ? Installez le service de synchronisation de Quiet sur votre propre compte Cloudflare. L'offre gratuite suffit, il n'y a ni compte Quiet ni connexion Google, et vos fichiers ne passent que par votre compte.
+
+1. Dans Quiet sur un ordinateur, ouvrez Réglages › Synchronisation › **Votre propre serveur** › Déployer sur Cloudflare. **Ouvrir Cloudflare** crée un jeton d'API avec les bonnes autorisations déjà remplies. Collez-le et choisissez **Déployer**. Une vingtaine de secondes plus tard, cet ordinateur est connecté.
+2. Pour un téléphone, choisissez **Ajouter un appareil** sur l'ordinateur et scannez le QR code avec l'appareil photo. Sur un autre ordinateur, collez le lien d'Ajouter un appareil dans la même page.
+
+En Chine continentale, `workers.dev` est inaccessible : au déploiement, indiquez un nom d'hôte d'un domaine que vous avez sur Cloudflare. En ligne de commande : `quiet sync deploy --token-stdin < token.txt`, puis `quiet sync pair`. Il existe aussi un bouton [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost), et les détails sont dans [cloud/selfhost](../../cloud/selfhost/README.md).
+
 ## Performances
 
 Temps de traitement par image sur 100 opérations consécutives dans un document mixte d'**un million de caractères** et 549 chapitres :
@@ -162,16 +171,8 @@ Si vous utilisez WeChat, scannez le code ci-dessous pour rejoindre notre groupe 
 
 ## Dernières mises à jour
 
+- **0.2.3** (5 déc) : corrige la connexion avec Google pour la synchronisation sur le bureau, qui échouait en 0.2.2.
 - **0.2.2** (5 déc) : synchronisation entre appareils (bêta), mode Vim, recherche par pinyin, texte justifié et retrait de première ligne, un tri propre à chaque dossier, contrôle complet au clavier, et le retour des diagrammes Mermaid ; presque aucun CPU au repos ; les fichiers Markdown et les coffres Obsidian sont conservés bien plus fidèlement.
-  - **Synchronisation entre appareils (bêta)** : connectez-vous avec Google et activez un dossier dans Réglages › Synchronisation ; les modifications arrivent sur vos autres ordinateurs en quelques secondes, un paragraphe modifié des deux côtés affiche une barre de conflit pour choisir, et le cloud garde l'historique des versions. Application web sur app.quiet.md ; iOS en bêta publique sur [TestFlight](https://testflight.apple.com/join/ewgHUFfT).
-  - **Presque aucun CPU au repos** (#497) : plus d'examen du disque toutes les quelques secondes, le système signale ce qui a changé. Le curseur cesse de clignoter 10 secondes après la dernière frappe, et sous Windows rien n'est redessiné au rythme de l'écran tant que rien ne change.
-  - **Écriture** : mode Vim (à activer dans les Réglages, ou à basculer avec ⌘⇧J) ; paragraphes justifiés ; Retrait de première ligne partout, dans le menu du document ; liens vers un titre de la même page ; légendes de tableau ; conversion entre document Quiet et Markdown ; les boutons latéraux de la souris et ⌘[ / ⌘] pour reculer et avancer entre documents ; ⌘ avec la molette fait de nouveau défiler, seul le pincement agrandit le texte ; le zoom ⌘+ / ⌘− est fluide et garde la ligne lue en place ; une page qui a des sous-documents les liste d'abord dans les références en fin de page.
-  - **Recherche** : les titres chinois se trouvent par pinyin complet, initiales ou un mélange (biji, bj, bji) dans la recherche, les sélecteurs des bases de données, les mentions @ et Déplacer vers ; les listes déroulantes ne sautent plus pendant la composition d'une méthode de saisie (#563) ; options respecter la casse, mot entier et titres seulement.
-  - **Dossiers et barre latérale** : chaque dossier peut avoir son propre tri ; les dossiers de premier niveau du même nom indiquent où se trouve chacun ; Copier le chemin et Copier le chemin relatif (#549) ; ouvrir une page ne déplie plus ses dossiers (#556).
-  - **Contrôle complet au clavier** : Tab passe d'un contrôle à l'autre avec un anneau de focus, F6 passe de la barre latérale à la page, et la barre latérale, les pages de dossier, les menus et les réglages s'utilisent au clavier.
-  - **Réglages** : la taille du titre de la page (#558), le plan à gauche, à droite ou masqué (#518), une police pour le code (#495), pas de barre latérale pour les fichiers ouverts seuls (#468), et l'interface en vietnamien.
-  - **Markdown et Obsidian** : modifier un fichier ne réécrit que les blocs changés et garde le reste octet pour octet (#562) ; les images et pièces jointes d'un coffre Obsidian vont là où le coffre range ses pièces jointes (#513) ; les `[[wikiliens]]` et `![[intégrations]]` suivent une page déplacée ou renommée ; les diagrammes Mermaid sont dessinés par un pele-rs intégré, 13 types en tout.
-  - **Aussi** : les nouvelles versions se téléchargent en arrière-plan et s'installent d'un clic sur Mettre à jour ; sous Windows et Linux, un fichier ouvert va à l'exemplaire déjà lancé (#436) ; l'export PDF suit le thème du document ; Retirer les ressources inutilisées vérifie `.assets/files/` (#566) ; la ligne de commande `quiet` couvre presque tout ce que font les menus de l'app.
 - **0.2.1** (1 déc) : l'app s'appelle désormais Quiet, les grandes bibliothèques consomment beaucoup moins de mémoire et sont plus fluides, et de nombreux problèmes signalés après la 0.2.0 sont corrigés.
 - **0.2.0** (28 nov) : les dossiers deviennent le niveau supérieur, sans page d'accueil séparée ; un seul système de design inspiré de shadcn/ui ; les bases de données pour tous ; les modes d'écriture Concentration, Machine à écrire et Focus sur le paragraphe ; la ligne de commande `quiet` pour les agents IA ; un mode sombre plus lisible ; les bibliothèques passent au FORMAT 6.
 - **0.1.14** (22 nov) : rechercher-remplacer avec des expressions régulières ; les `[[liens wiki]]` d'Obsidian ouvrent leur note ; interfaces en turc et en arabe de droite à gauche ; choix des polices de l'interface et des documents ; nettoyage des images et fichiers inutilisés ; recherche et suppression groupée plus rapides dans les grandes bibliothèques.

@@ -9,6 +9,7 @@ use crate::settings::display_title;
 use crate::model::{Block, BlockKind, Document, RichText};
 use crate::printing::{self, Job};
 use crate::design::{Button, Dialog, scrim};
+use crate::design::Pointer;
 use crate::ui::ToastKind;
 use gpui::*;
 use std::path::{Path, PathBuf};
@@ -350,6 +351,9 @@ fn open_paths(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<Path
 }
 
 /// A CSV or TSV file, imported as a 数据库 (only while they are offered).
+/// A 思源笔记 export (`.sy.zip`): a drop brings it in through `import_siyuan`, as a workspace or notebook folder.
+pub(crate) fn is_siyuan_zip(p: &Path) -> bool { p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_lowercase().ends_with(".sy.zip")) }
+
 pub(crate) fn is_csv_path(p: &Path) -> bool { p.extension().is_some_and(|x| x.eq_ignore_ascii_case("csv") || x.eq_ignore_ascii_case("tsv")) }
 
 /// A CSV or TSV file as a new 数据库 file named after it: the first row
@@ -450,7 +454,7 @@ pub fn markdown_document(path: &Path, assets: &Path) -> std::io::Result<Document
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks })
+    Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks, props: None })
 }
 
 impl Workspace {
@@ -583,6 +587,11 @@ impl Workspace {
     /// `import_paths` of files and folders, then `then` with what came in at `parent`.
     /// A lone folder is 导入文件夹's (its own messages); with files beside it, all in one import (`import_all`).
     pub(crate) fn import_paths_then(&mut self, paths: &[PathBuf], parent: Option<String>, open: bool, then: Option<AfterImports>, window: &mut Window, cx: &mut Context<Self>) {
+        // 思源笔记 (a workspace, a notebook folder, a .sy.zip): its own import, with its report.
+        if let [p] = paths && fdl_core::siyuan::recognizes(p) { return self.import_siyuan(p, parent, window, cx); }
+        let paths: Vec<PathBuf> = paths.iter().filter(|p| !is_siyuan_zip(p)).cloned().collect();
+        let paths = paths.as_slice();
+        if paths.is_empty() { return; }
         if let [dir] = paths && dir.fs_is_dir() {
             let then = then.map(|t| Box::new(move |w: &mut Workspace, id: &str| t(w, &[id.to_string()])) as AfterImport);
             return self.import_folder_then(dir, parent, open, then, window, cx);
@@ -1031,7 +1040,7 @@ impl Workspace {
                 .id(id)
                 .flex()
                 .items_center()
-                .cursor_default()
+                .cursor_control()
                 .child(radio(on))
                 .child(div().ml(px(8.)).child(label))
                 .on_click(cx.listener(move |w, _, _, cx| {
@@ -1057,12 +1066,16 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .gap_y(px(12.))
                     .child(div().mr(px(40.)).text_color(crate::design::color::muted_foreground()).child(crate::settings::text("内容范围")))
                     .child(
                         div()
                             .flex()
-                            .gap(px(24.))
+                            .flex_wrap()
+                            .gap_x(px(24.))
+                            .gap_y(px(12.))
                             .child(option("export-md-text", !all, crate::settings::text("仅文本（不含图片和附件）"), false))
                             .child(option("export-md-all", all, crate::settings::text("所有内容"), true)),
                     ),

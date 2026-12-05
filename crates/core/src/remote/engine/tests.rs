@@ -402,6 +402,68 @@ fn first_sync_three_ways() {
     assert_eq!(remote_text(&r), map(&[("周报.xml", "other"), ("自己的.md", "mine"), (".assets/a.png", "png")]));
 }
 
+/// A device that only opened the empty library (the web, the phone: Quiet's own `.quiet/` and
+/// nothing else) puts nothing there; one that did all the same (0.2.3's web, while a computer's
+/// first upload was going) is no reason to ask: the upload goes on, the marker merged.
+#[test]
+fn quiet_files_alone_never_need_a_choice() {
+    let (r, web, mac) = (FakeRemote::new(), Device::new("Chrome"), Device::new("MacBook"));
+    web.write(".quiet/format.json", "{\"format\":6,\"id\":\"web\"}");
+    web.write(".quiet/meta/web/device.json", "{}");
+    let o = web.sync(&r);
+    assert!(o.commit.is_none() && o.uploaded.is_empty());
+    assert_eq!(r.head("main").unwrap(), None);
+    // As 0.2.3's web left it: a first commit of `.quiet/` alone.
+    let first = r.commit("main", None, &[(".quiet/format.json".into(), Some(b"{\"format\":6,\"id\":\"web\"}".to_vec()))], "m").unwrap();
+    mac.write(".quiet/format.json", "{\"format\":6,\"id\":\"mac\"}");
+    mac.write("周报.xml", "1");
+    mac.write("a/提案.md", "2");
+    let o = mac.sync_with(&r, |o| o.first = First::Ask).unwrap();
+    assert!(!o.needs_choice && o.commit.is_some() && o.conflicts.is_empty(), "{o:?}");
+    assert_eq!(remote_text(&r).get("周报.xml").map(String::as_str), Some("1"));
+    assert_eq!(remote_text(&r).get("a/提案.md").map(String::as_str), Some("2"));
+    assert_eq!(mac.state().commit.as_deref().map(|c| c != first), Some(true));
+    // The web, synced again, gets them.
+    web.sync(&r);
+    assert_eq!(web.read("周报.xml").as_deref(), Some("1"));
+}
+
+/// A folder in iCloud Drive with "Optimize Mac Storage": a file left in iCloud is a placeholder
+/// `.<name>.icloud` here. It isn't taken as the file gone (that went to every device as a
+/// removal), the placeholder never goes up, and a change from elsewhere takes its place whole.
+#[test]
+fn an_icloud_placeholder_is_its_file_as_last_synced() {
+    let (r, mac, pc) = (FakeRemote::new(), Device::new("MacBook"), Device::new("ThinkPad"));
+    mac.write("周报.xml", "1");
+    mac.write("a/提案.md", "2");
+    mac.write("a/新.md", "3");
+    mac.sync(&r);
+    pc.sync(&r);
+    // iCloud takes the contents away; a file never synced is a placeholder from the start.
+    mac.remove("a/提案.md");
+    mac.write("a/.提案.md.icloud", "bplist00");
+    mac.write(".没同步过.md.icloud", "bplist00");
+    let o = mac.sync(&r);
+    assert!(o.commit.is_none() && o.uploaded.is_empty(), "{o:?}");
+    assert_eq!(remote_text(&r).get("a/提案.md").map(String::as_str), Some("2"));
+    assert!(!remote_text(&r).keys().any(|p| p.ends_with(".icloud")));
+    // Changed on the PC: the placeholder goes and the file is here, once.
+    pc.write("a/提案.md", "2 改");
+    pc.sync(&r);
+    mac.sync(&r);
+    assert_eq!(mac.read("a/提案.md").as_deref(), Some("2 改"));
+    assert!(mac.read("a/.提案.md.icloud").is_none());
+    // Removed elsewhere while in iCloud: the placeholder goes with it.
+    mac.remove("a/新.md");
+    mac.write("a/.新.md.icloud", "bplist00");
+    pc.remove("a/新.md");
+    pc.sync(&r);
+    mac.sync(&r);
+    assert!(mac.read("a/.新.md.icloud").is_none() && mac.read("a/新.md").is_none());
+    assert_eq!(remote_text(&r).get("周报.xml").map(String::as_str), Some("1"));
+    assert!(placeholder("a/.x.md.icloud").as_deref() == Some("a/x.md") && placeholder(".icloud").is_none() && !synced("a/.x.md.icloud"));
+}
+
 /// A folder downloaded into (Quiet already wrote its own marker there) takes the library's
 /// marker: no conflict over `.quiet/format.json`, and ours goes nowhere.
 #[test]
@@ -429,11 +491,12 @@ fn metadata_shards_sync_and_the_conversions_leftovers_stay() {
     a.write(".quiet/meta/aaaa/07.json.bak", "old");
     a.write(".quiet/meta/aaaa.json.single", "whole");
     a.write(".quiet/meta/aaaa.tmp/07.json", "half");
+    a.write("周报.xml", "1");
     a.sync(&r);
     b.write(".quiet/meta/bbbb/3f.json", "{\"v\":1}");
     b.sync(&r);
     a.sync(&r);
-    let want = map(&[(".quiet/format.json", "{\"format\":6}"), (".quiet/meta/aaaa/device.json", "{\"id\":\"aaaa\"}"), (".quiet/meta/aaaa/07.json", "{\"v\":1}"), (".quiet/meta/bbbb/3f.json", "{\"v\":1}")]);
+    let want = map(&[("周报.xml", "1"), (".quiet/format.json", "{\"format\":6}"), (".quiet/meta/aaaa/device.json", "{\"id\":\"aaaa\"}"), (".quiet/meta/aaaa/07.json", "{\"v\":1}"), (".quiet/meta/bbbb/3f.json", "{\"v\":1}")]);
     assert_eq!((remote_text(&r), b.files()), (want.clone(), want));
     assert_eq!(a.read(".quiet/meta/bbbb/3f.json").as_deref(), Some("{\"v\":1}"));
     // A later write of one shard moves that shard alone.

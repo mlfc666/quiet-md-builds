@@ -2,6 +2,7 @@
 //! (see `sidebar.rs`) and the editor on the right, with the
 //! 64px top bar (breadcrumb title + save status) above the page.
 
+use crate::design::Pointer;
 use crate::docinfo::DocInfo;
 use crate::docmenu::DocSub;
 use crate::editor::view::{Editor, EditorEvent};
@@ -352,12 +353,20 @@ pub enum Confirm {
     RemoveFolder(String, String),
     /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
     RemoveFromCloud(String, String),
+    /// 管理空间's 清空回收站 for one top-level folder (key, name, how many items), then 检查未使用资源 there.
+    EmptyTrashOf(String, String, usize),
+    /// 管理空间's 清除历史版本 for a folder in the cloud (library id, name, the bytes it frees).
+    ClearHistory(String, String, u64),
+    /// 管理空间's 永久删除 for a folder removed from the cloud (library id, name).
+    PurgeLibrary(String, String),
     /// The web client's session ended (signed out elsewhere, run out, the account deleted) with
     /// these files not in the cloud: 重新登录 / 下载这些文件 / 清除 this browser's copies.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     ClearBrowser(Vec<String>),
     /// Settings › Sync's 注销账号 (the account's email): everything in the cloud is deleted.
     DeleteAccount(String),
+    /// Settings › Sync's 更换密钥 for a server of one's own: the old link stops working.
+    RotateKey,
     /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?
@@ -432,6 +441,8 @@ pub struct Workspace {
     /// 设置 › 快速笔记's 子文件夹 and 名称格式, saved as they are typed.
     pub quick_path_field: Entity<TextField>,
     pub quick_name_field: Entity<TextField>,
+    /// 设置 › 同步 › 网络代理, saved as typed once it reads as a proxy's address.
+    pub sync_proxy_field: Entity<TextField>,
     native_sidebar: crate::native_header::NativeSidebar,
     pub store: SharedStore,
     /// Changed only through `set` / `edit` / `take`, which move its `generation` (entries.rs).
@@ -508,6 +519,8 @@ pub struct Workspace {
     /// Last-frame bounds of the open submenu (clicks there keep the menu open).
     pub doc_sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub doc_info: Option<DocInfo>,
+    /// 用邮箱登录 under way (`cloud::ui::email`).
+    pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
     /// A snapshot is on screen: the editor state to put back, and which one.
@@ -667,6 +680,7 @@ impl Workspace {
         });
         let p = crate::settings::prefs();
         let (quick_path_field, quick_name_field) = (quick_field("YYYY/MM", &p.quick_note_path, cx), quick_field("YYYYMMDD", &p.quick_note_name, cx));
+        let sync_proxy_field = quick_field(crate::settings::tr("跟随系统", "System"), &p.sync_proxy, cx);
         // #497: the disk is looked at when the system says something changed under what the window
         // shows (`disk_watch`), when another document opens, or after a fallback (long while the window
         // can't be seen); at once when it can be seen again.
@@ -677,6 +691,7 @@ impl Workspace {
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
+            cx.subscribe(&sync_proxy_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { w.proxy_typed(f.read(cx).text.trim().to_string(), cx) }),
             // One opened unseen for files (`for_files`) has no frame of its own yet: Windows places a window only when it shows.
             cx.observe_window_bounds(window, |this, window, cx| if !this.for_files { crate::quick_note::remember(window, this.frame, cx) }),
             // What had the keys is gone (a menu closed under them): back to whoever had them before it,
@@ -882,6 +897,7 @@ impl Workspace {
             settings_filter,
             quick_path_field,
             quick_name_field,
+            sync_proxy_field,
             store,
             entries: entries.into(),
             current: None,
@@ -925,6 +941,7 @@ impl Workspace {
             doc_sub: None,
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
+            email_login: None,
             history: None,
             preview: None,
             version_rename: None,
@@ -1360,7 +1377,7 @@ impl Workspace {
         }));
         // Opening a document puts the caret in it, unless the user is typing a search.
         // Not on iOS, where a focused editor brings up the keyboard: a tap in the text does.
-        if !self.search_open && !cfg!(target_os = "ios") {
+        if !self.search_open && !cfg!(mobile) {
             { let f = editor.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         // A 画板 opens straight into its board, over the whole window.
@@ -2225,7 +2242,7 @@ impl Workspace {
             let target = top_target.clone();
             crumbs.push(crate::design::focus::focusable(div().id("crumb-library").no_drag().flex_none().px(px(4.)).rounded(px(4.))
                 .whitespace_nowrap().text_color(crate::ui::crumb_ink())
-                .when(!local, |d| d.cursor_default().hover(|s| s.text_color(crate::ui::crumb_page())).on_click(cx.listener(move |w, _, window, cx| match &target {
+                .when(!local, |d| d.cursor_control().hover(|s| s.text_color(crate::ui::crumb_page())).on_click(cx.listener(move |w, _, window, cx| match &target {
                     Some(t) => w.open(t, window, cx),
                     None => w.show_view(View::Default, cx),
                 })))
@@ -2253,7 +2270,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .rounded(px(4.))
-                    .cursor_default()
+                    .cursor_control()
                     .text_color(crate::ui::crumb_ink())
                     .hover(|s| s.text_color(crate::ui::crumb_page()))
                     .when_some(em.clone(), |d, em| {
@@ -2271,7 +2288,7 @@ impl Workspace {
         }
         if board_block {
             crumbs.push(
-                crate::design::focus::focusable(div().id("crumb-board-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_default()
+                crate::design::focus::focusable(div().id("crumb-board-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_control()
                     .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical())), 4.)
                     .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.close_open_board(window, cx)) }))
@@ -2282,7 +2299,7 @@ impl Workspace {
         }
         if table_block {
             crumbs.push(
-                crate::design::focus::focusable(div().id("crumb-table-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_default()
+                crate::design::focus::focusable(div().id("crumb-table-doc").no_drag().min_w(px(28.)).max_w(px(200.)).px(px(4.)).flex().items_center().rounded(px(4.)).cursor_control()
                     .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()).optical())), 4.)
                     .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.close_open_table(window, cx)) }))
@@ -2294,9 +2311,9 @@ impl Workspace {
         // Too narrow for the path: it folds into one "…" (the path on hover),
         // and the title keeps the room. Left: the sidebar's buttons when it is
         // closed; right: the three actions.
-        // The sidebar's 更新 pill (a downloaded update), by its button while it is hidden.
+        // The sidebar's update button (a downloaded update), by its button while it is hidden.
         let pill = if self.sidebar_open { None } else { crate::settings::update_pill(cx) };
-        let left = if self.sidebar_open { 18. } else { theme::traffic_lights_w() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { 72. } else { 0. } };
+        let left = if self.sidebar_open { 18. } else { theme::traffic_lights_w() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { HEADER_ACTIONS_GAP + HEADER_ACTIONS_H } else { 0. } };
         let room = pane_w - left - crate::ui::header_right_inset() - 3. * HEADER_ACTIONS_H - 8. - 16.;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
@@ -2343,7 +2360,7 @@ impl Workspace {
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
-                .when_some(pill, |d, p| d.child(div().ml(px(8.)).flex().child(p)))
+                .when_some(pill, |d, p| d.child(div().ml(px(HEADER_ACTIONS_GAP)).flex().child(p)))
                 .child(div().mx(px(12.)).child(divider()))
             })
             .child(
@@ -2383,7 +2400,7 @@ impl Workspace {
 
                     )
                     .when_some(save_error, |d, error| d.child(
-                        div().id("save-status-error").when(self.unsaved, |d| d.cursor_default().on_click(cx.listener(|w, _, _, cx| { w.confirm = Some(Confirm::SaveFailed); cx.notify(); }))).min_w_0().max_w(px(220.)).text_size(px(12.)).line_height(px(18.))
+                        div().id("save-status-error").when(self.unsaved, |d| d.cursor_control().on_click(cx.listener(|w, _, _, cx| { w.confirm = Some(Confirm::SaveFailed); cx.notify(); }))).min_w_0().max_w(px(220.)).text_size(px(12.)).line_height(px(18.))
                             .text_color(theme::c(craft::R400)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(error),
                     )),
             )
@@ -2487,6 +2504,14 @@ impl Render for Workspace {
                 gpui_ios::ios::set_status_bar_style(if dark == 1 { gpui_ios::StatusBarContentStyle::Light } else { gpui_ios::StatusBarContentStyle::Dark });
             }
         }
+        // Android: the same for the status and navigation bars' icons.
+        #[cfg(target_os = "android")]
+        {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static SHOWN: AtomicU8 = AtomicU8::new(u8::MAX);
+            let dark = (theme::dark() || self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).viewer_open())) as u8;
+            if SHOWN.swap(dark, Ordering::Relaxed) != dark { gpui_android::set_system_bars_light(dark == 0); }
+        }
         // The menu bar is the front window's: a Markdown file's 插入 / 格式 leave out what it can't hold.
         if window.is_window_active() {
             let markdown = self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).markdown);
@@ -2557,6 +2582,7 @@ impl Render for Workspace {
         let search = self.render_search(window, cx);
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(cx);
+        let email_login = self.render_email_login(window, cx);
         let history = self.render_history(cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
         // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
@@ -2640,7 +2666,7 @@ impl Render for Workspace {
         // scrolls, so every page and list behaves alike).
         // A keyboard left up with nothing to type into (the note's caret went
         // with its page, as on 设置): put away.
-        #[cfg(target_os = "ios")]
+        #[cfg(mobile)]
         if keyboard > 0. {
             let stale = self.view != View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window));
             if stale || window.focused(cx).is_none() {
@@ -2648,7 +2674,7 @@ impl Render for Workspace {
             }
         }
         let note_editor = self.editor.clone();
-        let swipe_down = (cfg!(target_os = "ios") && keyboard > 0.).then(|| canvas(|_, _, _| {}, move |_, _, window, _| {
+        let swipe_down = (cfg!(mobile) && keyboard > 0.).then(|| canvas(|_, _, _| {}, move |_, _, window, _| {
             window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.source == ScrollSource::Touch && f32::from(ev.delta.pixel_delta(px(20.)).y) > 6. {
                     // The note's block handle and edit menu go with its caret.
@@ -2887,6 +2913,7 @@ impl Render for Workspace {
             .children(doc_menu)
             .children(mode_menu)
             .children(doc_info)
+            .children(email_login)
             .children(trash_menu)
             .children(page_menus)
             .children(theme_menu)

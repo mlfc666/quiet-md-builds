@@ -46,7 +46,8 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
 
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
   quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
-  quiet sync login|logout|status|devices|on F|off F|now [F]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
+  quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
+  quiet sync deploy|connect LINK|server [official|ADDR]|pair|rotate-key|upgrade-server
                                          Quiet's cloud sync (`quiet help sync`)
 
   quiet run [FILE|-] [-e CODE]           a JavaScript script, as one transaction
@@ -338,8 +339,9 @@ Copies into the library, the originals left alone: a file — Markdown (.md,
 Markdown) as a folder, its sub-folders, front matter and file times kept,
 ![[embeds]] found as Obsidian finds them, hidden folders and node_modules
 skipped; or 思源笔记 (a workspace, its data folder, a notebook, a .sy.zip),
-several notebooks inside one folder, with a report of what changed form
-(siyuan in the JSON: degraded, block_refs, broken_refs, databases …)."),
+several notebooks inside one folder, each database a 数据表 (related ones in
+one file), with a report of what changed form (siyuan in the JSON: degraded,
+block_refs, broken_refs, tables, table_losses, databases …)."),
     (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N]
 
 设置 › 文档库 for each top-level folder (or the one --in names): how many days
@@ -432,14 +434,18 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
 
   quiet folders add ~/Documents/Notes
   quiet folders remove Notes"),
-    (&["sync"], "quiet sync login [--device] | logout [--everywhere] | status [--json]
+    (&["sync"], "quiet sync login [--device | --email [ADDRESS] [--code CODE]] | logout [--everywhere] | status [--json] | check [--json]
 quiet sync devices [--json] | devices sign-out ID
 quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
+quiet sync deploy [--token-stdin] [--name N] [--domain HOST] [--storage auto|do|r2] [--region R] [--quota-gb N]
+quiet sync connect LINK | connect ADDR KEY | connect - | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N]
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
-browser to sign in with Google (--device: a code to enter on another device);
+browser to sign in with Google (--device: a code to enter on another device;
+--email: a code sent to the address, typed here, or, without a terminal, sent
+now and given with --code afterwards);
 `logout --everywhere` signs every device of the account out first. `devices`
 lists where the account is signed in; `devices sign-out ID` signs one out
 (its folders stay on it).
@@ -452,8 +458,29 @@ cloud's libraries, `clone` downloads one into a new or empty DEST and adds it
 to Quiet's folders. `history` lists a document's cloud versions (DOC as
 FOLDER/path or a path on disk), `restore` puts one back (its number or
 commit) as a new edit. `export` downloads every library into DEST.
+`check` says which proxy sync goes through and whether Quiet's server and
+Google's sign-in can be reached. The proxy is HTTPS_PROXY or ALL_PROXY when
+set, else the system's (Windows's and macOS's proxy settings, an automatic
+PAC setup too); each proxy is tried in turn, then a direct connection.
 QUIET_CLOUD_API picks the service (default https://api.quiet.md).
 
+A server of your own: `deploy` puts Quiet's sync server on your Cloudflare
+account (the free plan is enough; no Quiet account, no Google sign-in) and
+connects this computer to it. It needs a Cloudflare API token, piped in with
+--token-stdin or in CLOUDFLARE_API_TOKEN; with neither it prints the page that
+makes one with the right permissions. --domain HOST also serves it on a
+hostname of a domain in the account (workers.dev isn't reachable from
+mainland China); --region picks where the data lives (enam, wnam, sam, weur,
+eeur, apac, oc, afr, me; default: near this computer). It prints a link that
+connects any device: `connect LINK` on another computer (`connect -` reads it
+from stdin), or `pair` for a one-time code and a QR code to scan with a phone.
+`rotate-key` makes a new key (the old link stops working; connected devices
+stay). `upgrade-server` brings the server to this version. `server` says which
+server this computer syncs with; `server official` goes back to Quiet's, and
+`server ADDR` to an own one connected before. Each keeps its own sign-in and
+folders. `devices` lists and signs out devices of your server too.
+
+  quiet sync deploy --token-stdin < token.txt
   quiet sync on Notes
   quiet sync history Notes/周报.xml && quiet sync restore Notes/周报.xml 2"),
     (&["open"], "quiet open DOC[#REF] [--dry-run] | quiet open --folder FOLDER | quiet open --trash

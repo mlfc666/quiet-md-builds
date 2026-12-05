@@ -147,6 +147,8 @@ pub enum Menu {
     Button { block: BlockId, offset: usize },
     /// The 日期提醒 at `offset`.
     Reminder { block: BlockId, offset: usize },
+    /// 属性: the menu of the property named `key`.
+    Prop { key: String },
 }
 
 pub type BoundsMap = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
@@ -279,6 +281,8 @@ pub struct Editor {
     /// The emoji search box was clicked or typed into (draws its focus ring).
     pub emoji_search_active: bool,
     pub(super) cover_ui: super::cover::CoverUi,
+    /// 属性 panel under the title (`props.rs`).
+    pub(super) props_ui: super::props::PropsUi,
     pub find: Option<super::find::Find>,
     pub find_field: Entity<TextField>,
     pub replace_field: Entity<TextField>,
@@ -619,6 +623,7 @@ impl Editor {
             emoji_bar: std::rc::Rc::new(crate::design::ScrollBar::rounded(0.)),
             emoji_search_active: false,
             cover_ui: super::cover::CoverUi::new(),
+            props_ui: Default::default(),
             find: None,
             find_field,
             replace_field,
@@ -2177,6 +2182,31 @@ impl Editor {
             self.core.outdent();
         }
         self.changed(window, cx);
+    }
+
+    /// The system's Back (Android): what Esc closes in the editor goes first (a menu or picker, the
+    /// slash and @ menus, the touch edit menu, find, a crop, version history, a cell or block selection); true if
+    /// something was. Unlike Esc it never selects the block: Back with nothing open leaves the page.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.preview || self.history_drawer { cx.emit(EditorEvent::HistoryEscape); return true }
+        if self.cropping() { self.cancel_crop(cx); return true }
+        if self.mention.is_some() || self.slash.is_some() || self.menu.is_some() {
+            self.mention = None; self.slash = None; self.menu = None; self.menu_hovered = false;
+        } else if self.touch.menu || self.touch.format {
+            // the touch edit menu (拷贝 / 粘贴 / 全选), the keyboard bar's 格式 panel
+            self.touch.menu = false; self.touch.format = false;
+        } else if self.find.is_some() {
+            self.close_find(window, cx); return true
+        } else if self.core.cell_sel.is_some() {
+            self.core.cell_sel = None;
+        } else if self.core.in_block_mode() {
+            self.core.clear_block_sel();
+        } else {
+            return false
+        }
+        self.changed(window, cx);
+        true
     }
 
     fn on_escape(&mut self, _: &k::Escape, window: &mut Window, cx: &mut Context<Self>) {

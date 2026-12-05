@@ -7,6 +7,7 @@ use crate::settings::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
 use crate::design::{Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover};
+use crate::design::Pointer;
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 
@@ -103,7 +104,7 @@ impl Workspace {
             _ => None,
         };
         let open = self.account_menu.is_some();
-        let row = div().id("ft-account").pl(px(6.)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_pointer()
+        let row = div().id("ft-account").pl(px(6.)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_default()
             .text_size(px(theme::ui_font())).text_color(Theme::sidebar_text()).hover(|s| s.bg(Theme::sidebar_hover()))
             .when(open, |d| d.bg(Theme::sidebar_hover()));
         match who {
@@ -277,7 +278,7 @@ impl Workspace {
         if !theme::traffic_lights() {
             return head.pl(px(theme::traffic_lights_w() + 4.)).pr(px(SB_X + 4.))
                 .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(toggle).children(first))
-                .children(crate::settings::update_pill(cx).map(|p| div().ml(px(8.)).flex().child(p)))
+                .children(crate::settings::update_pill(cx).map(|p| div().ml(px(crate::app::HEADER_ACTIONS_GAP)).flex().child(p)))
                 .child(div().flex_1());
         }
         head.pl(px(theme::traffic_lights_w()))
@@ -497,7 +498,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .cursor_default()
+                        .cursor_control()
                         .group("batch-all")
                         .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                         .on_click(cx.listener(move |w, _, _, cx| {
@@ -527,7 +528,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .rounded(px(6.))
-                .cursor_default()
+                .cursor_control()
                 .hover(|s| s.bg(Theme::sidebar_hover()))
                 .tip(if folded { crate::settings::text("点击展开") } else { crate::settings::text("点击折叠") }, None)
                 .child(div().pr(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(title))
@@ -805,7 +806,7 @@ impl Workspace {
                 .children(crate::shared_store::top_of_row(&e.id).and_then(|k| self.store.top_hint(k)).map(|hint| div().pl(px(6.)).min_w_0().flex_shrink(2.).text_size(px(theme::ui_font() - 1.)).line_height(px(DOC_ROW_H))
                     .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(Theme::text_placeholder()).child(ui_text(hint))))
                 .child(div().id(SharedString::from(format!("fold-{}", e.id))).ml(px(2.)).size(px(18.)).flex_none().flex().items_center().justify_center()
-                    .rounded(px(5.)).hover(|s| s.bg(Theme::sidebar_hover()))
+                    .rounded(px(5.)).cursor_control().hover(|s| s.bg(Theme::sidebar_hover()))
                     .on_mouse_down(MouseButton::Left, cx.listener(|w, ev: &MouseDownEvent, _, _| {
                         w.folder_drag.icon_press = true;
                         w.folder_drag.icon_alt = ev.modifiers.alt;
@@ -918,7 +919,7 @@ impl Workspace {
         // file for what concerns the page, the folder for 移动到, 重命名 and 删除.
         let doc = self.note_or(&m.id);
         // iOS offers no 新建子文档: child pages are kept low-key, for Feishu's documents (#357)
-        let child = !m.batch && !cfg!(target_os = "ios") && self.takes_children(&m.id);
+        let child = !m.batch && !cfg!(mobile) && self.takes_children(&m.id);
         let Some((pinned, kind, markdown)) = self.entries.iter().find(|e| e.id == doc).map(|e| (e.meta.pinned, e.meta.kind, e.meta.markdown)) else { return vec![] };
         // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表 or a folder's 正文.
         let convertible = !m.batch && kind.is_doc() && doc == m.id;
@@ -993,7 +994,7 @@ impl Workspace {
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))),
             )
-            .when(!cfg!(target_family = "wasm"), |d| d.child(
+            .when(crate::local_folders::can_reveal(), |d| d.child(
                 // the file (or folder) picked out in Finder, as a 本机文件夹's row offers
                 item("rm-reveal", "folder", crate::local_folders::show_in_files())
                     .on_hover(set_sub(false))

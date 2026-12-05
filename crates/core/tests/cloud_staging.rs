@@ -78,13 +78,14 @@ impl Dev {
         let f = Dir(self.root.clone());
         f.list().unwrap().into_iter().map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
     }
-    fn sync(&self) -> Result<engine::Outcome> {
+    fn sync(&self) -> Result<engine::Outcome> { self.sync_first(engine::First::Merge) }
+    fn sync_first(&self, first: engine::First) -> Result<engine::Outcome> {
         if !self.state.join("github.json").exists() { State::new("", "main").save(&self.state).unwrap() }
         let copy = |p: &str| format!("{p}.conflict");
         let msg = |paths: &[String]| engine::titles(paths).join(", ");
         let mut o = Options::new(&copy, &msg);
         o.merger = &KeepBoth;
-        o.first = engine::First::Merge;
+        o.first = first;
         o.retries = 10;
         o.too_large = api::MAX_FILE_BYTES;
         engine::sync(&Dir(self.root.clone()), &self.remote, &self.state, &o)
@@ -119,6 +120,86 @@ fn two_devices_sync() {
     a.sync().unwrap();
     assert_eq!(a.files()["周报.md"], b"yours");
     assert_eq!(b.files()["周报.md.conflict"], b"mine");
+}
+
+/// 0.2.3's web opened a computer's new library while its first upload was going and put
+/// `.quiet/format.json` there first: the computer then found "files on both sides" and stopped
+/// to ask, so the web and the phone showed the folder empty. Now it goes on, nothing sent again.
+#[test]
+#[ignore]
+fn a_marker_put_there_first_doesnt_stop_the_first_upload() {
+    let acct = sign_in(&format!("{}@test.quiet.md", unique("marker")));
+    let lib = acct.library();
+    let web = Dev::new(&acct, &lib, "Chrome on macOS");
+    web.remote.commit("main", None, &[(".quiet/format.json".into(), Some(br#"{"format":6,"id":"web"}"#.to_vec()))], "").unwrap();
+    let mac = Dev::new(&acct, &lib, "MacBook Pro");
+    mac.write(".quiet/format.json", br#"{"format":6,"id":"mac"}"#);
+    mac.write("周报.md", b"a1");
+    mac.write("项目/计划.xml", b"p1");
+    mac.write(".assets/图.png", &[0, 1, 2, 255]);
+    let o = mac.sync_first(engine::First::Ask).unwrap();
+    assert!(!o.needs_choice && o.commit.is_some(), "{o:?}");
+    let phone = Dev::new(&acct, &lib, "iPhone");
+    phone.sync().unwrap();
+    assert_eq!(phone.files().keys().filter(|p| !p.starts_with(".quiet/")).cloned().collect::<Vec<_>>(), [".assets/图.png", "周报.md", "项目/计划.xml"]);
+    // A device that only opened the library puts nothing there.
+    let lib2 = acct.library();
+    let web2 = Dev::new(&acct, &lib2, "Chrome on macOS");
+    web2.write(".quiet/format.json", br#"{"format":6,"id":"web2"}"#);
+    assert!(web2.sync().unwrap().commit.is_none());
+    assert_eq!(web2.remote.head("main").unwrap(), None);
+}
+
+/// A slow, flaky link (the proxy at `QUIET_SLOW_PROXY`, e.g. 30 KB/s with connections cut at
+/// random): a first upload and a first download of pictures still finish, each try going on
+/// from where the last got to. Run with the proxy from the slow-link notes; takes minutes.
+#[test]
+#[ignore]
+fn a_slow_flaky_link_still_gets_there() {
+    let Ok(proxy) = std::env::var("QUIET_SLOW_PROXY") else { return };
+    let acct = sign_in(&format!("{}@test.quiet.md", unique("slow")));
+    let lib = acct.library();
+    let slow = || Arc::new(UreqHttp::new(Some(&proxy))) as Arc<dyn Http + Send + Sync>;
+    let (a, b) = (Dev::with(&acct, &lib, "Mac", slow()), Dev::with(&acct, &lib, "iPhone", slow()));
+    let pic = |i: usize| -> Vec<u8> { (0..150 * 1024).map(|j| ((i * 7919 + j * 31) % 251) as u8).collect() };
+    for i in 0..40 { a.write(&format!(".assets/p{i:02}.png"), &pic(i)) }
+    for i in 0..20 { a.write(&format!("文档{i:02}.md"), format!("第 {i} 篇").as_bytes()) }
+    let until = |d: &Dev, what: &str| {
+        let t = std::time::Instant::now();
+        for n in 1..=40 {
+            match d.sync() {
+                Ok(_) => { eprintln!("{what}: done after {n} tries, {} s", t.elapsed().as_secs()); return }
+                Err(e) => { eprintln!("{what}: try {n} failed after {} s: {e}", t.elapsed().as_secs()); std::thread::sleep(std::time::Duration::from_secs(2)) }
+            }
+        }
+        panic!("{what} never finished");
+    };
+    until(&a, "upload");
+    until(&b, "download");
+    assert_eq!(a.files().into_iter().filter(|(p, _)| !p.starts_with(".quiet/")).collect::<BTreeMap<_, _>>(), b.files().into_iter().filter(|(p, _)| !p.starts_with(".quiet/")).collect::<BTreeMap<_, _>>());
+}
+
+/// On that slow link, a pause pressed in the middle of a first upload stops it within a second
+/// (0.2.3 went on to the end), and the next try sends only what didn't get there.
+#[test]
+#[ignore]
+fn a_pause_on_a_slow_link_takes_hold_within_a_second() {
+    let Ok(proxy) = std::env::var("QUIET_SLOW_PROXY") else { return };
+    let acct = sign_in(&format!("{}@test.quiet.md", unique("pause")));
+    let lib = acct.library();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut a = Dev::with(&acct, &lib, "Windows", Arc::new(UreqHttp::new(Some(&proxy))));
+    a.remote = acct.remote(&lib, "Windows", Arc::new(UreqHttp::new(Some(&proxy)))).with_stop(Some(stop.clone()));
+    for i in 0..20 { a.write(&format!(".assets/p{i:02}.png"), &(0..150 * 1024).map(|j| ((i * 131 + j * 7) % 251) as u8).collect::<Vec<u8>>()) }
+    let pressed = Arc::new(Mutex::new(None));
+    let (s, p) = (stop.clone(), pressed.clone());
+    std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs(20)); *p.lock().unwrap() = Some(std::time::Instant::now()); s.store(true, Ordering::SeqCst) });
+    let r = a.sync();
+    let after = pressed.lock().unwrap().expect("still uploading after 20 s").elapsed();
+    eprintln!("paused after {} ms: {r:?}", after.as_millis());
+    assert!(r.is_err() && after < std::time::Duration::from_secs(1), "{} ms", after.as_millis());
+    stop.store(false, Ordering::SeqCst);
+    assert!((0..20).any(|_| a.sync().is_ok()), "never finished after the pause");
 }
 
 #[test]

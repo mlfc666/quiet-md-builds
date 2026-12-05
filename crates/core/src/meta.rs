@@ -28,7 +28,7 @@ pub(super) const META: &str = "meta";
 pub(super) const FOLDER_ITEM: &str = "_root";
 /// The fields of an item this build reads and writes; others (a newer
 /// build's) are kept as they are.
-pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths", "folds"];
+pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths", "folds", "wraps"];
 
 type Fields = BTreeMap<String, (Value, u64)>;
 
@@ -919,7 +919,7 @@ static NAME: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 /// ("Sida's MacBook Pro"), Windows' computer name, else the host name.
 fn whoami_host() -> String {
     let env = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
-    if !env.trim().is_empty() || cfg!(any(target_family = "wasm", target_os = "ios")) { return env.trim().to_string() }
+    if !env.trim().is_empty() || cfg!(any(target_family = "wasm", mobile)) { return env.trim().to_string() }
     #[cfg(target_os = "macos")]
     for args in [["--get", "ComputerName"], ["--get", "LocalHostName"]] {
         let out = std::process::Command::new("/usr/sbin/scutil").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();

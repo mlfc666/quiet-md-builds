@@ -2,7 +2,7 @@
 # disk, import and export. No GPUI, so it builds and tests on its own.
 [package]
 name = "fdl_core"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "The document engine behind Quiet.md: model, DocxXML, editing core, library"
 license = "MIT"
@@ -21,6 +21,8 @@ unicode-normalization = "0.1.26"
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.2"
 uuid = { version = "1.28.0", features = ["v4"] }
+# The QR code a connected device shows to add another to a server of the person's own (cloud-self-host.md).
+qrcode = { version = "0.15.0", default-features = false }
 rustc-hash = "2.1"
 web-time = { version = "1", features = ["serde"] }
 html5ever = "0.27"
@@ -34,8 +36,12 @@ pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 # Cloud sync's HTTP (`remote::UreqHttp`): connections kept open between
 # requests, which curl run once per request can't do. iOS uses NSURLSession (the app's `url_session`).
 [target.'cfg(not(any(target_family = "wasm", target_os = "ios")))'.dependencies]
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "socks-proxy"] }
+[target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))'.dependencies]
 keyring = "=4.2.0"
+# Android: the app sets keyring-core's default store to the Android Keystore's (src/android.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+keyring-core = "=1.1.0"
 # iOS keeps the session in the data-protection keychain, which keyring's default store doesn't reach there.
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring-core = "=1.1.0"

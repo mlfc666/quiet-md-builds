@@ -7,6 +7,7 @@ use fdl_core::vfs::PathExt as _;
 use crate::{app::{View, Workspace}, theme::{self, Theme}, themes, ui};
 use crate::design::{Button, ButtonSize, Card, Field, FieldSize, MenuItem, MenuLabel, Popover, Segment, Segmented, Separator, Switch, menu};
 use crate::ui::{TitleBarExt, TipExt};
+use crate::design::Pointer;
 use crate::input::{TextField, TextFieldEvent};
 use crate::sidebar as sb;
 use gpui::{prelude::FluentBuilder, *};
@@ -211,6 +212,10 @@ pub struct Preferences {
     /// 快速笔记 › 名称格式: the title a new quick note gets (`time::expand_date`); empty: untitled.
     #[serde(default)]
     pub quick_note_name: String,
+    /// 同步 › 网络代理: the proxy sync, its sign-in and downloads go through (`127.0.0.1:7890`,
+    /// `socks5://…`); empty follows the system's (`remote::proxy`).
+    #[serde(default)]
+    pub sync_proxy: String,
     /// 快速笔记 › 关闭时删除空白笔记: a quick note closed as it was made goes to the 回收站.
     #[serde(default)]
     pub quick_note_drop_empty: bool,
@@ -261,7 +266,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
     }
 }
 
@@ -614,7 +619,7 @@ fn desc(s: &'static str) -> Option<SharedString> { Some(s.into()) }
 /// A `Switch` that takes the click (the switch itself only draws).
 pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> crate::design::focus::Focusable {
     let id = id.into();
-    crate::design::focus::focusable(div().id(id.clone()).flex_none().flex().items_center().cursor_default().child(Switch::new(on).keyed(id)), 10.)
+    crate::design::focus::focusable(div().id(id.clone()).flex_none().flex().items_center().cursor_control().child(Switch::new(on).keyed(id)), 10.)
 }
 
 /// 外观 › 主题 CSS (duplicate, edit, restore a theme's stylesheet): hidden in
@@ -891,7 +896,7 @@ pub(crate) fn keycap(id: impl Into<ElementId>, key: &str, recording: bool) -> Fi
 pub(crate) fn keys_field(id: impl Into<ElementId>, key: &str, recording: bool, waiting: &'static str) -> Field {
     let muted = |t: &str| div().text_color(crate::design::color::muted_foreground()).child(t.to_string()).into_any_element();
     let body = if key.is_empty() { muted(if recording { waiting } else { tr("未设置", "Not set") }) } else { crate::design::KbdGroup::new(crate::shortcuts::strokes(key)).into_any_element() };
-    Field::new(id).sized(FieldSize::Sm).focused(recording).min_w(px(144.)).justify_center().cursor_default().child(body)
+    Field::new(id).sized(FieldSize::Sm).focused(recording).min_w(px(144.)).justify_center().cursor_control().child(body)
 }
 
 /// A small text button (恢复默认 …): a ghost button.
@@ -1812,7 +1817,7 @@ impl Workspace {
                 (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.")),
                     segmented("pref-start", &[tr("上次文档", "Last document"), tr("文档文件夹", "Documents folder")], p.start_folder as usize,
                         |w, i, cx| w.set_pref(|p| p.start_folder = i == 1, cx), cx)).into_any_element()),
-                (!cfg!(target_family = "wasm") && !cfg!(target_os = "ios")).then(|| row(tr("单独打开的文件收起侧栏", "No sidebar for files opened alone"), desc(tr("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Markdown files opened with Open File… or the system’s Open With get a window without the sidebar.")),
+                (!cfg!(target_family = "wasm") && !cfg!(mobile)).then(|| row(tr("单独打开的文件收起侧栏", "No sidebar for files opened alone"), desc(tr("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Markdown files opened with Open File… or the system’s Open With get a window without the sidebar.")),
                     switch("pref-local-sidebar", p.local_sidebar_closed).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.local_sidebar_closed = !p.local_sidebar_closed, cx)))).into_any_element()),
             ].into_iter().flatten().collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
@@ -1851,7 +1856,7 @@ impl Workspace {
         let vim_key = crate::shortcuts::hint("workspace::ToggleVim", "⌘ + Shift + J");
         let g = crate::design::geo();
         // A phone has no keys for Vim or ⌘N, and no quick-note window: its page is the typing itself.
-        let ios = cfg!(target_os = "ios");
+        let ios = cfg!(mobile);
         let cjk = if ios { tr("输入时在汉字和英文字母、数字之间自动加一个空格，代码、链接和公式里不加。", "While typing, adds a space between Chinese characters and Latin letters or digits, except in code, links and formulas.") }
             else { tr("输入时在汉字和英文字母、数字之间自动加一个空格，代码、链接和公式里不加。已有的文字可用「编辑 › 整理本文空格」。", "While typing, adds a space between Chinese characters and Latin letters or digits, except in code, links and formulas. For existing text use Edit › Add Spaces Between Chinese and English.") };
         div().w_full().flex().flex_col().gap(px(g.section_gap))
@@ -1953,7 +1958,7 @@ impl Workspace {
                             |w, i, cx| w.set_pref(|p| p.motion = ["", "high"][i].into(), cx), cx)).into_any_element()),
                     // 窗口背景: the sidebar sits on the desktop material by
                     // default; a busy wallpaper behind it can be distracting. (A browser has none; iOS neither.)
-                    (!cfg!(target_family = "wasm") && !cfg!(target_os = "ios")).then(|| row(tr("窗口背景", "Window background"), Some(tr("默认让侧栏透出桌面的毛玻璃。开启后整个窗口不透明，背景里动的东西不会透进来。", "By default the sidebar shows the desktop through a frosted surface. Turn this on for an opaque window.").into()),
+                    (!cfg!(target_family = "wasm") && !cfg!(mobile)).then(|| row(tr("窗口背景", "Window background"), Some(tr("默认让侧栏透出桌面的毛玻璃。开启后整个窗口不透明，背景里动的东西不会透进来。", "By default the sidebar shows the desktop through a frosted surface. Turn this on for an opaque window.").into()),
                         switch("pref-opaque", prefs().opaque_window).on_click(cx.listener(|w, _, window, cx| {
                             w.set_pref(|p| p.opaque_window = !p.opaque_window, cx);
                             window.refresh();
@@ -2061,7 +2066,9 @@ impl Workspace {
         };
         // A test run's one top-level folder (`QUIET_MD_HOME`) is fixed.
         let removable = std::env::var_os("QUIET_MD_HOME").is_none() || std::env::var_os("QUIET_MD_FOLDERS").is_some();
+        let mut drives = std::collections::HashMap::new();
         let rows = self.store.top_folders().into_iter().map(|(key, name, path, error)| {
+            if let Some(d) = fdl_core::store::sync_drive(&path) { drives.insert(key.clone(), d); }
             let place = match &error { Some(e) => format!("{} · {}", short(&path), diagnostic(e)), None => short(&path) };
             let mut labels = vec![reveal, tr("检查未使用资源", "Check for Unused Assets")];
             if removable { labels.push(tr("移除…", "Remove…")); }
@@ -2076,12 +2083,12 @@ impl Workspace {
         // A new folder is made in the system's own open panel (its 新建文件夹 button), not here.
         let add = row(tr("添加文件夹", "Add a folder"), Some(tr("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Uses a folder on your computer where it is, editing its files directly, and shows it in the sidebar; for a new one, make it in the picker.").into()),
             button("open-folder", tr("添加…", "Add…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))).into_any_element();
-        crate::cloud::ui::page::Local { rows, add }
+        crate::cloud::ui::page::Local { rows, add, drives }
     }
 
     /// #237: the files in `root`'s asset folder no document (the Trash included) mentions; any, and
     /// a confirm offers to move them out.
-    fn check_unused(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn check_unused(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let (live, outside) = self.sweep_inputs(cx);
         cx.spawn(async move |this, cx| {
             let at = root.clone();
@@ -2123,9 +2130,9 @@ impl Workspace {
         row(tr("版本历史", "Version history"),
             desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
             // narrower on iOS, where a phone's row leaves the description little room
-            div().flex_none().flex().items_center().gap(px(if cfg!(target_os = "ios") { 4. } else { 12. }))
+            div().flex_none().flex().items_center().gap(px(if cfg!(mobile) { 4. } else { 12. }))
                 .child(button("history-minus", "−").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(-1, window, cx))))
-                .child(div().w(px(if cfg!(target_os = "ios") { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.history_limit.to_string()))
+                .child(div().w(px(if cfg!(mobile) { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.history_limit.to_string()))
                 .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element()
     }
 
@@ -2150,25 +2157,30 @@ impl Workspace {
 /// 关于 › 项目主页: the source repository, opened in the 打开链接 browser.
 const REPO: &str = "https://github.com/s1dashu/quiet-md";
 
-/// The 更新 pill in the window's header, only once a new version has
-/// downloaded and verified in the background (update.rs): one click restarts
-/// into it. Over the sidebar, beside its buttons; with the sidebar hidden, by
-/// the button that shows it again. Labels stay short: the bar keeps 72pt for
-/// it at the narrowest sidebar, and a longer one ellipsizes rather than clips.
+/// The header's update button, only once a new version has downloaded and
+/// verified in the background (update.rs): a small green disc with a white
+/// arrow, the size of the header's icon buttons, and one click restarts into
+/// it. Over the sidebar, beside its buttons; with the sidebar hidden, by the
+/// button that shows it again. While the helper waits for Quiet to quit, the
+/// arrow turns into a spinner. The download itself stays out of sight.
 pub(crate) fn update_pill(cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    use crate::design::{color, Spinner};
     use crate::update::State;
+    // iOS and Android update through their stores
+    if cfg!(mobile) { return None }
     let state = crate::update::state(cx);
-    let (label, tip) = match &state {
-        State::Ready(m, _) => (tr("更新", "Update").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
-        State::Installing(m) => (tr("即将更新", "Updating").to_string(), crate::localized_format!("Quiet 退出后安装 {}", "{} installs when Quiet quits", m.version)),
+    let tip = match &state {
+        State::Ready(m, _) => crate::localized_format!("重启以升级到 {}", "Restart to update to {}", m.version),
+        State::Installing(m) => crate::localized_format!("Quiet 退出后安装 {}", "{} installs when Quiet quits", m.version),
         _ => return None,
     };
     let busy = matches!(state, State::Installing(_));
-    Some(div().id("update-pill").no_drag().flex_shrink_1().min_w_0().h(px(24.)).px(px(10.)).relative().overflow_hidden().flex().items_center().justify_center().rounded_full()
-        .text_size(px(theme::ui_font_small())).line_height(px(theme::ui_font_small() + 4.)).font_weight(FontWeight::MEDIUM)
-        .when(!busy, |d| d.cursor_default().bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()).hover(|s| s.opacity(0.9)))
-        .when(busy, |d| d.bg(Theme::sidebar_hover()).text_color(Theme::text_caption()))
-        .child(div().relative().min_w_0().truncate().child(label))
+    let disc = div().size(px(20.)).flex_none().rounded_full().flex().items_center().justify_center().bg(color::success())
+        .when(busy, |d| d.opacity(0.6).child(Spinner::new(14.).color(color::success_foreground()).id("update-busy")))
+        .when(!busy, |d| d.child(crate::ui::icon("update-arrow", 12., color::success_foreground())));
+    Some(div().id("update-pill").no_drag().size(px(crate::app::HEADER_ACTIONS_H)).flex_none().flex().items_center().justify_center()
+        .when(!busy, |d| d.cursor_control().hover(|s| s.opacity(0.9)))
+        .child(disc)
         .children(crate::devtools::anchor_probe("update-pill"))
         .tip(&tip, None)
         .on_click(move |_, _, cx| if let State::Ready(..) = &state { crate::update::install(cx) })
@@ -2315,6 +2327,17 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "边框颜色" => "Border color",
         "添加图标" => "Add icon",
         "添加封面" => "Add cover",
+        "添加属性" => "Add property",
+        "属性" => "Properties",
+        "属性名称" => "Property name",
+        "属性类型" => "Property type",
+        "删除属性" => "Remove property",
+        "在源码中编辑" => "Edit in source",
+        "源码" => "Source",
+        "日期和时间" => "Date & time",
+        "列表" => "List",
+        "添加…" => "Add…",
+        "完成" => "Done",
         "编辑封面" => "Edit cover",
         "移除封面" => "Remove cover",
         "自动换行" => "Wrap lines",

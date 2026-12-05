@@ -26,7 +26,7 @@ use layout::{parent_rel, base_name, stem_of, join_rel};
 #[path = "migrate.rs"] mod migrate;
 #[path = "meta.rs"] mod meta;
 pub use meta::{Device, DeviceInfo, device, set_device_name};
-pub use migrate::{MigrationState, ConsentReason, DeviceHint, MigrationReport, RestoreReport, SyncService, sync_of, set_ubiquity_probe};
+pub use migrate::{MigrationState, ConsentReason, DeviceHint, MigrationReport, RestoreReport, SyncService, sync_of, sync_drive, set_ubiquity_probe};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
@@ -90,6 +90,10 @@ pub struct Meta {
     /// hold (#531): each by what it says (`markdown::folds`); one edited since opens again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folds: Vec<String>,
+    /// A Markdown file's code blocks set to wrap, which its text cannot hold (#564): each as
+    /// `folds` knows it (`markdown::wraps`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wraps: Vec<String>,
     /// A Markdown file, edited as Markdown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub markdown: bool,
@@ -168,7 +172,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: PageWidth::default(), catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], folds: vec![],
+            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], folds: vec![], wraps: vec![],
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -691,6 +695,8 @@ struct Attached {
     table_widths: Vec<Vec<f32>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     folds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    wraps: Vec<String>,
 }
 
 type DiskIndex = BTreeMap<String, Attached>;
@@ -698,13 +704,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), folds: m.folds.clone() }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), folds: m.folds.clone(), wraps: m.wraps.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), folds: self.folds.clone(), ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), ..Default::default() }
     }
 }
 
@@ -2325,6 +2331,8 @@ impl Store {
         if let Some(w) = self.index.get(id).map(|m| &m.table_widths).filter(|w| !w.is_empty()) { crate::markdown::apply_table_widths(&mut doc.blocks, w); }
         // Folds too (#531).
         if let Some(f) = self.index.get(id).map(|m| &m.folds).filter(|f| !f.is_empty()) { crate::markdown::apply_folds(&mut doc.blocks, f); }
+        // And code blocks set to wrap (#564).
+        if let Some(w) = self.index.get(id).map(|m| &m.wraps).filter(|w| !w.is_empty()) { crate::markdown::apply_wraps(&mut doc.blocks, w); }
         // A library file's `![](pics/a.png)` is beside it, as anywhere else.
         if self.base(id).is_none() && let Some(dir) = self.path(id).parent() { crate::markdown::resolve_present(&mut doc.blocks, dir); }
         // Obsidian's `![[picture.png]]` shows as the picture; the file keeps saying `![[…]]`.
@@ -2416,7 +2424,8 @@ impl Store {
         Some(out)
     }
 
-    /// `doc` as `id`'s file contents; a Markdown file keeps the front matter it has on disk.
+    /// `doc` as `id`'s file contents; a Markdown file keeps the front matter it has on disk
+    /// unless `doc.props` says otherwise.
     fn serialize_doc(&self, id: &str, doc: &Document, disk: Option<&str>) -> String { self.serialize_with_copies(id, doc, disk).0 }
 
     /// `serialize_doc`, and the library files a 本机文件 needs copied beside
@@ -2434,7 +2443,10 @@ impl Store {
             }
             return (docxml::serialize(doc), vec![]);
         }
-        let front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
+        let disk_front = disk.map(|d| crate::markdown::front_matter(d.trim_start_matches('\u{feff}')).0).unwrap_or_default();
+        // The page's 属性 when it says what they are; the file's own otherwise.
+        let front = match &doc.props { Some(yaml) => crate::markdown::framed_front(yaml, disk_front), None => disk_front.to_string() };
+        let front = front.as_str();
         let base = self.base(id);
         let name = base.is_some().then(|| self.markdown_title(id));
         let copied = self.copied.borrow();
@@ -3045,6 +3057,18 @@ impl Store {
         })
     }
 
+    /// The pictures documents show or link to, as paths from the library's top (`Parsed::files`, as
+    /// `list` last read them): a folder whose pictures are all among them holds attachments.
+    pub fn pictures_used(&self) -> HashSet<String> {
+        let mut used = HashSet::new();
+        for (id, (_, _, p)) in &self.parsed {
+            let Some(m) = self.index.get(id) else { continue };
+            let dir = layout::parent_rel(&m.rel);
+            used.extend(p.files.iter().filter_map(|f| layout::link_path(dir, f)).filter(|r| crate::shown::is_picture(r)));
+        }
+        used
+    }
+
     /// Where the index has every page and folder, as one number: `list` sees from it whether
     /// a write moved anything while it walked the folders.
     fn paths_stamp(&self) -> u64 {
@@ -3090,6 +3114,20 @@ impl Store {
             if !disk.get(&k).is_some_and(|a| users(&k, a)) { continue }
             let mut up = d.as_str();
             loop { keys.insert(format!("{up}/")); match up.rsplit_once('/') { Some((p, _)) => up = p, None => break } }
+        }
+        // A folder of pictures shows too (a folder page opens it as a 瀑布流), and so do the folders it is
+        // in, unless every picture in it is a document's or it is where the vault keeps attachments.
+        if !found.pictured.is_empty() {
+            let used = self.pictures_used();
+            let attach = self.top_dir.join(".obsidian").fs_is_dir().then(|| crate::markdown::Attach::of(&self.top_dir));
+            let shown: Vec<String> = found.pictured.iter()
+                .filter(|(d, pics)| pics.iter().any(|p| !used.contains(p)) && !attach.as_ref().is_some_and(|a| a.folder(&self.abs(layout::parent_rel(d))) == self.abs(d)))
+                .map(|(d, _)| d.clone()).collect();
+            for d in &shown {
+                let mut up = d.as_str();
+                loop { keys.insert(format!("{up}/")); match up.rsplit_once('/') { Some((p, _)) => up = p, None => break } }
+            }
+            found.empty.retain(|d| !keys.contains(&format!("{d}/")));
         }
         let hidden = found.hider();
         if self.v6 && _lock.is_some() && self.revive(&disk, &keys) { disk = self.to_disk(); }
@@ -3615,11 +3653,11 @@ impl Store {
             else if let Err(e) = self.follow_title(id, &title, renamed) { self.warnings.push(format!("未能按标题重命名文件：{e}")); }
         }
         let t = now();
-        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::folds(&doc.blocks)));
+        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wraps(&doc.blocks)));
         let m = self.index.get_mut(id).ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         m.modified = t;
-        // A column resized or a heading folded in a Markdown file leaves its text as it was: they go here.
-        if let Some((w, f)) = widths { m.table_widths = w; m.folds = f; }
+        // A column resized, a heading folded or code set to wrap in a Markdown file leaves its text as it was: they go here.
+        if let Some((w, f, c)) = widths { m.table_widths = w; m.folds = f; m.wraps = c; }
         let m = m.clone();
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
@@ -3673,6 +3711,8 @@ impl Store {
         }
         // Its pictures relative to its folder, as a save writes them: the library can move.
         let file = self.path(&id);
+        // The page's own 属性 when it has some; else the front matter it was given.
+        let front = match doc.props.as_deref().filter(|y| !crate::props::is_empty(y)) { Some(yaml) => crate::markdown::framed_front(yaml, front), None => front.to_string() };
         let text = format!("{front}{}", crate::markdown::write_file_with(doc, "", &crate::markdown::Options { library_dir: Some(&self.top_dir), dir: file.parent(), ..Default::default() }).text);
         if let Err(e) = self.write_file(&self.path(&id), text.as_bytes()).and_then(|_| self.save_index()) { self.index.remove(&id); return Err(e); }
         self.record_file_change(&id, None);
@@ -5052,6 +5092,42 @@ mod tests {
         assert_eq!(names.len(), 4, "{names:?}");
     }
 
+    /// A Markdown file's code block set to wrap is still wrapped after reopening, the file keeping
+    /// its bytes (#564); of two that say the same, the one set; one another editor changed unwraps.
+    #[test]
+    fn markdown_code_wrap_survives_reopening() {
+        use crate::model::BlockKind;
+        let lib = Lib::new("md-wraps");
+        let text = "# 笔记\n\n```rust\nfn a() {}\n```\n\n```rust\nfn a() {}\n```\n\n```sh\necho hi\n```\n";
+        let s = lib.open();
+        crate::vfs::write(lib.0.join("Wraps.md"), text).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| e.title == "Wraps").unwrap().id;
+        let wrapped = |d: &Document| d.blocks.iter().map(|b| matches!(b.kind, BlockKind::Code { wrap: true, .. })).collect::<Vec<_>>();
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        let codes: Vec<usize> = d.blocks.iter().enumerate().filter(|(_, b)| matches!(b.kind, BlockKind::Code { .. })).map(|(i, _)| i).collect();
+        assert_eq!(codes.len(), 3);
+        assert!(wrapped(&d).iter().all(|w| !w));
+        s.save(&id, &d).unwrap();
+        assert!(s.list().into_iter().find(|e| e.id == id).unwrap().meta.wraps.is_empty(), "nothing wrapped: nothing kept");
+        for i in [codes[1], codes[2]] { let BlockKind::Code { wrap, .. } = &mut d.blocks[i].kind else { unreachable!() }; *wrap = true; }
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("Wraps.md")).unwrap(), text, "the file is as it was");
+        drop(s);
+        let s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        let on: Vec<usize> = wrapped(&d).iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect();
+        assert_eq!(on, vec![codes[1], codes[2]], "the second of the two alike, not the first");
+        // Another editor changes the last one: only it unwraps.
+        drop(s);
+        crate::vfs::write(lib.0.join("Wraps.md"), text.replace("echo hi", "echo bye")).unwrap();
+        let s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        let on: Vec<usize> = wrapped(&d).iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect();
+        assert_eq!(on, vec![codes[1]]);
+    }
+
     /// The same in a DocxXML page (job md-compat 4: not a second bug): its `<colgroup>` holds them.
     #[test]
     fn docxml_table_widths_survive_reopening() {
@@ -5114,6 +5190,32 @@ mod tests {
         s.restore(&id).unwrap();
         assert!(file.fs_is_file());
         assert_eq!(s.load(&id).unwrap().title.text, "Renamed");
+    }
+
+    /// 属性 as the editor changes them: only their lines in a Markdown file; kept
+    /// through 转换为 both ways.
+    #[test]
+    fn properties_save_and_convert() {
+        let lib = Lib::new("props");
+        let mut s = lib.open();
+        let src = "---\n# 读书\ntitle: 三体\nnested:\n  x: 1\n---\n\nbody\n";
+        let id = s.create_markdown(&crate::markdown::parse_file(src, "Note", None), crate::markdown::front_matter(src).0).unwrap();
+        let file = lib.0.join("Note.md");
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), src);
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        d.props = Some(crate::props::set(d.props.as_deref().unwrap(), "评分", &crate::props::Value::Number("5".into())));
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "---\n# 读书\ntitle: 三体\nnested:\n  x: 1\n评分: 5\n---\n\nbody\n");
+        s.convert(&id, false).unwrap();
+        let x = crate::vfs::read_to_string(lib.0.join("Note.xml")).unwrap();
+        assert!(x.contains("<property name=\"评分\" type=\"number\">5</property>"), "{x}");
+        s.convert(&id, true).unwrap();
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "---\ntitle: 三体\nnested:\n  x: 1\n评分: 5\n---\nbody\n");
+        // removing them all removes the block
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        d.props = Some(String::new());
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(&file).unwrap(), "body\n");
     }
 
     /// 转换为 Markdown and back: same id, folder, settings; the file before
@@ -6041,7 +6143,7 @@ mod tests {
     /// program's `.xml` or `.sqlite`, not folders holding files but no notes; and none of that
     /// gets an entry written down.
     /// A folder found with pages in it (its id the one its path gives) and emptied here,
-    /// by a move or a deletion, still shows, also once opened again; one holding only a picture, never shown, does not.
+    /// by a move or a deletion, still shows, also once opened again; so does one holding only a picture (a folder of pictures).
     #[test]
     fn a_folder_emptied_here_stays() {
         let lib = Lib::new("emptied");
@@ -6061,10 +6163,10 @@ mod tests {
         s.move_in_tree(&b, None, None).unwrap();
         s.delete(&c, None).unwrap();
         let shown = |s: &mut Store| { let mut v: Vec<String> = s.list().iter().filter(|e| e.meta.folder.is_some()).map(|e| e.meta.rel.clone()).collect(); v.sort(); v };
-        assert_eq!(shown(&mut s), ["指南", "旧"]);
+        assert_eq!(shown(&mut s), ["Untitled", "指南", "旧"]);
         assert!(lib.0.join("指南").fs_is_dir() && lib.0.join("旧").fs_is_dir());
         let mut again = lib.open();
-        assert_eq!(shown(&mut again), ["指南", "旧"]);
+        assert_eq!(shown(&mut again), ["Untitled", "指南", "旧"]);
         assert!(again.index[&guide].kept && again.index[&old].kept);
     }
 
@@ -6142,7 +6244,11 @@ mod tests {
         assert!(rels(&mut s).ends_with(&["拷进来/".into(), "拷进来/a2.md".into(), "拷进来/子/".into(), "未命名文件夹/".into(), "未命名文件夹/c.md".into()]));
         crate::vfs::write(lib.0.join("拷进来/子/photo.png"), "png").unwrap();
         changed(true);
-        assert!(!rels(&mut s).contains(&"拷进来/子/".into()), "only files that are not notes: left out");
+        assert!(rels(&mut s).contains(&"拷进来/子/".into()), "a folder of pictures shows");
+        crate::vfs::remove_file(lib.0.join("拷进来/子/photo.png")).unwrap();
+        crate::vfs::write(lib.0.join("拷进来/子/notes.txt"), "x").unwrap();
+        changed(true);
+        assert!(!rels(&mut s).contains(&"拷进来/子/".into()), "only files that are not notes or pictures: left out");
         crate::vfs::write(lib.0.join("拷进来/a2.md"), "# A saved\n").unwrap();
         changed(false);
     }
@@ -8391,6 +8497,30 @@ mod tests {
         assert_eq!(text(), index, "undo puts the links back");
     }
 
+    /// A folder of pictures shows as a folder, and so does the one holding it; one whose pictures
+    /// are all a document's, or where the vault keeps attachments, holds attachments and does not.
+    #[test]
+    fn folders_of_pictures_show_but_attachment_folders_do_not() {
+        let lib = Lib::new("picture-folders");
+        let w = |rel: &str, text: &str| { let p = lib.0.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, text).unwrap(); };
+        w(".obsidian/app.json", r#"{"attachmentFolderPath":"attachments"}"#);
+        w("Shoots/2026/a.jpg", "jpg");
+        w("Shoots/2026/b.PNG", "png");
+        w("Notes/Page.md", "![](img/used.png)\n\n![[shot.png]]\n");
+        w("Notes/img/used.png", "png");
+        w("Notes/shot.png", "png");
+        w("attachments/left over.png", "png");
+        w("Mixed/used.png", "png");
+        w("Mixed/new.webp", "webp");
+        w("Mixed/Doc.md", "![](used.png)\n");
+        w("Code/src/main.rs", "fn main() {}");
+        let mut s = lib.open();
+        s.list();
+        let folders: HashSet<String> = s.list().iter().filter(|e| e.meta.folder.is_some()).map(|e| e.meta.rel.clone()).collect();
+        for shown in ["Shoots", "Shoots/2026", "Notes", "Mixed"] { assert!(folders.contains(shown), "{shown} shows: {folders:?}"); }
+        for hidden in ["Notes/img", "attachments", "Code", "Code/src"] { assert!(!folders.contains(hidden), "{hidden} does not show: {folders:?}"); }
+    }
+
     /// `![[…]]` embeds of a page follow it as `[[…]]` links do; a vault set not to
     /// update links (Obsidian's `alwaysUpdateLinks`: false) keeps both as they are.
     #[test]
@@ -9201,6 +9331,13 @@ mod tests {
         assert_eq!(sync_of(&home.join("Library/Mobile Documents/com~apple~CloudDocs/Quiet.md")), SyncService::ICloud);
         assert_eq!(sync_of(&home.join("Library/CloudStorage/OneDrive-Personal/Quiet.md")), SyncService::Provider("OneDrive".into()));
         assert_eq!(sync_of(&crate::vfs::temp_dir().join("x")), SyncService::Local);
+        // Which service, for Settings › Sync's note (another copy kept in step there).
+        assert_eq!(sync_drive(&home.join("Library/Mobile Documents/com~apple~CloudDocs/Quiet.md")).as_deref(), Some("icloud"));
+        assert_eq!(sync_drive(&home.join("Library/CloudStorage/OneDrive-Personal/Quiet.md")).as_deref(), Some("onedrive"));
+        assert_eq!(sync_drive(&home.join("Library/CloudStorage/GoogleDrive-me@example.com/我的云端硬盘/笔记")).as_deref(), Some("google"));
+        assert_eq!(sync_drive(&home.join("Dropbox/笔记")).as_deref(), Some("dropbox"));
+        assert_eq!(sync_drive(&home.join("Nutstore Files/我的坚果云/笔记")).as_deref(), Some("nutstore"));
+        assert_eq!(sync_drive(&crate::vfs::temp_dir().join("x")), None);
         // An old library with a conflict copy left by syncing asks first.
         let lib = Lib::new("conflict");
         let mut old = Old::new(&lib, 3);
