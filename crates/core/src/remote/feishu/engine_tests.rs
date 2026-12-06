@@ -347,7 +347,7 @@ fn the_state_survives_on_disk() {
 struct Rec { page: Page, doc: Option<Vec<u8>>, trashed: bool }
 
 #[derive(Default)]
-struct MemPages { recs: RefCell<Vec<Rec>>, next: Cell<u64>, mine: Cell<bool>, tables: RefCell<Option<std::path::PathBuf>> }
+struct MemPages { recs: RefCell<Vec<Rec>>, next: Cell<u64>, mine: Cell<bool>, tables: RefCell<Option<std::path::PathBuf>>, cut: Cell<bool> }
 
 impl MemPages {
     fn new() -> Self { let p = MemPages::default(); p.mine.set(true); p }
@@ -402,6 +402,8 @@ impl Pages for MemPages {
     fn move_to(&self, id: &str, parent: &str) -> Result<()> { self.edit(id, |r| r.page.parent = parent.into()); Ok(()) }
     fn trash(&self, id: &str) -> Result<()> { self.edit(id, |r| r.trashed = true); Ok(()) }
     fn set_link(&self, id: &str, link: Option<&PageLink>) -> Result<()> {
+        // The process stopping right before the link is written (quit, a crash).
+        if self.cut.get() { return Err(Error::Offline("stopped".into())) }
         let mut recs = self.recs.borrow_mut();
         if let Some(r) = recs.iter_mut().find(|r| r.page.id == id) { r.page.link = link.cloned() }
         Ok(())
@@ -1779,4 +1781,109 @@ mod table_pages {
         let d = parse(std::str::from_utf8(t.p.by_title("周报").unwrap().doc.as_deref().unwrap()).unwrap()).unwrap();
         assert_eq!(datatables(&d).len(), 1);
     }
+}
+
+// ------------------------------------------------------------ found in L9 (the real tenant)
+
+#[test]
+fn renamed_or_edited_here_then_removed_still_goes_into_the_trash_node() {
+    // Our own rename and push move the node's time; the next round's removal isn't "changed on Feishu".
+    let t = Tree::new();
+    t.feishu_page("", "甲", &["一"]);
+    t.feishu_page("", "乙", &["二"]);
+    t.sync();
+    let (a, b) = (t.p.by_title("甲").unwrap().page.id, t.p.by_title("乙").unwrap().page.id);
+    t.p.rename(&a, "甲改").unwrap();
+    t.p.edit(&b, |r| r.doc = Some(paragraphs("乙", &["二 本地改"]).into_bytes()));
+    let o = t.sync();
+    assert_eq!(o.renamed, 1, "{o:?}");
+    t.p.remove(&a);
+    t.p.remove(&b);
+    let o = t.sync();
+    assert_eq!((o.pulled, o.trashed_there), (0, 2), "{o:?}");
+    let mut kids = t.trash_kids();
+    kids.sort();
+    assert_eq!(kids, ["乙", "甲改"]);
+}
+
+#[test]
+fn a_whiteboard_edited_on_feishu_comes_down_in_a_tree() {
+    // A board's edits leave its document's time alone: the page still goes each round.
+    let t = Tree::new();
+    let w = Whiteboards::default();
+    let mut d = parse(&paragraphs("页", &["前"])).unwrap();
+    d.blocks.push(board_block(a_board()));
+    t.p.add("", "页", Some(&serialize(&d)));
+    let go = || sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: Some(BoardSync { feishu: &w, user: "ou_test" }), tables: None }).unwrap();
+    assert_eq!(go().pushed, 1);
+    let obj = t.node("页").unwrap().obj;
+    let wb = t.dir.doc(&obj).unwrap().boards[0].token.clone();
+    let board = || { let p = parse(std::str::from_utf8(t.p.by_title("页").unwrap().doc.as_deref().unwrap()).unwrap()).unwrap(); board_key(&boards_here(&p)[0]) };
+    let before = board();
+    go();
+    assert!(w.nudge(&wb, 40));
+    go();
+    assert_ne!(board(), before, "the whiteboard's edit came down");
+}
+
+#[test]
+fn a_first_sync_tells_its_progress() {
+    let t = Tree::new();
+    for i in 0..30 { t.feishu_page("", &format!("页{i}"), &["x"]); }
+    let seen = RefCell::new(vec![]);
+    let o = sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|d, n| seen.borrow_mut().push((d, n)), delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
+    assert_eq!(o.pulled, 30);
+    let seen = seen.into_inner();
+    assert!(seen.len() >= 30, "{seen:?}");
+    assert!(seen.iter().all(|(d, n)| d <= n && *n >= 30), "{seen:?}");
+    assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "never backwards: {seen:?}");
+    assert_eq!(seen.last().map(|x| x.0 == x.1), Some(true));
+}
+
+#[test]
+fn in_a_drive_folder_folders_are_folders() {
+    // A document there can't hold others: a folder here is a drive folder, and so is the trash.
+    let mut t = Tree::new();
+    t.root = Parent::Folder("F".into());
+    let a = t.p.add("", "文件夹", None);
+    t.p.add(&a, "笔记", Some(&paragraphs("笔记", &["本地写的"])));
+    let gone = t.p.add("", "要删的", Some(&paragraphs("要删的", &["x"])));
+    let o = t.sync();
+    assert_eq!(o.pushed, 3, "{o:?}");
+    let f = t.node("文件夹").unwrap();
+    assert_eq!(f.kind, NodeKind::Folder);
+    assert_eq!(t.node("笔记").unwrap().parent, f.token);
+    t.p.remove(&gone);
+    let o = t.sync();
+    assert_eq!(o.trashed_there, 1, "{o:?}");
+    assert_eq!(t.node(TRASH_TITLE).unwrap().kind, NodeKind::Folder);
+    assert_eq!(t.trash_kids(), ["要删的"]);
+    // A folder made on Feishu comes as a folder (MemPages: a page with an empty document).
+    t.f.make_folder(&t.root, "", "飞书的文件夹").unwrap();
+    let o = t.sync();
+    assert_eq!(o.pulled, 1, "{o:?}");
+    assert!(!t.p.by_title("飞书的文件夹").unwrap().page.external);
+    let o = t.sync();
+    assert_eq!((o.pulled, o.pushed, o.trashed_here, o.trashed_there), (0, 0, 0, 0), "{o:?}");
+}
+
+#[test]
+fn stopped_between_pulling_a_page_and_linking_it_the_next_round_takes_it_back() {
+    // L9: a first sync stopped partway left one page made here but unlinked; the next round
+    // pulled the node again as 「… (2)」 and pushed the orphan to Feishu as new.
+    let t = Tree::new();
+    t.feishu_page("", "设计月报", &["飞书写的"]);
+    t.p.cut.set(true);
+    let r = sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None });
+    assert!(r.is_err());
+    assert!(t.p.by_title("设计月报").unwrap().page.link.is_none());
+    t.p.cut.set(false);
+    let o = t.sync();
+    assert_eq!((o.pushed, o.pulled), (0, 0), "{o:?}");
+    assert_eq!(t.p.list().unwrap().len(), 1, "no second copy here");
+    assert_eq!(t.f.all_nodes(&t.root).len(), 1, "none on Feishu");
+    assert_eq!(t.p.text("设计月报"), ["飞书写的"]);
+    assert!(t.dir.pulling().unwrap().is_empty());
+    let o = t.sync();
+    assert_eq!((o.pulled, o.pushed, o.docs), (0, 0, 0), "{o:?}");
 }
