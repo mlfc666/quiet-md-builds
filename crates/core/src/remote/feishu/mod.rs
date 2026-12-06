@@ -26,17 +26,30 @@ pub mod events;
 pub mod media;
 #[cfg(not(target_family = "wasm"))]
 pub mod tree;
+// This device's account and a library folder as the engine's pages: the app's and the CLI's.
+#[cfg(not(target_family = "wasm"))]
+pub mod local;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod client_tests;
 // The format (L2): the lens between Quiet's documents and what Feishu holds, block JSON, enum tables.
 pub mod blockjson;
 pub mod enums;
 pub mod lens;
+// Boards (L6): Excalidraw elements ⇄ Feishu whiteboard nodes.
+pub mod board;
+#[cfg(test)]
+mod board_tests;
 
 // The sync engine (L3), its state and an in-memory Feishu.
 pub mod engine;
 pub mod fake;
 pub mod state;
+
+// 多维表格 ⇄ 数据表 (L7): the bitable client and field map, and the table sync.
+#[cfg(not(target_family = "wasm"))]
+pub mod bitable;
+#[cfg(not(target_family = "wasm"))]
+pub mod table_sync;
 
 /// Which of the two services, each with its own hosts and accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -126,6 +139,11 @@ pub struct Applied {
     pub new_blocks: Vec<Vec<BlockId>>,
     /// What Feishu kept out and why (an unsupported tag, an unknown user): shown as the loss list.
     pub warnings: Vec<String>,
+    /// The empty blocks made for uploads, by their number: an `<img src="upload:N"/>` or a
+    /// `<source token="upload:N" name="…"/>` (in its `<figure>`) in an op's XML is made as an empty
+    /// image or attachment block, without the source, and its id given here as `(N, id)`; sync
+    /// then puts the file in with [`FeishuMedia::put_image`] / [`FeishuMedia::put_file`] (§6.4).
+    pub uploads: Vec<(usize, BlockId)>,
 }
 
 /// One Feishu document, edited a block at a time.
@@ -196,4 +214,6 @@ pub trait FeishuMedia {
     fn download(&self, token: &str) -> Result<Vec<u8>>;
     /// Uploaded into the image block `block` of `doc` and set as its image; the media token.
     fn put_image(&self, doc: &str, block: &str, name: &str, bytes: &[u8]) -> Result<String>;
+    /// Uploaded into the attachment block `block` of `doc` and set as its file; the media token.
+    fn put_file(&self, doc: &str, block: &str, name: &str, bytes: &[u8]) -> Result<String>;
 }

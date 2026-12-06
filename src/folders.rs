@@ -146,7 +146,9 @@ impl Workspace {
         // Shown again: what was opened in it sorts by its latest visit; the folder itself holds its place.
         crate::folder_page::release_visits(Some(id));
         self.hold_visit(id);
-        if let Some(meta) = { let _s = crate::devtools::span("folder-touch"); self.store.touch(id) } && let Some(entry) = self.entries.edit().iter_mut().find(|e| e.id == id) { entry.meta = meta; }
+        if let Some(meta) = { let _s = crate::devtools::span("folder-touch"); self.store.touch(id) } && self.entries.iter().any(|e| e.id == id) {
+            self.edit_rows_everywhere(cx, |rows| if let Some(entry) = rows.iter_mut().find(|e| e.id == id) { entry.meta = meta; });
+        }
         self.schedule_view_state(cx);
         if self.manual_page_sort() { let _s = crate::devtools::span("manual-order"); self.prepare_manual_order(false, cx); }
         self.folder_current = Some(id.to_string());
@@ -403,7 +405,7 @@ impl Workspace {
         let grid = if self.phone(window) { self.shows_grid(window) } else { view == Some(crate::masonry::PageView::Grid) } && !children.is_empty();
         let body = if children.is_empty() && self.first_downloading(&id, cx) {
             // its folder still coming down (a first download): the grid's skeleton cards, not 还是空的
-            let avail = (f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. } - 48.).max(1.);
+            let avail = (self.pane_w(window) - 48.).max(1.);
             let n = (((avail + 16.) / (200. + 16.)).floor() as usize).clamp(1, 6);
             let col_w = (avail - 16. * (n - 1) as f32) / n as f32;
             div().pt(px(8.)).px(px(24.)).child(self.skeleton_cards(n * 2, 0, n, col_w, col_w * 6. / 5., 16., window)).into_any_element()
@@ -417,7 +419,7 @@ impl Workspace {
     }
 
     pub(crate) fn folder_row_menu(&self, m: crate::app::RowMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (doc, folder, rename, dup, mv, del, win) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
+        let (doc, folder, rename, dup, mv, del, win, cm) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
         let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
         let pos = m.pos;
         // The row's "…" only manages the folder (新建 is the "+" beside it); a
@@ -438,7 +440,11 @@ impl Workspace {
                 .child(row("fr-new-doc", "doc", tr("新建文档", "New document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&doc, window, cx); })))
                 .child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(Some(folder.clone()), window, cx); }))))
             // as a page's row menu has it (after 新建, before the rest): its page in a window of its own
+            .child(row("fr-tab", "plus", tr("在新标签页中打开", "Open in New Tab")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in_new_tab(&id, true, window, cx) } })))
+            .child(row("fr-side", "page-width", tr("在右侧打开", "Open to the Side")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_to_side(&id, window, cx) } })))
             .when(!cfg!(target_family = "wasm"), |d| d.child(row("fr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx)))))
+            // 所有评论 under it (comments.md 6)
+            .child(row("fr-comments", "comment", tr("查看评论", "Comments")).on_click(cx.listener(move |w, _, window, cx| w.open_comments_page(Some(cm.clone()), window, cx))))
             .child(row("fr-rename", "pen-line", tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| w.start_rename(&rename, window, cx))))
             // the folder with everything in it, in the background, as a document's 创建副本 is
             .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))

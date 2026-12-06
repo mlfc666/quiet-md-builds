@@ -792,6 +792,22 @@ thread_local! {
     static HELD: RefCell<(u64, HashMap<String, (Option<String>, u64)>)> = Default::default();
 }
 
+/// `level_of`, made once for the windows that show the same rows (entries.rs): a folder of
+/// 15,000 pages is a dozen MB of cards a window. Held while some window holds it.
+fn shared_level(rows: &std::sync::Arc<Vec<Entry>>, parent: Option<&str>, order: Order) -> Rc<Vec<Entry>> {
+    type Made = (std::sync::Weak<Vec<Entry>>, u64, Option<String>, Order, std::rc::Weak<Vec<Entry>>);
+    thread_local! { static LEVELS: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(vec![]) }; }
+    let held = held_generation();
+    LEVELS.with_borrow_mut(|made| {
+        made.retain(|m| m.0.strong_count() > 0 && m.4.strong_count() > 0);
+        let same = |m: &&Made| m.1 == held && m.3 == order && m.2.as_deref() == parent && std::ptr::eq(m.0.as_ptr(), std::sync::Arc::as_ptr(rows));
+        if let Some(level) = made.iter().find(same).and_then(|m| m.4.upgrade()) { return level }
+        let level = Rc::new(level_of(rows, parent, order));
+        made.push((std::sync::Arc::downgrade(rows), held, parent.map(str::to_string), order, Rc::downgrade(&level)));
+        level
+    })
+}
+
 /// Bumps whenever `HELD` changes, so the cached orders (`Level`, the sidebar's rows) are redone.
 pub(crate) fn held_generation() -> u64 { HELD.with_borrow(|h| h.0) }
 
@@ -859,7 +875,7 @@ impl Workspace {
         let (key, order) = (self.list_key(), self.level_order(parent));
         let mut level = self.folder_page.level.borrow_mut();
         if let Some(l) = level.as_ref().filter(|l| l.key == key && l.order == order && l.parent.as_deref() == parent) { return l.entries.clone(); }
-        let entries = Rc::new(level_of(&self.entries, parent, order));
+        let entries = shared_level(&self.entries.shared(), parent, order);
         *level = Some(Level { key, parent: parent.map(str::to_string), order, entries: entries.clone() });
         entries
     }
@@ -1313,7 +1329,7 @@ impl Workspace {
                     .hover(row_hover)
                     .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.folder_page.hover_row(&key, *on) { cx.notify() }))
                     .when(menu_on, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
-                    .on_click(cx.listener(move |w, _, window, cx| w.card_click(&id, window, cx)))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in_new_tab(&id, false, window, cx) } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -1347,7 +1363,7 @@ impl Workspace {
 
     pub(crate) fn render_page_grid(&self, entries: &Rc<Vec<Entry>>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let grid_scroll = &self.folder_page.folder_grid_scroll;
-        let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
+        let main_w = self.pane_w(window);
         let avail = (main_w - 48.).max(1.);
         let entries = entries.clone();
         let mixed = entries.iter().any(|e| e.meta.folder.is_some() && e.note.is_none());
@@ -1472,7 +1488,7 @@ impl Workspace {
                     .cursor_control()
                     // Inset as the folder card's shadow box is (6 a side, 10 from the top).
                     .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
-                    .on_click(cx.listener(move |w, _, window, cx| w.card_click(&id, window, cx)))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in_new_tab(&id, false, window, cx) } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {

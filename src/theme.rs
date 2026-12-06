@@ -424,6 +424,10 @@ impl Theme {
     pub fn danger_bar() -> Hsla { c(craft::R350) }
     pub fn danger_cell() -> Hsla { c(craft::R50) }
     pub fn danger() -> Hsla { c(craft::R500) }
+    /// 拼写检查's wavy line under a misspelled word: red, as macOS and Word draw it.
+    pub fn spelling() -> Hsla { c(craft::R400) }
+    /// The one under a grammar issue: green, as macOS draws it.
+    pub fn grammar() -> Hsla { c(craft::old::G500) }
 
     // ---- Quiet shell
     /// A light gray tint separates the sidebar from the white page while keeping wallpaper colors quiet.
@@ -471,6 +475,12 @@ impl Theme {
     pub fn button_border() -> Hsla { ca(craft::N1000, 0.075) }
     /// Inline code chip: #F8F8F8 in a #E2E3E3 rim (measured).
     pub fn code_chip() -> Hsla { c(0xf8f8f8) }
+
+    /// 评论's marker (comments.md 5): 飞书's UD Y500 #FFC60A, faint under commented text, deeper
+    /// under the selected thread's, solid in the line beneath.
+    pub fn comment_bg() -> Hsla { ca(0xffc60a, if dark() { 0.16 } else { 0.2 }) }
+    pub fn comment_bg_active() -> Hsla { ca(0xffc60a, if dark() { 0.34 } else { 0.42 }) }
+    pub fn comment_line() -> Hsla { ca(0xffc60a, if dark() { 0.7 } else { 0.95 }) }
     pub fn code_chip_border() -> Hsla { c(0xe2e3e3) }
     /// Code block surfaces.
     pub fn code_bg() -> Hsla { c(0xfbfbfb) }

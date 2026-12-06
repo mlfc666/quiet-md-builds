@@ -26,9 +26,9 @@ const MARKDOWN_EXTS: [&str; 4] = ["md", "markdown", "mark", "txt"];
 #[derive(Clone, Copy)]
 pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
 
-/// What a 导入 row does: a kind of file to pick, or the 从其他应用导入… panel.
+/// What a 导入 row does: a kind of file to pick, the 从其他应用导入… panel, or 从飞书链接新建….
 #[derive(Clone, Copy)]
-pub(crate) enum ImportPick { Kind(ImportKind), Apps }
+pub(crate) enum ImportPick { Kind(ImportKind), Apps, Feishu }
 
 /// The 导入 rows, in order: id, glyph, label, a second line, what it does.
 pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ImportPick)> {
@@ -41,7 +41,9 @@ pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Op
         ("import-apps", "import", tr("从其他应用导入…", "Import from Another App…"), None, ImportPick::Apps),
         ("import-xml", "doc", tr("导入 DocxXML…", "Import DocxXML…"), None, ImportPick::Kind(ImportKind::DocxXml)),
         ("import-csv", "table-import", tr("从 CSV 新建数据库…", "New Database from CSV…"), None, ImportPick::Kind(ImportKind::Csv)),
-    ]
+        // a Feishu document, brought down and kept in sync (docs/design/feishu-sync.md §7)
+        ("import-feishu", "ft-link", tr("从飞书链接新建…", "New from Feishu Link…"), None, ImportPick::Feishu),
+    ].into_iter().filter(|r| !(cfg!(any(target_family = "wasm", mobile)) && matches!(r.4, ImportPick::Feishu))).collect()
 }
 
 /// 导入文件夹 refuses folders with more documents than this.
@@ -454,7 +456,7 @@ pub fn markdown_document(path: &Path, assets: &Path) -> std::io::Result<Document
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks, props: None })
+    Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks, props: None, comments: vec![] })
 }
 
 impl Workspace {
@@ -829,7 +831,7 @@ impl Workspace {
     /// What a 导入 row does, into `parent` (from a click or the keyboard).
     pub(crate) fn run_import(&mut self, pick: ImportPick, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.create_menu = None;
-        match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx) }
+        match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx), ImportPick::Feishu => self.open_feishu_link(parent, window, cx) }
     }
 
     /// 导入文件夹: pick a folder; it lands at the top of 我的文档 as a folder,
@@ -1200,7 +1202,7 @@ mod tests {
         let mut failed = 0;
         let folder = store.batch(|s| super::import_tree(s, &tree, None, &mut failed)).unwrap().unwrap();
         assert_eq!(failed, 0);
-        let inner = store.list().into_iter().find(|e| e.title == "Note" && e.meta.parent.as_deref() == Some(folder.as_str())).unwrap();
+        let inner = store.list().iter().find(|e| e.title == "Note" && e.meta.parent.as_deref() == Some(folder.as_str())).cloned().unwrap();
         check(&mut store, &inner.id);
         std::fs::remove_dir_all(tmp).unwrap();
     }
@@ -1222,7 +1224,7 @@ mod tests {
         let mut failed = 0;
         store.batch(|s| super::import_tree(s, &tree, None, &mut failed)).unwrap().unwrap();
         assert_eq!(failed, 0);
-        let e = store.list().into_iter().find(|e| e.title == "Embeds").unwrap();
+        let e = store.list().iter().find(|e| e.title == "Embeds").cloned().unwrap();
         let text = std::fs::read_to_string(store.file_path(&e.id).unwrap()).unwrap();
         let assets = crate::store::Store::assets_in(&tmp.join("library"));
         let doc = store.load(&e.id).unwrap();
@@ -1337,7 +1339,7 @@ mod tests {
         let lib = tmp.join("library");
         assert_eq!(landed(&mut store, &lib), NESTED);
         // The folders are in the library's tree as on disk, the one with only folders in it too.
-        let folders: Vec<String> = store.list().into_iter().filter(|e| store.file_path(&e.id).is_none()).map(|e| e.title).collect();
+        let folders: Vec<String> = store.list().iter().filter(|e| store.file_path(&e.id).is_none()).map(|e| e.title.clone()).collect();
         assert_eq!(folders.len(), 7, "{folders:?}");
         for f in ["Notes", "Top note", "层二 文件夹", "Level 3", "Only folders", "Middle", "Deep"] { assert!(folders.contains(&f.to_string()), "{f}: {folders:?}"); }
         for (note, target) in [("Notes/Root.md", "Notes/Top note/层二 文件夹/Level 3/Leaf.md"), ("Notes/Top note/层二 文件夹/Level 3/Leaf.md", "Notes/Root.md")] {
@@ -1397,7 +1399,7 @@ mod tests {
             let t = THEN + k as u64 * 1000;
             aged(&src, text, t);
             let id = super::import_file(&mut store, &src, None).unwrap_or_else(|e| panic!("{name}: {e:#}"));
-            let entry = store.list().into_iter().find(|e| e.id == id).unwrap();
+            let entry = store.list().iter().find(|e| e.id == id).cloned().unwrap();
             // Made before its last change here: the change time is both.
             assert_eq!((entry.meta.created, entry.meta.modified), (t, t), "{name}");
             assert_eq!(mtime(&store.file_path(&id).unwrap()), t, "{name}: its file too");
@@ -1417,7 +1419,7 @@ mod tests {
         // macOS and Windows keep when a file was made; Linux may not (statx).
         let made = std::fs::metadata(&src).unwrap().created().ok().map(|t| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
         let id = super::import_file(&mut store, &src, None).unwrap();
-        let m = store.list().into_iter().find(|e| e.id == id).unwrap().meta;
+        let m = store.list().iter().find(|e| e.id == id).cloned().unwrap().meta;
         assert_eq!((m.created, m.modified), (made.unwrap_or(later), later));
         if cfg!(any(target_os = "macos", windows)) { assert!(made.is_some() && m.created < later); }
         std::fs::remove_dir_all(tmp).unwrap();
@@ -1454,7 +1456,7 @@ mod tests {
         let copy = store.create_markdown(&doc, &store.front_matter_of(&local)).unwrap();
         let path = store.local_path(&local).unwrap();
         super::keep_times(&mut store, &copy, &path);
-        let m = store.list().into_iter().find(|e| e.id == copy).unwrap().meta;
+        let m = store.list().iter().find(|e| e.id == copy).cloned().unwrap().meta;
         assert_eq!((m.created, m.modified), (THEN, THEN));
         assert_eq!(mtime(&src), THEN, "the original is left alone");
         std::fs::remove_dir_all(tmp).unwrap();
@@ -1466,7 +1468,7 @@ mod tests {
         let before = fdl_core::time::now();
         let id = store.create_from(&fdl_core::model::Document::default()).unwrap();
         super::keep_times(&mut store, &id, &tmp.join("no such file.md"));
-        let m = store.list().into_iter().find(|e| e.id == id).unwrap().meta;
+        let m = store.list().iter().find(|e| e.id == id).cloned().unwrap().meta;
         assert!(m.created >= before && m.modified >= before);
         std::fs::remove_dir_all(tmp).unwrap();
     }
@@ -1479,7 +1481,7 @@ mod tests {
             let src = from.join(name);
             aged(&src, text, changed);
             let id = super::import_file(store, &src, None).unwrap();
-            let e = store.list().into_iter().find(|e| e.id == id).unwrap();
+            let e = store.list().iter().find(|e| e.id == id).cloned().unwrap();
             let file = store.file_path(&id).unwrap();
             ((e.meta.created, e.meta.modified), mtime(&file), std::fs::read_to_string(file).unwrap())
         };
@@ -1565,7 +1567,7 @@ mod tests {
         let mut failed = 0;
         super::import_tree(&mut store, &t, None, &mut failed);
         assert_eq!(failed, 0);
-        let page = store.list().into_iter().find(|e| e.title == "页").unwrap();
+        let page = store.list().iter().find(|e| e.title == "页").cloned().unwrap();
         assert_eq!((page.meta.created, page.meta.modified), (fdl_core::siyuan::time("20240101120000").unwrap(), fdl_core::siyuan::time("20240305081500").unwrap()));
         let doc = store.load(&page.id).unwrap();
         let texts: Vec<&str> = doc.blocks.iter().map(|b| b.text.text.as_str()).collect();

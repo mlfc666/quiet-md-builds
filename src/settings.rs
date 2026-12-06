@@ -154,6 +154,9 @@ pub struct Preferences {
     /// 外观 › 文档大纲 右侧 (#518): the outline in the right margin instead of the left.
     #[serde(default)]
     pub outline_right: bool,
+    /// 评论署名: the name comments from this computer carry; empty: the account's.
+    #[serde(default)]
+    pub comment_author: String,
     /// The sidebar hidden by hand (⌘\\ or its button): new main windows open with it hidden (#510).
     #[serde(default)]
     pub sidebar_closed: bool,
@@ -228,6 +231,14 @@ pub struct Preferences {
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
     /// (macOS, Windows). On by default (the struct's `serde(default)`).
     pub vim_ime: bool,
+    /// 拼写和语法 › 输入时检查拼写 (src/spelling/): misspelled words get a red wavy line. On by
+    /// default, as in TextEdit, Notes and Pages.
+    pub spell_check: bool,
+    /// 拼写和语法 › 检查语法 (macOS): grammar issues get a green one. Off by default, as TextEdit's
+    /// 同时检查语法 is.
+    pub grammar_check: bool,
+    /// 拼写和语法 › 语言: a dictionary as the system names it (`en_GB`), or empty: each paragraph's own.
+    pub spell_lang: String,
 }
 
 /// A week between asks to move the library to real folders.
@@ -266,7 +277,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new() }
     }
 }
 
@@ -351,6 +362,9 @@ fn apply(p: Preferences) {
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
     VIM_IME.store(p.vim_ime, Ordering::Relaxed);
+    SPELL_CHECK.store(p.spell_check, Ordering::Relaxed);
+    GRAMMAR_CHECK.store(p.grammar_check, Ordering::Relaxed);
+    *SPELL_LANG.write().unwrap_or_else(|e| e.into_inner()) = p.spell_lang.clone();
     // Before the themes are read (startup) the base comes from `feishu`.
     themes::select(&p.theme_id());
     themes::set_doc_font(&p.doc_family);
@@ -472,6 +486,15 @@ static VIM_IME: AtomicBool = AtomicBool::new(true);
 pub fn vim() -> bool { VIM.load(Ordering::Relaxed) }
 /// Vim 编辑模式 › 自动切换输入法.
 pub fn vim_ime() -> bool { VIM_IME.load(Ordering::Relaxed) }
+static SPELL_CHECK: AtomicBool = AtomicBool::new(true);
+static GRAMMAR_CHECK: AtomicBool = AtomicBool::new(false);
+static SPELL_LANG: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+/// 输入时检查拼写 (read on every frame and from the checking thread, so not through `prefs()`).
+pub fn spell_check() -> bool { SPELL_CHECK.load(Ordering::Relaxed) }
+/// 检查语法.
+pub fn grammar_check() -> bool { GRAMMAR_CHECK.load(Ordering::Relaxed) }
+/// 拼写和语法 › 语言: empty for each paragraph's own.
+pub fn spell_lang() -> String { SPELL_LANG.read().unwrap_or_else(|e| e.into_inner()).clone() }
 
 pub fn prefs() -> Preferences {
     if PREFS.read().unwrap().is_none() { load(); }
@@ -555,7 +578,7 @@ pub(crate) fn watch_themes(cx: &mut Context<Workspace>) {
 // ---- the view
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Page { #[default] General, Appearance, Editing, Shortcuts, Sync, Privacy, Agents, About }
+pub enum Page { #[default] General, Appearance, Editing, Shortcuts, Sync, Privacy, Agents, Changes, About }
 
 impl Page {
     fn title(self) -> &'static str {
@@ -567,6 +590,7 @@ impl Page {
             Page::Sync => tr("同步", "Sync"),
             Page::Privacy => tr("网络与隐私", "Network & Privacy"),
             Page::Agents => tr("Agent", "Agent"),
+            Page::Changes => tr("改动记录", "Changes"),
             Page::About => tr("关于", "About"),
         }
     }
@@ -579,14 +603,16 @@ impl Page {
             Page::Sync => "cloud",
             Page::Privacy => "lock",
             Page::Agents => "code",
+            Page::Changes => "restore",
             Page::About => "info",
         }
     }
 }
 
-/// The sidebar list, one evenly spaced run (nine rows need no unlabelled
-/// groups); `None` is 回收站 (its own view, shown with this sidebar).
-const NAV: [Option<Page>; 9] = [Some(Page::General), Some(Page::Appearance), Some(Page::Editing), Some(Page::Agents), Some(Page::Shortcuts), Some(Page::Sync), Some(Page::Privacy), None, Some(Page::About)];
+/// The sidebar list, one evenly spaced run (ten rows need no unlabelled
+/// groups); `None` is 回收站 (its own view, shown with this sidebar). 改动记录 only
+/// once some folder has a history (docs/design/agent-safety-net.md).
+const NAV: [Option<Page>; 10] = [Some(Page::General), Some(Page::Appearance), Some(Page::Editing), Some(Page::Agents), Some(Page::Shortcuts), Some(Page::Sync), Some(Page::Privacy), Some(Page::Changes), None, Some(Page::About)];
 
 // ---- controls (switch on the accent, 30pt buttons, grouped rows)
 
@@ -610,7 +636,7 @@ pub(crate) fn caption(t: &'static str) -> Div {
 }
 
 /// One setting: `design::Item`, its control on the right.
-fn row(title: impl Into<SharedString>, desc: Option<SharedString>, control: impl IntoElement) -> Div {
+pub(crate) fn row(title: impl Into<SharedString>, desc: Option<SharedString>, control: impl IntoElement) -> Div {
     div().w_full().child(crate::design::Item::new(title).description(desc).child(control))
 }
 
@@ -1162,7 +1188,7 @@ impl Workspace {
     }
 
     /// A choice as a dropdown button, like 界面语言's: the picked label, a menu of the rest.
-    fn select<L: Into<SharedString>>(&self, id: &'static str, labels: Vec<L>, selected: usize, on: impl Fn(&mut Workspace, usize, &mut Context<Workspace>) + 'static, cx: &mut Context<Self>) -> Field {
+    pub(crate) fn select<L: Into<SharedString>>(&self, id: &'static str, labels: Vec<L>, selected: usize, on: impl Fn(&mut Workspace, usize, &mut Context<Workspace>) + 'static, cx: &mut Context<Self>) -> Field {
         let labels: Vec<SharedString> = labels.into_iter().map(Into::into).collect();
         let open = self.pref_menu.as_ref().is_some_and(|m| m.id == id);
         let anchors = self.pref_anchors.clone();
@@ -1593,7 +1619,9 @@ impl Workspace {
         if p.ui_family != old.ui_family { crate::fonts::probe(&p.ui_family, cx); }
         if p.code_family != old.code_family { crate::fonts::probe(&p.code_family, cx); }
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
-        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.code_family != old.code_family || p.ui_family != old.ui_family || sync_dark(cx) {
+        let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
+        if spelling_changed { crate::spelling::bump(); }
+        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -1640,6 +1668,8 @@ impl Workspace {
         // Coming into 设置 opens a phone's on its list (`show_view`); a page asked for opens on that page.
         if self.view != View::Settings { self.show_view(View::Settings, cx); }
         self.settings_page = page;
+        self.history_look();
+        if page == Page::Changes { self.load_changes(cx); }
         self.settings_index = false;
         self.theme_menu = None;
         self.lang_menu = None;
@@ -1675,7 +1705,7 @@ impl Workspace {
             .child(div().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
                 .child(div().h(px(sb::ROW_H)).flex().items_center().pl(px(4.))
                     .child(div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(tr("设置", "Settings"))))
-                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
+                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().filter(|p| **p != Some(Page::Changes) || self.timeline.any).map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
             .into_any_element()
     }
 
@@ -1743,7 +1773,7 @@ impl Workspace {
         let more = vec![item(None, cx), item(Some(Page::About), cx)];
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
-                .when(!self.sidebar_open, |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
+                .when(self.tabs.corner.get(), |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
             .child(div().id("settings-index").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll)
                 .child(div().w_full().px(px(16.)).pb(px(64.)).flex().flex_col().gap(px(24.))
                     .child(div().px(px(4.)).text_size(px(28.)).line_height(px(34.)).font_weight(FontWeight::BOLD).child(tr("设置", "Settings")))
@@ -1765,6 +1795,7 @@ impl Workspace {
             Page::Shortcuts => self.shortcut_settings(cx),
             Page::Sync => self.sync_page(cx),
             Page::Agents => crate::agent_connect::page(cx),
+            Page::Changes => self.changes_page(cx),
             Page::About => self.about_page(cx),
         };
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
@@ -1773,7 +1804,7 @@ impl Workspace {
                 // A phone's page goes back to 设置's list, as iOS pushes one (the drawer holds the documents' sidebar).
                 .when(phone, |d| d.pl(px(crate::sidebar::TOUCH_BUTTON_X)).child(crate::ui::header_icon("settings-back", "arrow-left").tip(tr("返回", "Back"), None)
                     .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx)))))
-                .when(!phone && !self.sidebar_open, |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
+                .when(!phone && self.tabs.corner.get(), |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
             .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
                 .child(div().w_full().flex().flex_col().items_center().px(px(if phone { 16. } else { 32. })).pb(px(64.))
                     .child(div().w_full().max_w(px(COLUMN_W)).flex().flex_col().gap(px(28.))
@@ -1882,7 +1913,13 @@ impl Workspace {
             ]))
             // the web has no note windows and no global shortcut
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
+            .child(group("group-comments", Some(tr("评论", "Comments")), vec![
+                row(tr("评论署名", "Comment name"), desc(tr("你在这台设备上写的评论和回复显示的名字。留空则用系统账户的名字。", "The name your comments and replies on this device carry. Empty uses your account's name.")),
+                    crate::design::Field::new("pref-comment-author").sized(crate::design::FieldSize::Sm).w(px(200.))
+                        .child(div().flex_1().min_w_0().child(self.comment_author_field.clone()))).into_any_element(),
+            ]))
             .child(group("group-history", None, vec![self.history_row(cx)]))
+            .child(self.spelling_group(cx))
             .into_any_element()
     }
 
@@ -2453,6 +2490,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "批量管理" => "Manage",
         "无法选中，选择的页面数已到达上限" => "Selection limit reached",
         "在新窗口中打开" => "Open in new window",
+        "评论" => "Comment",
         "搜索目标位置" => "Search destinations",
         "移动成功" => "Moved successfully",
         "无搜索结果" => "No results",

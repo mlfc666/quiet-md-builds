@@ -618,11 +618,14 @@ impl Workspace {
                         cx.notify();
                         return;
                     }
+                    w.folder_drag.tab_press = ev.modifiers.secondary(cx);
                     if in_lib { w.arm_folder_drag(&id, ev.position, cx); }
                     // A 置顶 row opens when let go without moving, else it is dragged (`pin_drag`).
                     else if pinned { w.arm_pin_drag(&id, ev.position, cx); }
                 }),
             )
+            // a middle click: in a tab of its own, behind (tabs.rs)
+            .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id2.clone(); move |w, _, window, cx| { let to = w.note_or(&id); w.open_in_new_tab(&to, false, window, cx) } }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
@@ -792,6 +795,7 @@ impl Workspace {
             let top = crate::shared_store::top_of_row(&e.id).map(str::to_string);
             let sync_tip = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx)).and_then(crate::cloud::ui::sidebar::tip);
             let mark = top.as_deref().and_then(|k| self.cloud_mark(k, cx));
+            let feishu_mark = top.as_deref().and_then(|k| crate::feishu::ui::sidebar_mark(k, cx));
             // on its first download: the name shimmers as the page's skeleton cards do, until it is here
             let coming = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx))
                 .is_some_and(|f| matches!(f.state, fdl_core::remote::cloud::status::SyncState::Syncing { phase: fdl_core::remote::cloud::status::Phase::FirstDownload, .. }));
@@ -813,6 +817,7 @@ impl Workspace {
                     }))
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., Theme::sidebar_chevron())))
                 .children(mark)
+                .children(feishu_mark)
                 .into_any_element()
         } else { title };
         let renaming = self.rename.as_ref().is_some_and(|r| r.id == e.id);
@@ -978,6 +983,11 @@ impl Workspace {
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&sub_doc, window, cx); })),
             ))
+            // in this window: a tab of its own, or a pane to the right (tabs.rs)
+            .child(item("rm-tab", "plus", crate::settings::tr("在新标签页中打开", "Open in New Tab")).on_hover(set_sub(false))
+                .on_click(cx.listener({ let id = new_window.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in_new_tab(&id, true, window, cx) } })))
+            .child(item("rm-side", "page-width", crate::settings::tr("在右侧打开", "Open to the Side")).on_hover(set_sub(false))
+                .on_click(cx.listener({ let id = new_window.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_to_side(&id, window, cx) } })))
             // the web has one window and no file manager: neither of these
             .when(!cfg!(target_family = "wasm"), |d| d.child(
                 item("rm-window", "copy", crate::settings::text("在新窗口中打开"))

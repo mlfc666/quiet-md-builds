@@ -292,6 +292,8 @@ impl R<'_> {
             line_select: visual && self.ed.vim.is_visual_line(),
             highlight: None,
             found: if self.ghost { vec![] } else { self.ed.find_hits(id) },
+            spelling: if self.ghost { vec![] } else { self.ed.spell_marks(id, text) },
+            comments: if self.ghost { vec![] } else { self.ed.comment_runs(id, text) },
             eq_counter: self.eqnos.get(&id).copied().unwrap_or(0),
             button_edit: if self.ghost { None } else { self.ed.button_preview(id) },
             scroll: None,
@@ -477,7 +479,7 @@ impl R<'_> {
             BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
-            BlockKind::Raw { tag, .. } => div()
+            BlockKind::Raw { tag, .. } => if let Some(card) = crate::feishu::ui::raw_card(b.id.0, tag, self.ed.feishu_url.clone()) { card } else { div()
                 .px(px(12.))
                 .py(px(8.))
                 .rounded(px(5.))
@@ -486,7 +488,7 @@ impl R<'_> {
                 .line_height(px(20.))
                 .text_color(Theme::text_caption())
                 .child(crate::localized_format!("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Editing is not supported; original content is preserved"))
-                .into_any_element(),
+                .into_any_element() },
         };
         let atomic_sel = !self.ghost
             && !b.kind.has_text()
@@ -1212,7 +1214,7 @@ impl Editor {
         (crate::settings::title_mode(), self.title_hidden()).hash(&mut h);
         let mut keys = vec![h.finish()];
         // The space below the last block changes with 打字机模式 and the page's height.
-        let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.page_comments_key().rotate_left(17);
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
         nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.diagram_nonce(focused)));
@@ -1447,6 +1449,7 @@ impl Editor {
             Item::Below => div()
                 .id("below")
                 .w_full()
+                .children(self.page_comments(window, cx))
                 .children(self.refs_list(window, cx))
                 .child(div().h(px(self.below_h)).w_full())
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
@@ -1454,6 +1457,8 @@ impl Editor {
         };
         let targets = r.targets.into_inner();
         self.handle_targets.extend(targets);
+        // the paragraphs this row asked to have checked
+        self.spell_kick(cx);
         let a = self.item_opacity(ix);
         let padded = div().w_full().pl(px(self.layout.ml)).pr(px(self.layout.mr)).when(a < 1., |d| d.opacity(a)).child(content);
         match cover {
@@ -1750,6 +1755,7 @@ impl Editor {
         // Overlays are positioned from last frame's layout, so build them
         // before the caches are reset for this frame.
         let overlays = self.render_overlays(window, cx);
+        let comments = self.comment_layer(window, cx);
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
         self.sync_tables(window, cx);
@@ -2089,6 +2095,8 @@ impl Editor {
                     .on_drop(cx.listener(Self::drop_files))
                     .child(list(self.list.clone(), cx.processor(Self::render_item)).size_full()),
             )
+            // the page's scrollbar over the 评论 pane's right edge, at the window's (飞书)
+            .children(comments)
             .child(self.page_scrollbar())
             .children(file_line)
             .children(catalogue)
@@ -2326,7 +2334,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
-            BlockKind::Raw { tag, .. } => div()
+            BlockKind::Raw { tag, .. } => if let Some(card) = crate::feishu::ui::raw_card(b.id.0, tag, self.ed.feishu_url.clone()) { card } else { div()
                 .px(px(12.))
                 .py(px(8.))
                 .rounded(px(8.))
@@ -2335,7 +2343,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                 .line_height(px(22.))
                 .text_color(Theme::text_caption())
                 .child(crate::localized_format!("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Editing is not supported; original content is preserved"))
-                .into_any_element(),
+                .into_any_element() },
         };
         let atomic_sel = !self.ghost
             && !b.kind.has_text()

@@ -44,7 +44,7 @@ fn on(cx: &mut Cx) -> OnAct {
 fn folder(key: &str, name: &str, state: SyncState) -> FolderSync { FolderSync { key: key.into(), name: name.into(), library: Some(format!("lib-{key}")), state, conflicts: 0 } }
 
 fn bar(place: conflict::Place, theirs: &str, places: usize) -> conflict::Bar {
-    conflict::Bar { record: "record.json".into(), device: "Han’s iPad".into(), place, theirs: theirs.into(), places, reverse: false }
+    conflict::Bar { record: "record.json".into(), device: "Han’s iPad".into(), place, theirs: theirs.into(), places, reverse: false, outside: false }
 }
 
 pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
@@ -108,11 +108,13 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("这里删掉的内容在另一台上改过", conflict::bar_el("g-bar-2", &bar(conflict::Place::Blocks { parent: vec![], start: 4, len: 0, ours: String::new() }, "A paragraph rewritten there.", 1), false, true, say(cx), |_, _| {}).w(px(640.))))
         .child(item("标题、图标或封面；一份记录有 3 处", conflict::bar_el("g-bar-3", &bar(conflict::Place::Head, "Weekly notes", 3), false, true, say(cx), |_, _| {}).w(px(640.))))
         .child(item("整个文件（不是文档，或没有共同的底）", conflict::bar_el("g-bar-4", &bar(conflict::Place::Whole, "", 1), false, true, say(cx), |_, _| {}).w(px(640.))))
-        .child(item("反过来：这里已换成另一台的，折叠里是我的", conflict::bar_el("g-bar-5", &conflict::Bar { reverse: true, ..bar(blocks.clone(), "Ship the beta on Thursday.", 1) }, true, true, say(cx), |_, _| {}).w(px(640.))));
+        .child(item("反过来：这里已换成另一台的，折叠里是我的", conflict::bar_el("g-bar-5", &conflict::Bar { reverse: true, ..bar(blocks.clone(), "Ship the beta on Thursday.", 1) }, true, true, say(cx), |_, _| {}).w(px(640.))))
+        .child(item("编辑时 Agent 也改了同一段（保存时合并）", conflict::bar_el("g-bar-6", &conflict::Bar { outside: true, device: "Claude Code".into(), ..bar(blocks.clone(), "Ship the beta on Friday.", 1) }, false, true, say(cx), |_, _| {}).w(px(640.))));
 
     let comps = row()
         .child(item("Progress 0 / 40% / 15%+5% / 100%", div().w(px(240.)).flex().flex_col().gap(px(12.)).child(Progress::new(0.)).child(Progress::new(0.4)).child(Progress::new(0.15).then(0.05)).child(Progress::new(1.))))
         .child(item("Avatar 32 / 40 / 无名字", div().flex().items_center().gap(px(12.)).child(Avatar::new("Han Meimei")).child(Avatar::new("韩梅梅").sized(40.)).child(Avatar::new(""))))
+        .child(item("Avatar tinted（评论）", div().flex().items_center().gap(px(12.)).children(["韩梅梅", "李雷", "Claude", "Codex"].map(|n| Avatar::new(n).tinted(n).sized(28.)))))
         .child(item("Spinner 12 / 16 / 22", div().flex().items_center().gap(px(16.)).child(Spinner::new(12.).id("g-sp1")).child(Spinner::new(16.).id("g-sp2")).child(Spinner::new(22.).id("g-sp3").color(color::foreground()))))
         .child(item("StatusDot", div().flex().items_center().gap(px(12.)).child(StatusDot::new()).child(StatusDot::new().size(px(7.))).child(StatusDot::new().color(color::destructive()))))
         .child(item("Notice", Notice::new("Cloud storage is full (2 GB). New changes are kept on this computer only.").title("Work").w(px(360.))

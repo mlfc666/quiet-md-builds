@@ -285,6 +285,8 @@ pub struct Editor {
     pub(super) props_ui: super::props::PropsUi,
     pub find: Option<super::find::Find>,
     pub find_field: Entity<TextField>,
+    /// 评论: the column, the selected thread, the cards' inputs (`comments.rs`).
+    pub cm: super::comments::CommentUi,
     pub replace_field: Entity<TextField>,
     /// 页宽设置 of this document.
     pub page_width: PageWidth,
@@ -378,6 +380,8 @@ pub struct Editor {
     /// Cloud sync's conflict bars over this document (`cloud::ui::conflict`), which show the other
     /// side, and where each sits as last placed (`cloud_place`).
     pub cloud_bars: Vec<crate::cloud::ui::conflict::Bar>,
+    /// The document's page on Feishu when it syncs with it: Feishu-only blocks offer to open it (`feishu::ui::raw_card`).
+    pub feishu_url: Option<String>,
     pub cloud_open: std::collections::HashSet<usize>,
     pub(super) cloud_place: CloudPlace,
     /// The 文档信息 row under the title.
@@ -387,6 +391,8 @@ pub struct Editor {
     pub restore_top: Option<(usize, f32)>,
     /// Vim 编辑模式 (设置 › 编辑): its mode, pending keys and register (src/editor/vim.rs).
     pub(super) vim: fdl_core::editor::vim::VimState,
+    /// 拼写和语法检查: what was found per paragraph, what waits to be checked (editor/proof.rs).
+    pub(super) spell: super::proof::SpellState,
     /// Vim's which-key card is up: a pending key held past `vim::WHICH_KEY_DELAY` (the timer);
     /// and whether the window was active at the last frame (a window going to the back takes the card).
     pub(super) which_key: (bool, Option<Task<()>>, bool),
@@ -444,7 +450,7 @@ impl Editor {
             let record = bar.record.clone();
             let pick = cx.listener(move |_: &mut Editor, keep: &crate::cloud::Keep, _, cx| cx.emit(EditorEvent::CloudPick(record.clone(), *keep)));
             let fold = cx.listener(move |e: &mut Editor, _: &(), _, cx| { if !e.cloud_open.remove(&i) { e.cloud_open.insert(i); } cx.notify(); });
-            col = col.child(crate::cloud::ui::conflict::bar_el(format!("cloud-bar-{i}"), bar, self.cloud_open.contains(&i), can_edit,
+            col = col.child(crate::cloud::ui::conflict::bar_el(format!("cloud-bar-{}-{i}", cx.entity_id()), bar, self.cloud_open.contains(&i), can_edit,
                 move |keep, window, cx| pick(&keep, window, cx), move |window, cx| fold(&(), window, cx)));
         }
         Some(col.into_any_element())
@@ -556,6 +562,8 @@ impl Editor {
         subs.extend(btn_subs);
         let (rm, rm_subs) = super::reminder::RmUi::new(window, cx);
         subs.extend(rm_subs);
+        let (cm, cm_subs) = super::comments::CommentUi::new(window, cx);
+        subs.extend(cm_subs);
         let mut e = Editor {
             core: Core::new(doc),
             focus: focus.clone(),
@@ -673,6 +681,7 @@ impl Editor {
             history_drawer: false,
             diff_marks: None,
             cloud_bars: vec![],
+            feishu_url: None,
             cloud_open: Default::default(),
             cloud_place: Default::default(),
             info: Default::default(),
@@ -683,7 +692,9 @@ impl Editor {
             table_file: false,
             btn,
             rm,
+            cm,
             vim: Default::default(),
+            spell: Default::default(),
             which_key: (false, None, false),
             _subs: subs,
         };
@@ -757,6 +768,18 @@ impl Editor {
         self.core.sel = if scope(anchor) == scope(head) { Selection { anchor, head } } else { Selection::caret(head) };
         self.restore_top = self.scroll_top();
         self.receive_document(next, cx);
+    }
+
+    /// A whole revision written outside, or the merge a save made with one
+    /// (`Store::take_outside_merge`): one undo step, the caret where its text went.
+    pub fn receive_external(&mut self, next: &crate::model::Document, cx: &mut Context<Self>) {
+        let mut core = self.core.clone();
+        core.take_revision(next.clone());
+        let sel = core.sel;
+        self.restore_top = self.scroll_top();
+        self.receive_document(&core, cx);
+        self.core.sel = sel;
+        self.core.fix_selection();
     }
 
     /// Call after every command: emits Changed, keeps menus consistent,
@@ -2515,6 +2538,10 @@ impl Editor {
         cx.emit(EditorEvent::Save);
     }
 
+    fn on_add_comment(&mut self, _: &k::AddComment, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard(window, cx) { self.start_comment(window, cx); }
+    }
+
     fn on_bold(&mut self, _: &k::Bold, window: &mut Window, cx: &mut Context<Self>) {
         if self.guard(window, cx) {
             self.toggle_mark(Mark::Bold, window, cx);
@@ -2738,6 +2765,7 @@ impl Editor {
             .on_action(guard(cx, Self::on_redo))
             .on_action(guard(cx, Self::on_save))
             .on_action(guard(cx, Self::on_bold))
+            .on_action(guard(cx, Self::on_add_comment))
             .on_action(guard(cx, Self::on_italic))
             .on_action(guard(cx, Self::on_underline))
             .on_action(guard(cx, Self::on_strike))
@@ -2912,6 +2940,7 @@ impl Editor {
         window.focus(&self.focus, cx);
         // A context menu replaces whatever was open, like any other click.
         self.menu = None;
+        self.spell.menu = None;
         self.menu_hovered = false;
         self.slash = None;
         self.marked = None;
@@ -2941,6 +2970,8 @@ impl Editor {
             return self.open_block_menu(pos.block, false, window, cx);
         }
         let in_sel = self.core.selection_holds(pos);
+        // A word with a wavy line: selected, its corrections on top of the menu.
+        if !in_sel && self.spell_right_click(pos, self.rel(ev.position), window, cx) { return }
         if !in_sel {
             self.core.clear_block_sel();
             self.set_caret(pos, false);
@@ -3255,6 +3286,10 @@ impl Editor {
                 self.core.select_block(block);
                 self.core.delete_selected_blocks();
             }
+            BlockAct::Comment => {
+                self.core.select_block(block);
+                return self.start_comment(window, cx);
+            }
             BlockAct::Indent => {
                 self.core.select_block(block);
                 self.core.indent();
@@ -3388,6 +3423,8 @@ pub enum BlockAct {
     /// An attachment's 下载 (the web's handle menu).
     Download,
     Delete,
+    /// 评论 on the block.
+    Comment,
     Indent,
     Outdent,
     Align(Align),

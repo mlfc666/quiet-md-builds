@@ -2,7 +2,7 @@
 //! colour (red once past due, orange within a week, blue later). Hovering
 //! shows the full date; a click opens the editor: a calendar, 设置时间 and
 //! 提醒 (how early). Due reminders post a system notification (see
-//! `Workspace::check_reminders`). Times are unix ms, days local.
+//! `reminders`, `Workspace::due_reminders`). Times are unix ms, days local.
 
 use super::core::Pos;
 use super::overlays::{Probe, at};
@@ -315,7 +315,7 @@ impl RmUi {
         let tick = cx.spawn(async |this, cx| {
             loop {
                 let now = crate::time::now_ms() as i64;
-                let Ok(next) = this.update(cx, |e, _| next_change(&e.core.doc.reminders(), now)) else { break };
+                let Ok(next) = this.update(cx, |e, _| next_change(&e.core.reminders(), now)) else { break };
                 let wait = next.map_or(MINUTE, |t| (t - now).clamp(1000, MINUTE));
                 cx.background_executor().timer(Duration::from_millis(wait as u64)).await;
                 let due = next.is_some_and(|t| crate::time::now_ms() as i64 >= t);
