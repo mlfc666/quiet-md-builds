@@ -372,7 +372,7 @@ impl Dev {
     fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
     fn files(&self) -> BTreeMap<String, String> {
         let f = Dir(self.root.clone());
-        f.list().unwrap().into_iter().map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
+        f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
     }
     /// A sync as the app makes it after an edit: the head taken to be where it was.
     fn sync_assuming(&self) -> crate::remote::Result<engine::Outcome> {
@@ -412,10 +412,12 @@ fn two_devices_sync_through_the_cloud() {
     a.sync().unwrap();
     let out = b.sync().unwrap();
     assert_eq!(out.downloaded, ["周报.md"]);
-    assert_eq!(out.uploaded, ["新.md", "项目/计划.md"]);
+    // 项目 is left empty on PC, and stays a folder (engine::FOLDER_MARK): on the Mac too.
+    assert_eq!(out.uploaded, ["新.md", "项目/.quiet-folder", "项目/计划.md"]);
     a.sync().unwrap();
     assert_eq!(a.files(), b.files());
     assert_eq!(a.files().keys().collect::<Vec<_>>(), ["周报.md", "新.md"]);
+    assert!(a.root.join("项目").is_dir());
     // The same file on both: theirs kept as a copy (KeepBoth), nothing lost.
     a.write("周报.md", "mine");
     b.write("周报.md", "yours");
@@ -494,8 +496,6 @@ fn status_and_records_round_trip() {
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
-        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None }),
-        setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
         space: None,
     };
     let j = serde_json::to_string(&s).unwrap();
@@ -517,10 +517,6 @@ fn status_and_records_round_trip() {
     assert!(!j.contains("sign_in_error"), "{j}");
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
-    assert!(j.contains(r#""setup":{"kind":"link","#), "{j}");
-    // Quiet's own service: neither is written.
-    let j = serde_json::to_string(&CloudStatus { server: None, setup: None, ..s.clone() }).unwrap();
-    assert!(!j.contains("server") && !j.contains("setup"), "{j}");
 
     let data = temp("appdata");
     let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), theirs_device_id: String::new(), regions: vec![], time: 5, reverse: false, outside: false };

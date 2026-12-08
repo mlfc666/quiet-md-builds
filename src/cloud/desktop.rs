@@ -50,8 +50,9 @@ pub fn init(cx: &mut App) {
                 let changed = !events.is_empty();
                 for e in events { apply(e, cx) }
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
-                if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx) } else if changed { rebuild(cx) }
+                if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
+                if let Some(rt) = the(cx) { rt.retry_account() }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
                 else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
@@ -79,14 +80,7 @@ fn apply(e: Event, cx: &mut App) {
             let _ = rt.home.update(|c| c.expired = true);
             rt.stop_all();
         }
-        Event::Account { usage, sign_ins, libraries, sessions, deleted, export } => {
-            if usage.is_some() { rt.usage = usage }
-            if let Some(s) = sign_ins { rt.sign_ins = s }
-            if let Some(s) = sessions { rt.sessions = s }
-            if let Some(l) = libraries { rt.libraries = l }
-            if let Some(d) = deleted { rt.deleted = d }
-            if let Some(x) = export { rt.export = x }
-        }
+        Event::Account { token, usage, sign_ins, libraries, sessions, deleted, export } => rt.took_account(token.as_deref(), usage, sign_ins, libraries, sessions, deleted, export),
         Event::Space(s) => {
             rt.usage = Some(s.usage);
             rt.deleted.retain(|d| s.deleted.iter().any(|x| x.id == d.library.id));
@@ -110,7 +104,7 @@ fn apply(e: Event, cx: &mut App) {
         Event::SignedIn(r) => {
             rt.signing_in = None;
             match r {
-                Ok((_, token)) => { rt.token = Some(token); rt.sign_in_error = None; rt.reconcile(); rt.refresh_account(true) }
+                Ok((_, token)) => { rt.token = Some(token); rt.sign_in_error = None; rt.libraries.clear(); rt.reconcile(); rt.refresh_account(true) }
                 // cancelled on the page or sheet: back to signed out, nothing to say
                 Err(m) => rt.sign_in_error = (m != "cancelled").then_some(m),
             }
@@ -139,13 +133,6 @@ fn apply(e: Event, cx: &mut App) {
             }
         }
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
-        Event::Server(info) => rt.server = Some(info),
-        Event::Setup(s) => rt.setup = s,
-        Event::Connected(base) => {
-            rt.switch(&base);
-            rt.setup = None;
-            toast(cx, crate::design::ToastTone::Success, crate::localized_format!("已连接到 {}，现在可以打开文件夹的同步了。", "Connected to {}. You can turn sync on for your folders now.", local::host(&base).replace('_', ":")));
-        }
     }
 }
 
@@ -228,9 +215,8 @@ pub fn rebuild(cx: &mut App) {
     let devices = if signed_in { rt.sessions.clone() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
-    let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone() });
     let space = if signed_in { rt.space.clone() } else { None };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space };
+    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export, sign_ins, adding, space };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 
@@ -373,11 +359,6 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
         }
         if let Err(e) = local::sign_out(&home, http, local::platform()) { runtime::log(&format!("cloud: sign out: {e}")) }
     });
-    // A phone's sign-in page has no choice of server: off one's own server it is Quiet's again (its
-    // Google and Apple buttons go there), and 使用自己的服务器 connects back.
-    if super::sync_first() && rt.home.self_hosted() {
-        match local::select(&rt.home.data, None) { Ok(()) => rt.switch(&local::official_base()), Err(e) => runtime::log(&format!("cloud: back to Quiet's service: {e}")) }
-    }
     changed(cx)
 }
 
@@ -517,7 +498,7 @@ pub fn start_export(history: bool, cx: &mut App) {
     let tx = rt.events.clone();
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-export", move |api| {
         let x = api.start_export(history)?;
-        let _ = tx.send(Event::Account { usage: None, sign_ins: None, libraries: None, sessions: None, deleted: None, export: Some(Some(x)) });
+        let _ = tx.send(Event::Account { token: None, usage: None, sign_ins: None, libraries: None, sessions: None, deleted: None, export: Some(Some(x)) });
         Ok(None)
     });
     changed(cx)
@@ -540,6 +521,93 @@ pub fn delete_account(cx: &mut App) {
     let Some(token) = rt.token.clone() else { return };
     let Some(email) = rt.home.load().user.map(|u| u.email) else { return };
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-delete-account", move |api| { api.delete_account(&email)?; Ok(Some(Event::AccountDeleted)) });
+}
+
+pub fn moved(key: &str, path: &Path, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let path = path.to_path_buf();
+    // Its threads (watching, syncing the old place) go; new ones start at the new place.
+    let Some(library) = rt.home.update(|c| c.link_mut(key).map(|l| { l.path = path.clone(); l.library.clone() })).ok().flatten() else { return };
+    rt.stop(key);
+    rt.reconcile();
+    // The library takes the folder's name: the web and a phone name their folder after it, and
+    // 「云端的其他文件夹」 lists it so.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(token) = rt.token.clone() && !name.is_empty() && rt.libraries.iter().find(|l| l.id == library).is_none_or(|l| l.name != name) {
+        runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rename", move |api| { api.rename(&library, &name)?; Ok(None) });
+        rt.refresh_account(true);
+    }
+    changed(cx)
+}
+
+/// Folders [`twins`] has looked at this run (a cloud folder's key).
+#[derive(Default)]
+struct Twins(std::collections::HashSet<String>);
+impl Global for Twins {}
+
+/// A cloud folder that came down as 「<name> (2)」 beside an unsynced folder 「<name>」 (`super::twins`):
+/// once it has synced, if the cloud's has everything the other holds, the other is put away
+/// (`guides::put_away`, where it can be had back) and the cloud's takes the name; if not, both
+/// stay and a note says which is which, once for what differs. Looked at once a run each.
+fn twins(cx: &mut App) {
+    let store = cx.global::<crate::shared_store::SharedStore>().clone();
+    let Some(rt) = the(cx) else { return };
+    if rt.token.is_none() { return }
+    let c = rt.home.load();
+    let names: std::collections::HashMap<String, String> = rt.libraries.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
+    let synced: Vec<Link> = c.folders.iter().filter(|l| matches!(rt.states.get(&l.key), Some(SyncState::Synced { .. }))).cloned().collect();
+    let seen = &mut cx.default_global::<Twins>().0;
+    let pairs = super::twins::pairs(&c.folders, &synced, &names, seen);
+    for (link, base, other) in pairs {
+        let (cloud, o, store) = (link.path.clone(), other.clone(), store.clone());
+        let task = cx.background_spawn(async move { super::twins::compare(&o, &cloud) });
+        cx.spawn(async move |cx| {
+            let twin = task.await;
+            cx.update(|cx| merge_twin(&link, &base, &other, twin, &store, cx));
+        }).detach();
+    }
+}
+
+fn merge_twin(link: &Link, base: &str, other: &Path, twin: super::twins::Twin, store: &crate::shared_store::SharedStore, cx: &mut App) {
+    use super::twins::{Twin, set_told, told};
+    let differs = match twin {
+        Twin::Same => {
+            runtime::log(&format!("cloud: {} holds nothing {} lacks; put away for the cloud's to take its name", other.display(), link.path.display()));
+            // Its sync stops while the folders move; `moved` starts it again at the new place.
+            if let Some(rt) = the(cx) { rt.stop(&link.key) }
+            let other_key = store.folder_of_path(other);
+            match crate::guides::put_away(other) {
+                Ok(()) => {
+                    if let Some(k) = &other_key { let _ = store.remove_folder(k); }
+                    let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { if let Some(rt) = the(cx) { rt.reconcile() } return };
+                    let (key, name) = (link.key.clone(), base.to_string());
+                    let _ = h.update(cx, |w, window, cx| { w.tops_changed(cx); w.rename_folder_top(&key, &name, window, cx) });
+                    if let Some(rt) = the(cx) { rt.reconcile() }
+                    return
+                }
+                Err(e) => {
+                    runtime::log(&format!("cloud: {}: {e}", other.display()));
+                    if let Some(rt) = the(cx) { rt.reconcile() }
+                    return
+                }
+            }
+        }
+        Twin::Differs(d) => d,
+    };
+    runtime::log(&format!("cloud: {} and {} both kept: {} differ ({})", other.display(), link.path.display(), differs.len(), differs.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+    if told(other, &link.path, &differs) { return }
+    set_told(other, &link.path, &differs);
+    let cloud_name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let first = differs.first().cloned().unwrap_or_default();
+    let title = crate::localized_format!("「{}」和「{}」都保留了", "Kept both “{}” and “{}”", base, cloud_name);
+    let what = if differs.len() == 1 { crate::localized_format!("（{}）", " ({})", first) } else { crate::localized_format!("（{} 等，共 {} 项）", " ({} among {} items)", first, differs.len()) };
+    let body = crate::localized_format!(
+        "「{}」是云端的，在各设备间同步；「{}」只在这台设备上，里面有云端没有的内容{}。需要的内容可以挪进「{}」，再把「{}」移除。",
+        "“{}” is the cloud’s, synced across your devices; “{}” is only on this device and holds things the cloud’s doesn’t{}. Move what you need into “{}”, then remove “{}”.",
+        cloud_name, base, what, cloud_name, base);
+    if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
+        crate::design::toast::show(w, crate::design::Toast::new(crate::design::ToastTone::Info, title).description(body).close_button(), cx);
+    }
 }
 
 pub fn merge_first(key: &str, cx: &mut App) {
@@ -623,134 +691,3 @@ fn ctx_remote(ctx: &runtime::Ctx, lib: &str) -> fdl_core::remote::cloud::QuietCl
 pub fn ready(cx: &App) -> bool { super::sync_first() || cx.try_global::<Rt>().is_none_or(|r| r.0.device.is_some()) }
 
 pub fn sign_in_error(cx: &App) -> Option<String> { cx.try_global::<Rt>().and_then(|r| r.0.sign_in_error.clone()) }
-
-// ------------------------------------------------------------ a server of one's own (cloud-self-host.md)
-
-fn setup(s: Option<Setup>, cx: &mut App) { if let Some(rt) = the(cx) { rt.setup = s } changed(cx) }
-
-fn failed(m: impl Into<String>) -> Event { Event::Setup(Some(Setup::Failed { message: m.into() })) }
-
-/// Connects to a server of the person's own with its link (or address and key), pasted or from a
-/// `quietmd://…connect=` link: pairs off the main thread, then syncs with it from now on.
-pub fn connect(text: &str, cx: &mut App) {
-    let Some(c) = local::Connection::parse(text) else {
-        let message = if super::sync_first() { crate::settings::tr("在已经连接的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码；或者拷贝连接链接，再点「使用自己的服务器」。", "On a computer that’s already connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera; or copy the connection link, then tap Use Your Own Server.") }
-            else { crate::settings::tr("这不是连接链接。请粘贴完整的链接（https://…/pair#…），或者地址和密钥。", "That isn’t a connection link. Paste the whole link (https://…/pair#…), or the address and the key.") };
-        return setup(Some(Setup::Failed { message: message.into() }), cx);
-    };
-    let Some(rt) = the(cx) else { return };
-    let (http, tx) = (rt.http_to(&c.base), rt.events.clone());
-    rt.setup = Some(Setup::Connecting);
-    runtime::background("cloud-connect", move || {
-        let home = Home::for_base(&c.base);
-        let r = local::connect_in(&home, http, &c, local::platform()).and_then(|_| local::select(&home.data, Some(&c.base)));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone()), Err(e) => failed(connect_error(&e)) });
-    });
-    changed(cx)
-}
-
-fn connect_error(e: &Error) -> String {
-    match e {
-        Error::Auth(_) => crate::settings::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
-        Error::Offline(m) => crate::localized_format!("连不上这台服务器：{}", "Can’t reach the server: {}", m),
-        e => e.to_string(),
-    }
-}
-
-/// Deploys Quiet's sync server to the person's Cloudflare account with `token` (Settings › Sync ›
-/// 自己的服务器 › 部署到 Cloudflare), then connects this computer to it; the token is kept for upgrades.
-pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
-    use fdl_core::remote::cloud::deploy::{self, Options, Step};
-    let token = token.trim().to_string();
-    if token.is_empty() { return }
-    let Some(rt) = the(cx) else { return };
-    let (http, tx) = (rt.http_to(deploy::API), rt.events.clone());
-    let proxy_http = rt.http.clone();
-    rt.setup = Some(Setup::Deploying { step: 0, of: Step::ALL.len() });
-    let version = env!("CARGO_PKG_VERSION").to_string();
-    runtime::background("cloud-deploy", move || {
-        let mut o = Options::new(&version);
-        o.domain = domain.filter(|d| !d.trim().is_empty());
-        let step_tx = tx.clone();
-        let step = move |s: Step| { let i = Step::ALL.iter().position(|x| *x == s).unwrap_or(0); let _ = step_tx.send(Event::Setup(Some(Setup::Deploying { step: i, of: Step::ALL.len() }))); };
-        let d = match deploy::deploy(&*http, &token, &o, &step) { Ok(d) => d, Err(e) => { runtime::log(&format!("cloud: deploy: {e}")); let _ = tx.send(failed(e.to_string())); return } };
-        let home = Home::for_base(&d.connection.base);
-        let r = local::connect_in(&home, proxy_http, &d.connection, local::platform()).and_then(|_| local::select(&home.data, Some(&d.connection.base)));
-        if let Err(e) = home.set_cloudflare_token(&token) { runtime::log(&format!("cloud: keep the Cloudflare token: {e}")) }
-        let _ = home.update(|c| c.worker = Some(d.name.clone()));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => failed(connect_error(&e)) });
-    });
-    changed(cx)
-}
-
-/// A one-time link and QR code to add another device (添加设备), good for ten minutes.
-pub fn pair_device(cx: &mut App) {
-    let Some(rt) = the(cx) else { return };
-    let Some(token) = rt.token.clone() else { return };
-    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-pair", move |api| {
-        let p = api.pair_code()?;
-        let app_link = local::Connection::parse(&p.link).map(|c| c.app_link()).unwrap_or_else(|| p.link.clone());
-        Ok(Some(Event::Setup(Some(Setup::Link { link: p.link, app_link, expires: Some(p.expires), key: false }))))
-    });
-}
-
-/// A new server key (更换密钥): the old link stops working; devices already connected stay. Shown once.
-pub fn rotate_key(cx: &mut App) {
-    let Some(rt) = the(cx) else { return };
-    let Some(token) = rt.token.clone() else { return };
-    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rotate-key", move |api| {
-        let k = api.rotate_key()?;
-        let app_link = local::Connection::parse(&k.link).map(|c| c.app_link()).unwrap_or_else(|| k.link.clone());
-        Ok(Some(Event::Setup(Some(Setup::Link { link: k.link, app_link, expires: None, key: true }))))
-    });
-}
-
-/// Brings the server to this version of Quiet with the Cloudflare token kept at deploying (升级服务器).
-pub fn upgrade_server(cx: &mut App) {
-    use fdl_core::remote::cloud::deploy;
-    let Some(rt) = the(cx) else { return };
-    let home = rt.home.clone();
-    let Some(token) = home.cloudflare_token() else { return toast(cx, crate::design::ToastTone::Error, crate::settings::tr("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "This computer has no Cloudflare token saved. Upgrade from the computer that deployed it, or with quiet sync upgrade-server.").into()) };
-    let Some(name) = deploy::worker_name(&home.base).or_else(|| home.load().worker.clone()) else { return };
-    let (http, own, tx) = (rt.http_to(deploy::API), rt.http.clone(), rt.events.clone());
-    runtime::background("cloud-upgrade", move || {
-        match deploy::upgrade(&*http, &token, None, &name, env!("CARGO_PKG_VERSION")) {
-            Ok(()) => {
-                // The new version answers within a few seconds.
-                for _ in 0..20 {
-                    if let Ok(s) = home.api(own.clone(), local::platform()).status() && let Some(info) = s.server && info.version == env!("CARGO_PKG_VERSION") { let _ = tx.send(Event::Server(info)); return }
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                }
-            }
-            Err(e) => { let _ = tx.send(Event::Failed(e.to_string())); }
-        }
-    });
-}
-
-/// Goes back to Quiet's service (None) or to a server of one's own connected before; each keeps its folders.
-pub fn use_server(base: Option<&str>, cx: &mut App) {
-    let Some(rt) = the(cx) else { return };
-    // Quiet's service already: only the setup shown goes.
-    if base.is_none() && !rt.home.self_hosted() { return setup(None, cx) }
-    if let Err(e) = local::select(&rt.home.data, base) { return toast(cx, crate::design::ToastTone::Error, e.to_string()) }
-    let base = base.map(String::from).unwrap_or_else(local::official_base);
-    rt.switch(&base);
-    rt.setup = None;
-    changed(cx)
-}
-
-/// 自己的服务器 picked: back to the one connected before, else connecting to or deploying one.
-pub fn use_own(cx: &mut App) {
-    let Some(rt) = the(cx) else { return };
-    if rt.home.self_hosted() { return }
-    match local::last_own(&rt.home.data).filter(|b| Home::for_base(b).token().is_some()) {
-        Some(b) => use_server(Some(&b), cx),
-        None => setup(Some(Setup::Choose), cx),
-    }
-}
-
-/// A connection link from outside, to ask about (`Setup::Offer`).
-pub fn offer(link: String, cx: &mut App) { setup(Some(Setup::Offer { link }), cx) }
-
-/// Closes what the Sync page shows of a setup (a link shown, a failure).
-pub fn dismiss_setup(cx: &mut App) { setup(None, cx) }
