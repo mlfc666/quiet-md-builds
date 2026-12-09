@@ -20,7 +20,17 @@ fn sample(state: &str) -> CloudStatus {
         for f in s.folders.iter_mut().filter(|f| f.library.is_some()) { f.state = SyncState::Attention(Reason::SignIn) }
         return s;
     }
-    Cloud::sample(state)
+    let mut s = Cloud::sample(state);
+    // 已同步 with edits to review (设置 › 同步 › 待确认的改动): one from another device, one the other way
+    // round, one whose file was deleted since
+    if state == "synced" && let Some(f) = s.folders.iter_mut().find(|f| f.library.is_some()) {
+        let now = fdl_core::remote::cloud::now();
+        let p = |path: &str, device: &str, reverse: bool, gone: bool, places: usize, ago: u64| fdl_core::remote::cloud::conflict::Pending { record: format!("{path}.json").into(), path: path.into(), device: device.into(), time: now - ago, places, reverse, outside: false, gone };
+        let list = vec![p("Thesis/Evidence Board.xml", "Han’s iPad", false, false, 2, 3_600_000), p("Heart/Harvey’s Argument, Mapped.xml", "Han’s iPhone", true, false, 1, 86_400_000), p("Weekly/2026-12-01.md", "Office PC", false, true, 1, 2 * 86_400_000)];
+        f.conflicts = list.len();
+        s.pending.insert(f.key.clone(), list);
+    }
+    s
 }
 
 /// Acts only say what they would do.
@@ -43,8 +53,16 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     for (i, (_, label)) in STATES.iter().enumerate() {
         seg = seg.child(Segment::new(("sync-st", i), *label).selected(picked == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-state", 0), i); })));
     }
-    let live = div().flex().flex_col().gap(px(16.)).child(seg)
-        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), &on, None)));
+    // the home, or one of its pages (the folded rows open on the home)
+    const SUBS: [(Option<page::Sub>, &str); 6] = [(None, "首页"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据"), (Some(page::Sub::Conflicts), "待确认的改动")];
+    let sub = g.at(("sync-sub", 0)).min(SUBS.len() - 1);
+    let mut subs = Segmented::new();
+    for (i, (_, label)) in SUBS.iter().enumerate() {
+        subs = subs.child(Segment::new(("sync-sub", i), *label).selected(sub == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-sub", 0), i); })));
+    }
+    let view = page::View { sub: SUBS[sub].0, elsewhere: true, deleted: true };
+    let live = div().flex().flex_col().gap(px(16.)).child(seg).child(subs)
+        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), view, &on, None)));
 
     // every sync state of a folder's row
     let states = vec![
@@ -63,13 +81,13 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         Reason::BadNames { files: vec!["Plan: Q1?.md".into()] }, Reason::SignIn, Reason::Upgrade, Reason::FirstChoice, Reason::LibraryGone, Reason::OtherSync, Reason::LocalOnly,
         Reason::Local { message: "Permission denied".into() }, Reason::Other { message: "The service is busy".into() },
     ];
-    let quota = Some(2u64 << 30);
+    let quota = 2u64 << 30;
     let rows = |list: Vec<FolderSync>, id: &'static str| {
         let n = list.len();
         let mut c = Card::new(id).w(px(640.));
         for (i, f) in list.iter().enumerate() { // in another sync service already: iCloud on, Dropbox off
             let drive = match f.key.as_str() { "a" => Some("icloud"), "i" => Some("dropbox"), _ => None };
-            c = c.child(page::folder_row(f, quota, true, &on, None, drive)); if i + 1 < n { c = c.child(Separator::new()); } }
+            c = c.child(page::folder_row(f, true, &on, None, drive, false)); if i + 1 < n { c = c.child(Separator::new()); } }
         c
     };
     let attention: Vec<FolderSync> = reasons.into_iter().enumerate().map(|(i, r)| folder(&format!("r{i}"), "Quiet Notes", SyncState::Attention(r))).collect();
@@ -85,7 +103,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("已暂停", heading(&folder("m5", "Travel", SyncState::Paused { done: 3, total: 9 }))))
         .child(item("离线", heading(&folder("m3", "Recipes", SyncState::Offline))))
         .child(item("需要处理", heading(&folder("m4", "Work", SyncState::Attention(Reason::QuotaFull)))));
-    let pop = sidebar::explain(&folder("p", "Work", SyncState::Attention(Reason::QuotaFull)), quota, &on);
+    let pop = sidebar::explain(&folder("p", "Work", SyncState::Attention(Reason::QuotaFull)), Some(quota), &on);
 
     let open = g.is(("sync-fold", 0));
     let fold = cx.listener(|g, _: &(), _, cx| { g.flip(("sync-fold", 0)); cx.notify(); });
@@ -111,7 +129,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     div().flex().flex_col().gap(px(32.))
         .child(group("可操作：设置 › 同步（切换状态）", live))
         .child(group("状态对照：文件夹的各种同步状态", div().child(rows(states, "g-sync-states"))))
-        .child(group("状态对照：需要处理的每种原因（一句话加按钮）", div().child(rows(attention, "g-sync-reasons"))))
+        .child(group("状态对照：需要处理的每种原因（页顶的提示，一句话加按钮）", div().w(px(640.)).flex().flex_col().gap(px(12.)).children(page::alerts(&CloudStatus { folders: attention, usage: Some(fdl_core::remote::cloud::api::Usage { current: 1 << 30, history: 0, quota }), ..Default::default() }, &on))))
         .child(group("状态对照：侧栏标记", marks))
         .child(group("状态对照：点黄点打开的说明", div().child(pop)))
         .child(group("状态对照：冲突提示条", bars))

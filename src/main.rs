@@ -52,6 +52,10 @@ mod docmenu;
 mod editor;
 mod highlight;
 mod history;
+#[cfg(not(target_family = "wasm"))]
+mod history_folder;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+mod mirror_settings;
 mod folder_page;
 mod masonry;
 mod html;
@@ -126,7 +130,6 @@ mod editor_theme;
 mod editor_ui;
 mod theme;
 mod transfer;
-mod timeline;
 mod trash;
 mod tree;
 mod entries;

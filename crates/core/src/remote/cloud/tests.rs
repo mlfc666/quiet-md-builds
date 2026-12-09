@@ -361,6 +361,42 @@ fn the_service_holds_its_rules() {
 
 struct Dev { root: PathBuf, state: PathBuf, remote: QuietCloud }
 
+/// The live feed brings a head with its changes (`?caps=changes`): the pull it
+/// sets off makes no request; a stale or other library's one is left alone.
+#[test]
+fn a_head_fed_with_its_changes_pulls_without_a_request() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    a.write("d/1.md", "one");
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let from = State::load(&b.state).unwrap().commit;
+    a.write("d/1.md", "two");
+    a.write("new.md", "n");
+    a.sync_assuming().unwrap();
+    // What the service would send on the feed: `/changes` from the head's parent, with `from`.
+    let q = serde_json::to_vec(&api::ChangesFrom { from: from.clone(), to: None, budget: None }).unwrap();
+    let r = crate::remote::Http::send(&*cloud, crate::remote::Request { method: "POST".into(), url: format!("https://api.test/v1/libraries/{lib}/changes"), headers: vec![("Authorization".into(), format!("Bearer {token}")), (api::H_PROTOCOL.into(), api::PROTOCOL.to_string())], body: Some(q) }).unwrap();
+    let (c, objs): (api::Changes, Vec<(String, Kind, Vec<u8>)>) = api::decode_framed(&r.body).unwrap();
+    let objs: Vec<(&str, Kind, &[u8])> = objs.iter().map(|(s, k, b)| (s.as_str(), *k, b.as_slice())).collect();
+    let body = api::encode_framed(&api::Fed { from: from.clone(), changes: c.clone() }, &objs);
+    // Another library's, and one from elsewhere in the history, aren't taken.
+    super::client::fed("https://api.test", "another", &body).unwrap();
+    let wrong = api::encode_framed(&api::Fed { from: Some("0".repeat(40)), changes: c.clone() }, &objs);
+    super::client::fed("https://api.test", &lib, &wrong).unwrap();
+    assert_eq!(super::client::fed("https://api.test", &lib, &body).unwrap(), c.head);
+    let n = cloud.requests().len();
+    let mut got = b.sync_since().unwrap().downloaded;
+    got.sort();
+    assert_eq!(got, ["d/1.md", "new.md"]);
+    assert!(cloud.requests()[n..].is_empty(), "{:?}", &cloud.requests()[n..]);
+    assert_eq!(b.files(), a.files());
+    // Taken once: the next pull asks again.
+    let n = cloud.requests().len();
+    b.sync_since().unwrap();
+    assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/changes")]);
+}
+
 fn temp(what: &str) -> PathBuf {
     let p = vfs::temp_dir().join(format!("quiet-cloud-{what}-{}", uuid::Uuid::new_v4()));
     vfs::create_dir_all(&p).unwrap();
@@ -490,6 +526,8 @@ fn status_and_records_round_trip() {
             FolderSync { key: "k3".into(), name: "x".into(), library: None, state: SyncState::Off, conflicts: 0 },
         ],
         elsewhere: vec![],
+        paired: [("k3".to_string(), "lib4".to_string())].into(),
+        pending: [("k2".to_string(), vec![conflict::Pending { record: "r.json".into(), path: "周报.xml".into(), device: "iPad".into(), time: 7, places: 2, reverse: false, outside: false, gone: true }])].into(),
         devices: vec![],
         sign_in_error: None,
         deleted: vec![api::DeletedLibrary { library: api::Library { id: "lib3".into(), name: "old".into(), format: 6, head: None, created: 1, updated: 2, bytes: 3, files: 4 }, deleted: 5, purge_at: 6 }],
@@ -795,4 +833,36 @@ fn a_commit_whose_answer_was_lost_is_not_pulled_back_as_theirs() {
         assert_eq!(b.files(), a.files(), "case {case}");
         assert_eq!(b.files()["段落.xml"], xml(&["一 a1 a2", "二"]));
     }
+}
+
+/// The list of what is left to decide follows a file moved outside Quiet (one file of the same
+/// name elsewhere in the folder), says `gone` when it can't be found, and `settle` handles both:
+/// on a file it applies the pick, on a gone one Theirs brings their version back and Mine lets go.
+#[test]
+fn pending_records_follow_moved_files_and_settle_gone_ones() {
+    let data = temp("pending-data");
+    let root = temp("pending-root");
+    vfs::create_dir_all(root.join("新")).unwrap();
+    std::fs::write(root.join("新/周报.md"), "mine\n").unwrap();
+    std::fs::write(root.join("留着.md"), "mine\n").unwrap();
+    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"theirs\n".to_vec(), theirs_device: "iPhone".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false, outside: false };
+    conflict::save(&data, "k", &c("旧/周报.md", 1)).unwrap();
+    conflict::save(&data, "k", &c("删掉的.md", 2)).unwrap();
+    conflict::save(&data, "k", &c("删掉的2.md", 3)).unwrap();
+    conflict::save(&data, "k", &c("留着.md", 4)).unwrap();
+    let p = conflict::pending(&data, "k", &root);
+    let seen: Vec<(&str, bool)> = p.iter().map(|p| (p.path.as_str(), p.gone)).collect();
+    assert_eq!(seen, [("新/周报.md", false), ("删掉的.md", true), ("删掉的2.md", true), ("留着.md", false)]);
+    assert_eq!(p[0].device, "iPhone");
+    // the moved one's record now names where it is
+    assert_eq!(conflict::load(&data, "k", "新/周报.md").len(), 1);
+    assert!(conflict::load(&data, "k", "旧/周报.md").is_empty());
+    conflict::settle(&root, &p[1].record, conflict::Pick::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("删掉的.md")).unwrap(), "theirs\n");
+    conflict::settle(&root, &p[2].record, conflict::Pick::Mine).unwrap();
+    assert!(!root.join("删掉的2.md").exists());
+    conflict::settle(&root, &p[3].record, conflict::Pick::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("留着.md")).unwrap(), "theirs\n");
+    let left: Vec<String> = conflict::pending(&data, "k", &root).into_iter().map(|p| p.path).collect();
+    assert_eq!(left, ["新/周报.md"]);
 }
