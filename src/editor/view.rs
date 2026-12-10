@@ -2413,6 +2413,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // words selected in a comment card: those, not the page's selection
+        if self.copy_card_words(cx) { return }
         self.copy_selection(cx);
     }
 
@@ -2473,12 +2475,11 @@ impl Editor {
             ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
             _ => None,
         }));
-        if self.core.in_block_mode() {
-            // Paste after the selected blocks.
-            if let Some(last) = self.core.block_sel_ids().last().copied() {
-                self.core.clear_block_sel();
-                self.core.caret_to_end_of(last);
-            }
+        // Over selected blocks (⌘A twice) the paste replaces them (#632), in one undo step.
+        let over_blocks = self.core.in_block_mode();
+        if over_blocks {
+            self.core.begin_group();
+            self.core.paste_over_block_sel();
         }
         let head = self.core.sel.head.block;
         let rich_target = head != TITLE && !self.core.is_code(head);
@@ -2526,9 +2527,11 @@ impl Editor {
             // in as a drop puts them, the pictures first and the rest as attachments after them.
             let (files, target) = (files.to_vec(), self.caret_drop());
             self.slash = None;
+            if over_blocks { self.core.end_group(); }
             return self.insert_files(&files, target, None, window, cx);
         } else if let Some(b) = html.filter(|b| !restates(b)) {
             let remote = super::image::pasted_remote(&b);
+            if fake.is_none() { super::image::note_pasted_page(&remote, crate::clipboard::clipboard_source_url(item.as_ref())); }
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
         } else if let Some(images) = image.filter(|_| rich_target) {
@@ -2572,6 +2575,7 @@ impl Editor {
                 self.core.paste_markdown(&s);
             }
         }
+        if over_blocks { self.core.end_group(); }
         if let Some(msg) = self.core.notice.take() {
             self.toast(msg, cx);
         }
@@ -2921,6 +2925,7 @@ impl Editor {
 
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.cm.text_sel = None;
         self.tables.quiet_caption = None;
         let was = self.core.sel.is_collapsed().then_some(self.core.sel.head);
         self.touch.menu = false;
@@ -2975,6 +2980,8 @@ impl Editor {
         // A plain click opens a link (the caret still lands).
         if ev.click_count == 1 && !ev.modifiers.shift && self.link_under(ev.position).is_some() {
             self.link_press(pos);
+        } else if ev.click_count == 1 && !ev.modifiers.shift && let Some((_, tag)) = self.tag_under(ev.position) {
+            self.tag_press(tag);
         }
         self.core.clear_block_sel();
         self.goal_x = None;
@@ -3088,6 +3095,16 @@ impl Editor {
                 }
                 // A divider ...: nothing to select or put a caret in.
                 if pos.block != TITLE && !self.core.block(pos.block).is_some_and(|b| b.kind.has_text()) { return; }
+                // A word with a wavy line: selected, its corrections over the menu, as a right click
+                // does (拼写和语法's 长按 on a phone).
+                if !self.read_only && self.spell_right_click(pos, self.rel(ev.position), window, cx) {
+                    crate::phone::haptic(crate::phone::Haptic::Medium);
+                    window.focus(&self.focus, cx);
+                    self.touch.menu = false;
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 // On the caret, or on an empty line: the caret's menu (粘贴 / 选择 / 全选).
                 if text.is_empty() || self.core.sel == Selection::caret(pos) {
                     window.focus(&self.focus, cx);

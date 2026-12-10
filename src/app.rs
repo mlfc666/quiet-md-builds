@@ -490,9 +490,6 @@ pub struct Workspace {
     /// Narrowing the window hid the sidebar (not the user): widening it until
     /// the sidebar fits shows it again.
     pub(crate) sidebar_auto_hidden: bool,
-    /// A main window opened unseen to take Markdown files from outside the library (#523): it closes
-    /// once their own windows are up, and shows only for what belongs in it (`open_paths`).
-    pub(crate) for_files: bool,
     pub folder_current: Option<String>,
     /// The 新建 menu open: the folder it creates in, where it hangs, and the "+" it hangs from (its
     /// key), which shows open by that key rather than by matching where it now sits.
@@ -692,6 +689,8 @@ impl Workspace {
         let search = cx.new(|cx| {
             let mut f = TextField::new("搜索", cx);
             f.placeholder_color = Theme::text_disabled();
+            // Tab completes a tag being typed (`search_tab`)
+            f.tab_events = true;
             f
         });
         let settings_filter = cx.new(|cx| {
@@ -717,8 +716,7 @@ impl Workspace {
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
             cx.subscribe(&comment_author_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.trim().to_string(); w.set_pref(|p| p.comment_author = t, cx) }),
             cx.subscribe(&sync_proxy_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { w.proxy_typed(f.read(cx).text.trim().to_string(), cx) }),
-            // One opened unseen for files (`for_files`) has no frame of its own yet: Windows places a window only when it shows.
-            cx.observe_window_bounds(window, |this, window, cx| if !this.for_files { crate::quick_note::remember(window, this.frame, cx) }),
+            cx.observe_window_bounds(window, |this, window, cx| crate::quick_note::remember(window, this.frame, cx)),
             // What had the keys is gone (a menu closed under them): back to whoever had them before it,
             // else the nearest thing around it, else the window's own keys (`sidebar_keys`).
             cx.on_focus_lost(window, |this, window, cx| if !crate::design::focus::restore(window, cx) {
@@ -754,6 +752,7 @@ impl Workspace {
                         this.search_sel = this.default_search_sel(cx);
                         this.search_scroll.set_offset(point(px(0.), px(0.)));
                     }
+                    TextFieldEvent::Tab => this.search_tab(window, cx),
                     TextFieldEvent::Up => this.move_search_sel(-1, cx),
                     TextFieldEvent::Down => this.move_search_sel(1, cx),
                     TextFieldEvent::Submit => {
@@ -856,7 +855,6 @@ impl Workspace {
             widen_from: None,
             keyboard_inset: 0.,
             sidebar_auto_hidden: false,
-            for_files: false,
             sidebar_drag: false,
             folder_current: None,
             create_menu: None,
@@ -955,6 +953,9 @@ impl Workspace {
         ws.show_warnings(cx);
         ws
     }
+
+    /// Still to open what it starts on (`loaded`): files from outside wait, to open beside it.
+    pub(crate) fn starting(&self) -> bool { self.start_later || self.store.loading() }
 
     /// Where the main window starts: the document read last (#234), or the default folder
     /// when that is set; the site's live demo always starts there, so
@@ -1311,7 +1312,7 @@ impl Workspace {
                 this.search_sel = this.default_search_sel(cx);
             }
             EditorEvent::OpenRelative(url) => this.open_relative(url, window, cx),
-            EditorEvent::OpenFile(path) => this.open_in_own_window(path, window, cx),
+            EditorEvent::OpenFile(path) => this.open_attachment(path, window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),
@@ -2015,11 +2016,11 @@ impl Workspace {
                 self.parked_unsaved(&id, &[], false);
                 for peer in Self::other_workspaces(cx) { peer.update(cx, |w, _| w.parked_unsaved(&id, &[], false)); }
                 self.sync_links(cx);
-                // A 本机文件 may be an attachment of a page open in another window: its card follows (size, preview).
+                // A 本机文件 may be an attachment of a page open in another tab or window: its card follows (size, preview).
                 if meta.local() {
-                    for peer in Self::other_workspaces(cx) {
-                        if let Some(ed) = peer.read(cx).editor.clone() { ed.update(cx, |e, cx| e.files_changed(cx)); }
-                    }
+                    let mut eds: Vec<_> = self.all_editors().into_iter().filter(|e| e != &ed).collect();
+                    for peer in Self::other_workspaces(cx) { eds.extend(peer.read(cx).all_editors()); }
+                    for e in eds { e.update(cx, |e, cx| e.files_changed(cx)); }
                 }
                 // a renamed 数据库's file moved with its title
                 let moved = (meta.kind == crate::store::DocKind::Table).then(|| self.store.file_path(&id)).flatten();
@@ -2354,11 +2355,8 @@ impl Workspace {
         }
         let record_more = self.more_btn_bounds.clone();
         let doc_open = self.doc_menu;
-        // the 评论 column's edge carried up through the bar to the plane's top (the bar's buttons stay over it)
-        let column_edge = self.current.is_some() && self.editor.as_ref().is_some_and(|e| e.read(cx).comment_column());
         div()
             .id("top-bar").relative()
-            .when(column_edge, |d| d.child(div().absolute().top_0().bottom_0().right(px(crate::editor::comments::COLUMN - 1.)).w(px(1.)).bg(crate::design::color::border())))
             // A phone: a tap on the bar puts the keyboard away, as a drag down the page does.
             .when(compact, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
                 if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
@@ -2456,7 +2454,7 @@ impl Workspace {
                     )
                     // 评论 (comments.md 5): the column beside the page (a phone's sheet), with how many are open
                     .when_some(self.current.is_some().then(|| self.editor.as_ref().map(|e| { let e = e.read(cx); (e.open_comments(), e.comments_shown()) })).flatten(), |d, (n, shown)| d.child(
-                        seg("doc-comments", "comment").selected(shown).when(n > 0, |b| b.label(n.to_string()))
+                        seg("doc-comments", "comment").selected(shown).when(n > 0, |b| b.label(n.to_string()).px(crate::ui::header_label_px()))
                             .tip(if shown { crate::settings::tr("收起评论", "Hide comments") } else if n > 0 { crate::settings::tr("展开评论", "Show comments") } else { crate::settings::tr("评论", "Comments") }, None)
                             .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_comments(window, cx)); })),
                     ))

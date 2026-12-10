@@ -174,6 +174,20 @@ fn every_devices_line_reads_as_one_history() {
 }
 
 #[test]
+fn commits_in_one_millisecond_keep_their_order() {
+    let d = Dir::new("same-ms");
+    let o = d.store("a");
+    let mut line = vec![o.baseline(&[], 0).unwrap().unwrap()];
+    for i in 0..5 {
+        d.write("a.md", &format!("v{i}"));
+        o.note(["a.md"]).unwrap();
+        line.push(o.commit_pending(&|_| "".into(), 0).unwrap().unwrap());
+        o.seal().unwrap();
+    }
+    assert_eq!(o.log().into_iter().map(|(s, _)| s).collect::<Vec<_>>(), line);
+}
+
+#[test]
 fn the_history_reads_as_a_past() {
     use crate::git_export::Source;
     use crate::history_ops::Past;
@@ -182,7 +196,7 @@ fn the_history_reads_as_a_past() {
     let base = o.baseline(&[], 0).unwrap().unwrap();
     d.write("a.md", "v1");
     o.note(["a.md"]).unwrap();
-    let c1 = o.commit_pending(&|_| "".into(), 0).unwrap().unwrap();
+    let c1 = o.commit_pending(&|_| "".into(), 1).unwrap().unwrap();
     d.write("b.md", "other");
     o.note(["b.md"]).unwrap();
     let c2 = o.commit_pending(&|_| "".into(), 10 * MIN).unwrap().unwrap();
@@ -216,9 +230,32 @@ fn baseline_of_a_big_folder() {
     let root = PathBuf::from(root);
     let d = Dir::new("bench");
     let o = Objects::at(&root, &d.0.join(".quiet"), "bench", "bench");
+    super::live::background();
     let t = std::time::Instant::now();
     let files = super::live::scan(&root, &|| false).unwrap();
     let scanned = t.elapsed();
     o.baseline(&files, 0).unwrap();
     eprintln!("{} files: scan {scanned:?}, baseline {:?}, store {} bytes", files.len(), t.elapsed() - scanned, usage(&d.0.join(".quiet")));
+}
+
+/// Two devices writing one object over a sync drive: iCloud keeps both, one as `<name> 2`. Either
+/// reads as the object, and reclaiming clears the copy once the object itself is here.
+#[test]
+fn a_sync_drives_copy_of_an_object_reads_and_is_cleared() {
+    let d = Dir::new("copies");
+    let o = d.store("a");
+    o.baseline(&[], 0).unwrap();
+    d.write("a.md", "one");
+    o.note(["a.md"]).unwrap();
+    let c = o.commit_pending(&|_| "".into(), MIN).unwrap().unwrap();
+    let sha = crate::sync_base::blob_sha(b"one");
+    let p = d.0.join(".quiet/objects").join(&sha[..2]).join(&sha[2..]);
+    let copy = p.with_file_name(format!("{} 2", &sha[2..]));
+    std::fs::rename(&p, &copy).unwrap();
+    assert_eq!(o.blob(&sha, None).as_deref(), Some(&b"one"[..]));
+    assert!(o.readable(&sha, "elsewhere.md"));
+    std::fs::copy(&copy, &p).unwrap();
+    o.prune(20, u64::MAX).unwrap();
+    assert!(p.exists() && !copy.exists());
+    assert_eq!(o.versions_of("a.md")[0].commit, c);
 }
