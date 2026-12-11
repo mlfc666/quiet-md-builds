@@ -164,11 +164,11 @@ impl Workspace {
                 .when(!r.quote.is_empty() && !r.whole, |d| d.child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().when(gone, |d| d.line_through()).child(r.quote.clone())))
                 .when(r.solved, |d| d.child(div().flex_none().ml_auto().child(tr("已解决", "Resolved")))))
             .child(div().flex().items_center().gap(px(8.))
-                .child(Avatar::new(&r.author).sized(20.))
+                .child(Avatar::new(&r.author).picture(crate::profile::picture_of(&r.author)).sized(20.))
                 .child(div().flex_none().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(r.author.clone()))
                 .child(div().flex_none().text_size(px(12.)).text_color(color::muted_foreground()).child(crate::editor::comment_when(r.touched)))
                 .when(r.replies > 0, |d| d.child(div().flex_none().ml_auto().text_size(px(12.)).text_color(color::muted_foreground())
-                    .child({ let n = r.replies; crate::localized_count!(n, "{} 条回复", "{} reply", "{} replies", n) }))))
+                    .child({ let n = r.replies; crate::localized_count!(n, "{n} 条回复", "{n} reply", "{n} replies") }))))
             .child(div().pl(px(28.)).text_size(px(13.)).line_height(px(20.)).text_color(color::foreground()).line_clamp(2).child(r.text.clone()))
             .into_any_element()
     }

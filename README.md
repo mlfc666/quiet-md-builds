@@ -6,6 +6,10 @@
 </p>
 
 <p align="center">
+  <b>Sync free through your own Cloudflare account</b>: no credit card, and your phone and the web connect too. <a href="cloud/selfhost/README.md">Self-hosting in one click →</a>
+</p>
+
+<p align="center">
   English · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/readme/README.zh-TW.md">繁體中文</a> · <a href="docs/readme/README.ja.md">日本語</a> · <a href="docs/readme/README.ko.md">한국어</a> · <a href="docs/readme/README.es.md">Español</a> · <a href="docs/readme/README.fr.md">Français</a>
 </p>
 
@@ -58,7 +62,7 @@
 
 ## Why Quiet
 
-**📁 Your notes are just files.** No account, no cloud, and nothing goes over the network by default, apart from the optional update check, anonymous daily usage counts from the app and the `quiet` command line tool (only counts such as how often the app was opened; turn them off in Settings › Network & Privacy › Anonymous usage statistics), and font downloads you cause: the handwriting font for Chinese, Japanese and Korean the first time a whiteboard needs it, and a downloadable document font when you pick one. Every folder in the sidebar is a real folder on your disk, and every note is a file named after its title: `.md` for Markdown, `.xml` for rich documents. Sync them with iCloud, Git or anything you like. If you ever stop using Quiet, your files stay right where they are.
+**📁 Your notes are just files.** No account, no cloud, and nothing goes over the network by default, apart from the optional update check, anonymous daily usage counts from the app and the `quiet` command line tool (only counts such as how often the app was opened, sent with the version, operating system, CPU architecture and a random id; until you change it, this is on or off as Check for updates automatically is; turn them off in Settings › Network & Privacy › Anonymous usage statistics), and font downloads you cause: the handwriting font for Chinese, Japanese and Korean the first time a whiteboard needs it, and a downloadable document font when you pick one. Every folder in the sidebar is a real folder on your disk, and every note is a file named after its title: `.md` for Markdown, `.xml` for rich documents. Sync them with iCloud, Git or anything you like. If you ever stop using Quiet, your files stay right where they are.
 
 **⚡ Native, and fast.** The whole interface is drawn on the GPU by Rust and [GPUI](https://www.gpui.rs/). No Electron, no WebView. In a one-million-character note, typing takes about 5 ms a frame, and a 120 Hz display allows 8.3.
 
@@ -84,7 +88,7 @@ Boards are a whiteboard ported from Excalidraw: shapes, arrows that stay attache
 
 ### Organize in real folders
 
-The sidebar groups your top-level folders. Open one and its page shows subfolders as stacks of their pages, and the list view sorts by any column. Add any folder on your computer with **Add Folder** and it is used where it is. Hold a note over a folder and it opens for you; folders go inside folders, pages and folders move between top-level folders, and every move can be undone. Pin notes to the top of the sidebar, search every title and line from the search icon or `⌘ J`, and find and replace within a note, with regular expressions if you like. Deleted notes wait in the Trash for as many days as you choose. A Markdown file opened on its own is edited in its own window, right where it is.
+The sidebar groups your top-level folders, and its sort button orders those folders together with the loose documents at the root by manual order, last visited, last modified, date created, title or kind. Open one and its page shows subfolders as stacks of their pages, and the list view sorts by any column. Add any folder on your computer with **Add Folder** and it is used where it is. Hold a note over a folder and it opens for you; folders go inside folders, pages and folders move between top-level folders, and every move can be undone. Pin notes to the top of the sidebar, search every title and line from the search icon or `⌘ J`, and find and replace within a note, with regular expressions if you like. Deleted notes wait in the Trash for as many days as you choose. A Markdown file opened on its own opens in a new tab and is edited right where it is.
 
 ### Bring your notes
 
@@ -137,12 +141,16 @@ The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) r
 |---|---|---|
 | **macOS** (Apple Silicon) | [quiet-md-macos-arm64.dmg](https://download.quiet.md/latest/quiet-md-macos-arm64.dmg) | macOS 13 or later |
 | **Windows** (x64) | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) | Windows 10 version 1809 or later |
+| **Windows** (x64, portable) | [quiet-md-windows-x64-portable.zip](https://download.quiet.md/latest/quiet-md-windows-x64-portable.zip) | Windows 10 version 1809 or later |
 | **Linux** (x86_64, experimental) | [quiet-md-x86_64.AppImage](https://download.quiet.md/latest/quiet-md-x86_64.AppImage) | glibc 2.35 or later (Ubuntu 22.04 and newer) |
+| **Linux** (x86_64, experimental) | [quiet-md_amd64.deb](https://download.quiet.md/latest/quiet-md_amd64.deb) | Debian/Ubuntu x86_64 |
 | **macOS** (Intel) | [quiet-md-macos-x86_64.dmg](https://download.quiet.md/latest/quiet-md-macos-x86_64.dmg) | macOS 13 or later |
 
 - **macOS**: open the `.dmg` and drag Quiet onto the Applications shortcut beside it, then open it from Applications. The app and the disk image are signed and notarized by Apple. The `.zip` on the Releases page holds the same app; it is what in-app updates download. Or install it with Homebrew: `brew install --cask quiet-md` (this also puts `quiet` on your PATH).
 - **Windows**: run the installer. By default it installs for the current user only, and uninstalling never deletes your notes. If SmartScreen appears on first launch, click **More info → Run anyway**.
+- **Windows portable**: unpack the ZIP and run it, no install needed. Settings, logs, caches and your sync sign-in stay in a `data` folder beside the program, so the whole folder can go on a USB drive or to another computer (your sign-in goes with it, so sign out before handing it to someone else); your library stays in the folder you chose. It doesn't update itself: unpack a newer ZIP over it.
 - **Linux** (experimental): `chmod +x quiet-md-*.AppImage` and run it; without FUSE, add `--appimage-extract-and-run`. AppImage 0.1.10 and later support in-app updates; older Linux versions need a one-time manual install. Interactive testing so far covers Omarchy on Wayland; see the [Linux notes](CONTRIBUTING.md#linux-experimental).
+- **Linux .deb** (Debian, Ubuntu): `sudo apt install ./quiet-md_*_amd64.deb`; it includes the `quiet` command line tool. The .deb doesn't update itself in the app: install a newer .deb over it, or use the AppImage for in-app updates.
 
 You can also download from [quiet.md](https://quiet.md/?lang=en). Every release and its SHA-256 checksums are on [GitHub Releases](https://github.com/s1dashu/quiet-md/releases).
 
@@ -165,6 +173,26 @@ Two pieces: the `quiet` command line tool, which ships inside the Quiet app, and
 3. **Check:** `quiet ls` lists the folders Quiet has open.
 
 An agent can do all of this for you. Tell it: *Install the Quiet skill and CLI by following https://github.com/s1dashu/quiet-md/blob/main/docs/AGENT_INSTALL.md*. That page gives each agent (Claude Code, Codex, others) the exact commands.
+
+### Quiet in Codex's side panel
+
+The Quiet plugin opens Quiet itself in a Codex thread's side panel (the ChatGPT app), editing the same files as the desktop app: documents, data tables and boards. Select a passage, table rows or shapes on a board and press **Ask Codex** to quote them in the composer with where they are. Needs `quiet` on your PATH (step 2 above):
+
+```sh
+codex plugin marketplace add s1dashu/quiet-md
+codex plugin add quiet@quiet
+```
+
+Claude Code: `claude plugin marketplace add s1dashu/quiet-md`, then `claude plugin install quiet@quiet` (the tools; the panel shows where a host renders MCP Apps). The first panel downloads a signed web build of Quiet (about 30 MB) once per version. Details: [integrations/codex](integrations/codex/README.md), [integrations/claude](integrations/claude/README.md).
+
+## Sync through your own server
+
+Prefer not to use a Quiet account? Put Quiet's sync service on your own Cloudflare account. The free plan is enough, there's no Quiet account or Google sign-in, and your files only pass through your account.
+
+1. In Quiet on a computer, open Settings › Sync › **Your own server** › Deploy to Cloudflare. **Open Cloudflare** makes an API token with the right permissions filled in. Paste it and choose **Deploy**. It takes about 20 seconds, and this computer is then connected.
+2. On a phone, choose **Add Device** on the computer and scan the QR code with the Camera. On another computer, paste the link Add Device gives into the same page.
+
+In mainland China, enter a hostname on a domain you have on Cloudflare when deploying, because `workers.dev` can't be reached there. From the command line: `quiet sync deploy --token-stdin < token.txt`, then `quiet sync pair`. There's also a [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost) button, and the details are in [cloud/selfhost](cloud/selfhost/README.md).
 
 ## Performance
 
@@ -194,14 +222,19 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
+- **0.2.9** (Dec 11): a hotfix for 0.2.8: folders whose move to encryption was interrupted sync again, and stuck ones recover on their own; charts and Mermaid diagrams at a frame's edge are no longer cut off; the command line shows encrypted folders' names.
+- **0.2.8** (Dec 11): free sync through your own Cloudflare account; Codex and Claude plugins; whiteboards that match Excalidraw; cloud sync end-to-end encrypted by default; SVG pictures and one-click picture widths; templates; a .deb for Linux and a portable Windows build.
+  - **Self-hosting**: sync computers, phones and the web without a Quiet account, through a server in your own Cloudflare account: free, and ready in about a minute with Deploy to Cloudflare (or `quiet sync deploy`); add devices by QR code or link, and remove each on its own.
+  - **Codex and Claude plugins**: Quiet opens in Codex's side panel, editing the same documents, data tables and boards, and Ask Codex quotes a selection with its location; the Claude Code plugin brings the quiet and quiet_run tools (macOS and Linux for now).
+  - **Whiteboards**: PNG and SVG export, .excalidraw files and copy and paste with excalidraw.com; a laser pointer, paint bucket, eyedropper, draw-to-shape, grid, find on the canvas, command palette and local library; charts from pasted tables, and Mermaid flowcharts turned into board elements.
+  - **End-to-end encryption**: cloud sync now encrypts contents, file and folder names, past versions and device names on your device by default (X25519 + ML-KEM-768), with no password to set; a new device joins with Allow or a QR code, and you can export a recovery code. Update every device on the account to 0.2.8 (0.2.7 works too).
+  - **Pictures**: SVG pictures, 25% to 100% width in one click and a default width for new ones; several pictures at once form a small gallery; Pictures and attachments lists every file and where it's used, and moves unused ones out in one go.
+  - **Templates**: the Templates folder of a top-level folder is your template library; New › From template fills in {{date}}, {{title}} and more, and any document can be saved as a template.
+  - **Tables and data tables**: Obsidian .base files open as tables, writing changes back to each page; a fill handle copies contents or continues a series; a data table's records show among a note's backlinks.
+  - **Search and folders**: `key:value` filters by property, and results list each document's tags; card thumbnails keep a readable text size; list view's date columns can be hidden one by one; .html files open as read-only pages.
+  - **Also**: click the comments button again to fold the pane, and the comment count jumps to the first; Go › Parent Folder (⌘↑); drag blocks into columns, and a heading with its section; line height and paragraph spacing; Open at login; a .deb for Debian and Ubuntu and a portable Windows ZIP; the web app keeps formatting when pasting; fixes on phones and for a first launch that can't write to Documents.
+- **0.2.7** (Dec 11): a system tray on Windows and Linux; Fluent 3D emoji on every desktop; a name and picture of your own; a comments pane that opens when needed, with comments on hover; a changelog with rollback; Markdown files from outside open in a tab.
 - **0.2.6** (Dec 10): a table view for folders; properties get tags, aliases and a date picker; HTML blocks and .mdx files kept as written; drag table rows and columns; better videos and pictures; zoomable Mermaid diagrams; JSON formatting; a default page width; many fixes.
-  - **Folder tables**: a folder page's View menu has Table: one row per page, one column per property, edited, filtered, sorted and grouped in place; a new row is a new page; renaming or removing a property says how many pages change and undoes as one.
-  - **Properties**: `tag:` and `#tag` search, aliases found by search, `@` and `[[alias]]`; #tags in the text are links and the search completes tags; one new calendar for properties, data tables, reminders and countdowns; sturdier front matter; `quiet props` on the command line.
-  - **Markdown**: HTML blocks and inline tags come back exactly as written; .mdx files open, import and stay intact (#612); merged table cells stay merged (#615).
-  - **Tables, pictures, video**: drag rows and columns by a grip; turn cells into equations; pictures side by side and a default width for new ones; videos show their first frame; pictures from lazy-loading pages paste whole (#607).
-  - **Version history**: stored a new way, on by default; old history comes in in the background and the old copy is kept; versions follow renames and Markdown ⇄ Quiet document conversions; an agent's rounds and synced changes are recorded; a size limit (the larger of 200 MB and half the folder).
-  - **Comments, sync, document info**: comment cards redesigned (the column on the page's own background, a lighter shadow, Feishu-style underlines, cards that open in place, selectable words), each with its own menu to delete and undo; sync settles a clash online by keeping the later change (the other stays in history) and asks only after long offline rounds; Document information is off by default and shows only the last change.
-  - **Also**: Mermaid diagrams open larger (#614); format or compact JSON (#590); a default page width (#585); turn off the versions kept on this computer (#611); bold in fonts without a bold weight; fixes for indented paragraphs (#625), pasted text taken for code (#619) and the sidebar's folder names (#623), pasting over a selection (#632) and pictures from hotlink-protected sites (#626); a smoother phone app (#620, #624).
 - **0.2.5** (Dec 9): a simpler Settings › Sync, conflicts found and settled in one place, version history with who made each change, and faster sync.
 - **0.2.4** (Dec 9): tabs and split panes, comments, spell checking, a document info row, Markdown properties and a masonry view for pictures; a first sync several times faster, sign-in by email code or Apple, and many sync fixes.
 - **0.2.3** (Dec 5): fixes signing in to sync with Google on the desktop, which failed in 0.2.2.

@@ -142,6 +142,13 @@ impl SharedStore {
         let key_path = self.shown_tops().into_iter().find(|t| t.0 == key)?.2;
         top_hint(&tops, &key_path)
     }
+    /// The newest library layout (`store::FORMAT`) among the top-level folders, as their
+    /// `.quiet/format.json` say: what an older release would have to read (更新日志's 回滚).
+    pub fn library_format(&self) -> u32 {
+        let read = |p: &Path| fdl_core::vfs::read(p.join(crate::store::INTERNAL).join("format.json")).ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v.get("format")?.as_u64()).map(|f| f as u32);
+        self.top_folders().iter().filter_map(|t| read(&t.2)).max().unwrap_or(crate::store::FORMAT)
+    }
     /// Each top-level folder against the disk: one whose folder is gone (no `.quiet/format.json`
     /// any more) closes and leaves the window; one gone before that is back opens again.
     /// The keys lost and found.
@@ -411,8 +418,17 @@ impl SharedStore {
         }
         // a top-level folder gone from the disk has no row (`check_presence`)
         for (i, (key, name, _, _)) in self.shown_tops().into_iter().enumerate() {
-            let meta = Meta { folder: Some(name.clone()), top_order: Some(i as u64 + 1), ..Default::default() };
-            entries.push(Entry { id: top_row(&key), meta, title: name, icon: None, body: Default::default(), reminders: vec![], links: vec![], note: None, top: key, tags: vec![], aliases: vec![] });
+            // The row sorts by time like any other, so it carries the times of what is in it: the
+            // newest for the two "最近" fields, and for 创建时间 the oldest — that is when the
+            // folder came to hold anything, and it is what its 创建时间 cell shows
+            // (`folder_page::Col::Created`), which a document made since must not move. An empty
+            // folder has no time of its own and keeps 0.
+            let inside = entries.iter().filter(|e| e.top == key);
+            let modified = inside.clone().map(|e| e.meta.modified).max().unwrap_or(0);
+            let opened = inside.clone().map(|e| e.meta.opened).max().unwrap_or(0);
+            let created = inside.map(|e| e.meta.created).filter(|c| *c > 0).min().unwrap_or(0);
+            let meta = Meta { folder: Some(name.clone()), top_order: Some(i as u64 + 1), modified, created, opened, ..Default::default() };
+            entries.push(Entry { id: top_row(&key), meta, title: name, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: key, tags: vec![], aliases: vec![] });
         }
         entries
     }
@@ -685,19 +701,32 @@ impl SharedStore {
     pub fn create_child(&mut self, id: &str, doc: &Document) -> Result<String> { self.on_res(id, |s| s.create_child(id, doc)) }
     /// A top-level folder's own row is a folder, never a 正文: it takes no child page this way.
     pub fn can_have_children(&self, id: &str) -> bool { top_of_row(id).is_none() && self.on(id, |s| s.can_have_children(id)).unwrap_or(false) }
+    /// 从模板新建: template `id` copied into `parent` (both in one top-level folder), filled at `now`.
+    pub fn from_template(&mut self, id: &str, parent: Option<&str>, now: u64, zh: bool) -> Result<String> { self.put(parent, |s, parent| s.from_template(id, parent, now, zh)) }
+    /// The templates of the top-level folder a new entry in `parent` goes to, and that folder's key.
+    pub fn templates_for(&self, parent: Option<&str>) -> (Option<String>, Vec<String>) {
+        let key = match parent.and_then(top_of_row) { Some(k) => Some(k.to_string()), None => match parent { Some(p) => self.top_of(p), None => self.active_top() } };
+        let list = self.put(parent, |s, _| Ok(s.templates())).unwrap_or_default();
+        (key, list)
+    }
+    /// The templates folder of the top-level folder `parent` is in (made as `make` if asked).
+    pub fn templates_folder(&self, parent: Option<&str>, make: Option<&str>) -> Result<Option<String>> { self.put(parent, |s, _| s.templates_folder(make)) }
+    /// 存为模板: `id` copied into its own top-level folder's templates folder.
+    pub fn save_as_template(&mut self, id: &str, folder_name: &str) -> Result<String> { self.on_res(id, |s| s.save_as_template(id, folder_name)) }
     pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_board_in(title, board, parent)) }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_table_in(title, base, parent)) }
-    #[cfg(target_family = "wasm")]
-    pub fn create_table_in(&mut self, _title: &str, _base: &crate::table::Base, _parent: Option<&str>) -> Result<String> { anyhow::bail!("unsupported") }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn copy_table_version(&mut self, src: &str, name: &str, title: &str) -> Result<String> { self.on_res(src, |s| s.copy_table_version(src, name, title)) }
-    #[cfg(target_family = "wasm")]
-    pub fn copy_table_version(&mut self, _src: &str, _name: &str, _title: &str) -> Result<String> { anyhow::bail!("unsupported") }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> { self.on_res(id, |s| s.snapshot_table(id, force)) }
-    #[cfg(target_family = "wasm")]
-    pub fn snapshot_table(&self, _id: &str, _force: bool) -> Result<bool> { Ok(false) }
+    /// The 数据表 calls: unsupported in the web build unless the agent panel's server reads table files (`table::sqlite::available`).
+    pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> {
+        anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");
+        self.put(parent, |s, parent| s.create_table_in(title, base, parent))
+    }
+    pub fn copy_table_version(&mut self, src: &str, name: &str, title: &str) -> Result<String> {
+        anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");
+        self.on_res(src, |s| s.copy_table_version(src, name, title))
+    }
+    pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> {
+        if !fdl_core::table::sqlite::available() { return Ok(false) }
+        self.on_res(id, |s| s.snapshot_table(id, force))
+    }
     /// A Markdown file opened where it is: in the top-level folder holding it, else with the
     /// library already keeping it, else kept with the active top-level folder's 本机文件; with
     /// no top-level folder open, in the app's own library for them (#520, `TopFolders::loose`).
@@ -886,5 +915,31 @@ mod tests {
         let again = s.list();
         assert_eq!(again.iter().find(|e| e.top == ka && e.meta.rel == "notes.md").unwrap().id, open);
         assert_eq!(again.iter().find(|e| e.top == kb && e.meta.rel == "notes.md").unwrap().id, other);
+    }
+
+    /// A top-level folder's row sorts by time like any other row (`folder_page::Order::cmp`), so it
+    /// carries the times of what is in it: the newest 修改 / 访问, and the oldest 创建 — which is
+    /// when the folder came to hold anything, and the 创建时间 its own cell shows. An empty folder
+    /// has no time of its own and keeps 0.
+    #[test]
+    fn a_top_row_carries_the_times_of_what_is_in_it() {
+        let dir = |n: &str| { let d = std::env::temp_dir().join(format!("quiet-shared-{n}-{}", uuid::Uuid::new_v4())); fdl_core::vfs::create_dir_all(&d).unwrap(); d };
+        let mut tops = TopFolders::transient();
+        let (ka, kb, kc) = (tops.add(&dir("times-a")).unwrap(), tops.add(&dir("times-b")).unwrap(), tops.add(&dir("times-c")).unwrap());
+        let s = SharedStore::with_top_folders(tops);
+        let entry = |key: &str, id: &str, created: u64, modified: u64, opened: u64| Entry {
+            id: id.into(), meta: Meta { created, modified, opened, ..Default::default() }, title: id.into(), icon: None,
+            body: "".into(), props: None, reminders: vec![], links: vec![], note: None, top: key.into(), tags: vec![], aliases: vec![],
+        };
+        let rows = s.with_top_rows(vec![
+            entry(&ka, "a1", 30, 100, 0), entry(&ka, "a2", 10, 200, 50), entry(&ka, "a3", 0, 0, 0),
+            entry(&kb, "b1", 70, 20, 5),
+        ]);
+        let row = |k: &str| rows.iter().find(|e| e.id == top_row(k)).unwrap();
+        let times = |k: &str| { let m = &row(k).meta; (m.created, m.modified, m.opened) };
+        assert_eq!(times(&ka), (10, 200, 50), "the oldest created, the newest of the other two");
+        assert_eq!(times(&kb), (70, 20, 5));
+        assert_eq!(times(&kc), (0, 0, 0), "an empty folder has no time of its own");
+        assert_eq!((row(&ka).meta.top_order, row(&kc).meta.top_order), (Some(1), Some(3)), "folders.json's order");
     }
 }

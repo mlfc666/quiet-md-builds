@@ -7,7 +7,7 @@ use super::super::{Error, Sha};
 use serde::{Deserialize, Serialize};
 
 /// `Quiet-Protocol` sent with every request.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 3;
 /// The folder format a commit may carry (`store::FORMAT`).
 pub const FORMAT: u32 = 6;
 /// The largest request or response body for one object.
@@ -241,7 +241,7 @@ pub struct Limits {
 }
 
 /// A library: one top-level folder in the cloud.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Library {
     pub id: String,
     pub name: String,
@@ -252,15 +252,85 @@ pub struct Library {
     pub updated: u64,
     pub bytes: u64,
     pub files: u64,
+    /// `x1`: end-to-end encrypted (cloud-e2ee.md); then `name` is empty and `meta` holds it, sealed. Absent: `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    /// An encrypted library made from a plaintext one: when the service let go of the plaintext (§8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plaintext_purged: Option<u64>,
 }
 
+impl Library {
+    pub fn encrypted(&self) -> bool { self.enc.as_deref() == Some(ENC_E2EE) }
+}
+
+/// An end-to-end encrypted library's `enc`.
+pub const ENC_E2EE: &str = "x1";
+
 /// `POST /v1/libraries`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewLibrary {
+    pub name: String,
+    pub format: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<LibraryKey>,
+}
+
+// ---- End-to-end encryption's keys (cloud-e2ee.md §6, §7; cloud/shared/api.ts) ----
+
+/// One record of the account's device list, as the device wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NewLibrary { pub name: String, pub format: u32 }
+pub struct KeyRecord { pub seq: u64, pub body: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyLog { pub records: Vec<KeyRecord> }
+/// The account root key sealed to one recipient (its key fingerprint), per epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBox { pub epoch: u32, pub recipient: String, #[serde(rename = "box")] pub sealed: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBoxes { pub boxes: Vec<KeyBox> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxAt { pub epoch: u32, pub recipient: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutKeyBoxes { pub boxes: Vec<KeyBox>, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub remove: Vec<BoxAt> }
+/// A library's key per epoch, wrapped under the root key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryKey { pub epoch: u32, #[serde(rename = "box")] pub sealed: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryKeys { pub keys: Vec<LibraryKey> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairBox { pub id: String, pub expires: u64 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairBoxes { pub pairings: Vec<PairBox> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairMessage { pub n: u64, pub body: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairMessages { pub messages: Vec<PairMessage> }
+/// `POST /v1/libraries/:id/encrypt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptLibrary {
+    pub expect: Option<Sha>,
+    pub commits: Vec<Sha>,
+    /// When each original came in (ms), for the copies: thinning treats the history as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<u64>,
+    pub meta: String,
+    pub keys: Vec<LibraryKey>,
+}
 
 /// `PATCH /v1/libraries/:id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenameLibrary { pub name: String }
+pub struct RenameLibrary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Libraries { pub libraries: Vec<Library> }
@@ -535,7 +605,36 @@ pub struct Status {
     pub min_app: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
+    /// `selfhost` on a server someone deployed on their own Cloudflare account (cloud-self-host.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerInfo>,
+    /// End-to-end encryption on this service (cloud-e2ee.md §11): `off` (older services say nothing), `opt-in`, `default`.
+    #[serde(default)]
+    pub e2ee: Option<String>,
 }
+
+impl Status {
+    pub fn self_hosted(&self) -> bool { self.mode.as_deref() == Some("selfhost") }
+}
+
+/// A self-hosted server (`Status::server`): the code's version, where files are kept (`do`: Durable
+/// Objects, `r2`), the region its data went to, whether a key is set (`set`, `weak`, `missing`), the space.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo { pub version: String, pub storage: String, pub region: String, pub key: String, pub quota: u64 }
+
+/// `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairSignIn { pub secret: String, pub device_id: String, pub device_name: String, pub platform: String }
+
+/// `POST /v1/pair`: a code for another device, the link carrying it, when it stops working (ms).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCode { pub code: String, pub link: String, pub expires: u64 }
+
+/// `POST /v1/selfhost/key`: the new server key (shown once) and its link.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewKey { pub key: String, pub link: String }
 
 /// A message on `GET /v1/libraries/:id/live` (a WebSocket).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -101,12 +101,45 @@ export interface Session { id: string; kind: "app" | "cli" | "web"; device_name:
 export interface Sessions { sessions: Session[] }
 /** What ending sessions did: how many ended, and whether the asking one was among them. */
 export interface Revoked { revoked: number; current: boolean }
-export interface Library { id: string; name: string; format: number; head: string | null; created: number; updated: number; bytes: number; files: number }
+export interface Library {
+  id: string; name: string; format: number; head: string | null; created: number; updated: number; bytes: number; files: number;
+  /** `none`, or `x1`: end-to-end encrypted (docs/design/cloud-e2ee.md); then `name` is empty and `meta` holds it, sealed. */
+  enc?: string; meta?: string | null;
+  /** An encrypted library made from a plaintext one: when the service let go of the plaintext (§8). */
+  plaintext_purged?: number | null;
+}
 /** `GET /v1/libraries?deleted=1`: libraries deleted in the last 30 days, which can still be brought back. */
 export interface DeletedLibrary extends Library { deleted: number; purge_at: number }
 export interface DeletedLibraries { libraries: DeletedLibrary[] }
-export interface NewLibrary { name: string; format: number }
-export interface RenameLibrary { name: string }
+export interface NewLibrary { name: string; format: number; enc?: string; meta?: string; keys?: LibraryKey[] }
+
+// ---- End-to-end encryption (docs/design/cloud-e2ee.md §6, §7): what the devices keep here, sealed or signed ----
+
+/** One record of the account's device list, as the device wrote it. */
+export interface KeyRecord { seq: number; body: string }
+/** `GET /v1/keys/log?after=n`. */
+export interface KeyLog { records: KeyRecord[] }
+/** `POST /v1/keys/log`: appended only right after the last (`seq` = last + 1), else 409 `head_moved`. */
+export type AppendKey = KeyRecord;
+/** The account root key sealed to one recipient (its key fingerprint), per epoch. */
+export interface KeyBox { epoch: number; recipient: string; box: string }
+/** `GET /v1/keys/boxes`; `PUT` stores `boxes` and removes `remove`. */
+export interface KeyBoxes { boxes: KeyBox[] }
+export interface PutKeyBoxes { boxes: KeyBox[]; remove?: { epoch: number; recipient: string }[] }
+/** A library's key per epoch, wrapped under the root key. `GET / PUT /v1/libraries/:id/keys`. */
+export interface LibraryKey { epoch: number; box: string }
+export interface LibraryKeys { keys: LibraryKey[] }
+/** `POST /v1/keys/pair`: a mailbox two devices pair through (§6.3), for ten minutes. */
+export interface PairBox { id: string; expires: number }
+/** `GET /v1/keys/pair`: the account's pairings still open, newest first. */
+export interface PairBoxes { pairings: PairBox[] }
+/** `PUT /v1/keys/pair/:id`: one message; `GET /v1/keys/pair/:id?after=n`: those after the nth. */
+export interface PairMessage { n: number; body: string }
+export interface PairMessages { messages: PairMessage[] }
+/** `POST /v1/libraries/:id/encrypt`: a plaintext library's head swapped for its encrypted copy (§8). */
+/** `POST /v1/libraries/:id/encrypt`: the history copied encrypted (`commits`, oldest first, each with its original's `times`), the head swapped in one step. */
+export interface EncryptLibrary { expect: string | null; commits?: string[]; commit?: string; times?: number[]; meta: string; keys: LibraryKey[] }
+export interface RenameLibrary { name?: string; meta?: string }
 export interface Libraries { libraries: Library[] }
 export interface Head { commit: string | null; seq: number }
 export interface MoveHead { expect: string | null; commit: string }
@@ -158,7 +191,19 @@ export interface Export {
 export interface Exports { exports: Export[] }
 export interface Shas { shas: string[] }
 export interface Missing { missing: string[] }
-export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null }
+/** `mode` and `server` only on a self-hosted server (docs/design/cloud-self-host.md). */
+export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null; mode?: "selfhost"; server?: ServerInfo; /** End-to-end encryption here (cloud-e2ee.md §11): "default" makes new folders encrypted and moves the old ones over. */ e2ee: "off" | "opt-in" | "default" }
+/**
+ * A self-hosted server: the code's version, where files are kept (`do`: Durable Objects, `r2`), the region its
+ * data was placed in, whether a usable key is set (`weak`: QUIET_KEY under 16 characters), the space allowed.
+ */
+export interface ServerInfo { version: string; storage: "do" | "r2"; region: string; key: "set" | "weak" | "missing"; quota: number }
+/** `POST /v1/auth/pair` (self-hosted): the server key or a one-time pairing code (`qp_…`), for a session like a sign-in's. */
+export interface PairSignIn { secret: string; device_id: string; device_name: string; platform: string }
+/** `POST /v1/pair`: a pairing code for another device, the link that carries it, when it stops working. */
+export interface PairCode { code: string; link: string; expires: number }
+/** `POST /v1/selfhost/key`: the server's new key (shown once) and the link that carries it. */
+export interface NewKey { key: string; link: string }
 export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" } | { type: "peers"; devices: number };
 /**
  * A device that opens the live feed with `?caps=changes` gets another device's

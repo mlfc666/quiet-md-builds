@@ -10,8 +10,10 @@
 //! computer, the cloud.
 
 pub mod conflict;
+pub mod e2ee;
 pub mod email;
 pub mod mobile;
+pub mod own;
 pub mod page;
 pub mod sidebar;
 pub mod space;
@@ -70,6 +72,16 @@ pub enum Act {
     /// A synced folder's ⋯ › 镜像到 Git 仓库… (desktop): its form under the row.
     #[cfg_attr(any(target_family = "wasm", target_os = "ios", target_os = "android"), allow(dead_code))]
     Mirror(String),
+    /// End-to-end encryption: 允许, the digits, a QR code, the reminder (设置 › 同步 › 端到端加密).
+    E2ee(super::E2eeAct),
+    /// 导出恢复码: the recovery words in a dialog, to copy.
+    Recovery,
+    /// 扫码加入 (phones): the camera, then the code joins (`crate::cloud::scan_pair`).
+    ScanPair,
+    /// 用恢复码找回…: its dialog, the words to type.
+    RecoverWords,
+    /// 恢复密码: its dialog, to turn it on or change it.
+    SetPassword,
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
     /// Pack every folder in the cloud into a zip (true: with version history).
@@ -98,6 +110,31 @@ pub enum Act {
     Reveal(String, String),
     /// Get the new version of Quiet.
     Update,
+    /// Sync with Quiet's service (its account).
+    UseOfficial,
+    /// Sync with a server of one's own: the one connected before, or connecting to or deploying one.
+    UseOwn,
+    /// Connect with the link in the box.
+    Connect,
+    /// Connect with this link (one offered from outside, the person said yes).
+    ConnectTo(String),
+    /// 部署到 Cloudflare: its token page opened, the token then taken off the clipboard (own::watch).
+    StartDeploy,
+    /// Cloudflare's page that makes a token with the permissions deploying needs (opened again).
+    OpenTokenPage,
+    /// 已经有服务器？: the box for a connection link.
+    ShowConnect,
+    /// 使用自己的域名…: the box for the server's address.
+    ShowDomain,
+    /// Deploy with the token (and domain) in the boxes.
+    Deploy,
+    /// A one-time link and QR code for another device.
+    PairDevice,
+    /// Ask, then make a new server key.
+    RotateKey,
+    UpgradeServer,
+    /// Close a link shown or a failure.
+    DismissSetup,
     /// To one of 设置 › 同步's pages, or back to its home (None).
     Go(Option<page::Sub>),
     /// Open or close one of the home's folded rows.
@@ -158,6 +195,7 @@ pub fn error_text(e: &fdl_core::remote::Error) -> String {
         E::Quota(_) => tr("云端空间不够了。", "Your cloud storage is full."),
         E::Upgrade => tr("请更新 Quiet 后继续同步。", "Update Quiet to keep syncing."),
         E::Local(_) => tr("这台设备上的文件读写失败。", "Files on this device couldn’t be read or written."),
+        E::Locked(_) => tr("这个文件夹已端到端加密，先在这台设备上解锁。", "This folder is end-to-end encrypted. Unlock it on this device first."),
         E::Rejected | E::Other(_) => tr("云端出了点问题，稍后再试。", "Something went wrong in the cloud. Try again later."),
     }.to_string()
 }
@@ -168,6 +206,7 @@ pub fn state_line(f: &FolderSync) -> String {
         SyncState::Off => tr("只在这台电脑上", "Only on this computer").to_string(),
         SyncState::Synced { at } => crate::localized_format!("已同步 · {}", "Synced · {}", ago(*at)),
         SyncState::Syncing { phase: Phase::Checking, .. } => tr("正在检查…", "Checking…").to_string(),
+        SyncState::Syncing { phase: Phase::Encrypting, done, total, .. } => crate::localized_format!("正在加密… {}%", "Encrypting… {}%", (*done * 100 / (*total).max(1)).min(99)),
         // Changes seen, how many not yet counted: no "0 of 0".
         SyncState::Syncing { phase: Phase::Uploading | Phase::FirstUpload, total: 0, bytes: None, .. } => tr("正在上传…", "Uploading…").to_string(),
         SyncState::Syncing { phase, done, total, bytes } => {
@@ -192,6 +231,7 @@ pub fn state_line(f: &FolderSync) -> String {
 /// The share of a first upload or download done, while one runs (None otherwise).
 pub fn progress(state: &SyncState) -> Option<f32> {
     match state {
+        SyncState::Syncing { phase: Phase::Encrypting, done, total, .. } => Some(*done as f32 / (*total).max(1) as f32),
         SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, done, total, bytes } => Some(match bytes { Some((a, b)) => *a as f32 / (*b).max(1) as f32, None => *done as f32 / (*total).max(1) as f32 }),
         SyncState::Paused { done, total } => Some(*done as f32 / (*total).max(1) as f32),
         _ => None,
@@ -229,6 +269,10 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
                 _ => crate::localized_count!(files.len(), "{} 个文件的名字在这台电脑上不能用，没有下载。在另一台电脑上给它们改个名字就好。", "{} file has a name this computer can’t use, so it wasn’t downloaded. Rename it on the other computer.", "{} files have names this computer can’t use, so they weren’t downloaded. Rename them on the other computer.", files.len()),
             },
             vec![again()],
+        ),
+        Reason::Locked => (
+            tr("这个文件夹已端到端加密。和另一台设备配对，或输入恢复码，就能在这台设备上同步。", "This folder is end-to-end encrypted. Pair this device with another one, or enter your recovery code, to sync it here.").to_string(),
+            vec![fix(tr("输入恢复码…", "Enter Recovery Code…"), Act::RecoverWords, true), again()],
         ),
         Reason::SignIn => (
             tr("登录已过期。改动先保存在这台电脑上，重新登录后自动补传。", "Your sign-in has expired. Changes stay on this computer and upload once you sign in again.").to_string(),
@@ -331,6 +375,11 @@ impl Workspace {
                 self.find_unused_for_space(cx)
             }
             Act::Ask(a) => self.confirm = Some(crate::app::Confirm::Space(a)),
+            Act::E2ee(a) => Cloud::e2ee(a, cx),
+            Act::ScanPair => crate::cloud::scan_pair(cx),
+            Act::RecoverWords => self.open_e2ee_form(e2ee::FormKind::Words, window, cx),
+            Act::SetPassword => self.open_e2ee_form(e2ee::FormKind::SetPassword, window, cx),
+            Act::Recovery => self.confirm = Some(crate::app::Confirm::Space(space::Ask::NewRecovery)),
             Act::Menu { id, at, items, danger } => {
                 if self.pref_menu.as_ref().is_some_and(|m| m.id() == &id) { self.pref_menu = None } else {
                     self.pref_anchors.borrow_mut().insert(id.clone(), at);
@@ -414,6 +463,36 @@ impl Workspace {
             Act::RemoveFromCloud(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFromCloud(key, name)),
             Act::RemoveHere(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFolder(key, name)),
             Act::Pause(key, paused) => Cloud::pause(&key, paused, cx),
+            Act::UseOfficial => Cloud::use_official(cx),
+            Act::UseOwn => {
+                Cloud::use_own(cx);
+                // A connection link copied before choosing this is offered straight away (not on a phone: iOS asks
+                // 允许粘贴 for any read the person didn't start with 粘贴; the link goes in the field there).
+                if !cfg!(mobile) && crate::cloud::selfhost_entries() && Cloud::status(cx).server.is_none() && let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
+                    && fdl_core::remote::cloud::local::Connection::parse(t.trim()).is_some() { Cloud::offer(t.trim(), cx) }
+            }
+            Act::ShowConnect => { own::open(own::Input::Connect, cx); cx.notify() }
+            Act::ShowDomain => { own::open(own::Input::Domain, cx); cx.notify() }
+            #[cfg(not(target_family = "wasm"))]
+            Act::StartDeploy => {
+                let url = fdl_core::remote::cloud::deploy::token_page();
+                if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
+                Cloud::await_token(cx);
+                own::watch(cx);
+            }
+            #[cfg(target_family = "wasm")]
+            Act::StartDeploy => {}
+            Act::Connect => { let t = own::text(own::Input::Connect, cx); if !t.trim().is_empty() { Cloud::connect(&t, cx) } }
+            Act::ConnectTo(link) => Cloud::connect(&link, cx),
+            #[cfg(not(target_family = "wasm"))]
+            Act::OpenTokenPage => { let url = fdl_core::remote::cloud::deploy::token_page(); if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) } }
+            #[cfg(target_family = "wasm")]
+            Act::OpenTokenPage => {}
+            Act::Deploy => { let (t, d) = (own::text(own::Input::Token, cx), own::text(own::Input::Domain, cx)); if !t.trim().is_empty() { Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx); own::clear(own::Input::Token, cx) } }
+            Act::PairDevice => Cloud::pair_device(cx),
+            Act::RotateKey => self.confirm = Some(crate::app::Confirm::RotateKey),
+            Act::UpgradeServer => Cloud::upgrade_server(cx),
+            Act::DismissSetup => Cloud::dismiss_setup(cx),
             Act::SyncNow(key) => Cloud::sync_now(Some(&key), cx),
             Act::Merge(key) => Cloud::merge_first(&key, cx),
             Act::Go(sub) => {
