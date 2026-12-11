@@ -257,18 +257,33 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
    落地：api 的 `GOOGLE_CLIENT_IDS` 写两个 id（逗号分隔）；web 的 `GOOGLE_WEB_CLIENT_ID` 写 Web 客户端 id；`npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env staging`（prod 同理），然后重新部署。
 
 
-### 4.5 Sign in with Apple（iPhone、iPad）
+### 4.5 Sign in with Apple（iPhone、iPad、网页、电脑）
 
 App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in with Apple。服务端在 `cloud/api/src/apple.ts`，接口 `POST /v1/auth/apple`，body `{ identity_token, authorization_code?, nonce, name?, device_id, device_name, platform }`，返回和 `/v1/auth/google` 一样的 `SignedIn`。
 
-- **校验**：Apple JWKS（`https://appleid.apple.com/auth/keys`），`iss` = `https://appleid.apple.com`，`aud` 是 `APPLE_CLIENT_IDS` 之一（现在只有 bundle id `com.s1dashu.quietmd`，以后网页登录要加 Services ID）；客户端发 nonce 原文，token 里的 `nonce` 是它的 SHA-256（hex），对不上就拒。身份写进 `identities`，`provider = 'apple'`，`subject` = Apple 的 `sub`。
+- **校验**：Apple JWKS（`https://appleid.apple.com/auth/keys`），`iss` = `https://appleid.apple.com`，`aud` 是 `APPLE_CLIENT_IDS` 之一（bundle id `com.s1dashu.quietmd` 和网页的 Services ID `com.s1dashu.quietmd.web`）；客户端发 nonce 原文，token 里的 `nonce` 是它的 SHA-256（hex），对不上就拒。身份写进 `identities`，`provider = 'apple'`，`subject` = Apple 的 `sub`。
 - **和已有账号合并**：新身份的邮箱经提供方确认时（Google 一律要求 `email_verified`；Apple 要 `email_verified` 且不是 `@privaterelay.appleid.com` 转发地址），并入已有同邮箱的账号，否则另建账号。只并入**还没有同一提供方身份**的账号：回收再分配的邮箱不会接管别人的账号。Apple 的资料（转发地址、只给一次的名字）不覆盖账号已有的邮箱、名字、头像；Google 的照旧覆盖。
 - **封闭测试**：新账号同样要在白名单里；转发地址的人要按转发地址加（或加 `@privaterelay.appleid.com` 放行所有转发地址）。**App Store 审核员用自己的 Apple ID 登录，送审前必须放行**（白名单加审核员要用的地址，或审核期间对 `@privaterelay.appleid.com` 放行）。
 - **授权码换 refresh token**：用 `.p8` 签 ES256 的 client secret（`iss` 团队 id、`sub` client id、`aud` `https://appleid.apple.com`、5 分钟有效，`kid` 为 key id），调 `https://appleid.apple.com/auth/token`。refresh token 用 AES-GCM 加密存 `apple_tokens`（迁移 0004），密钥由 `.p8` 经 HKDF 派生：换了 `.p8`，旧 token 解不开，那些账号删除时的撤销跳过并记日志。换码失败不影响登录。
 - **删除账号**：`deleteAccount` 先对每个 Apple 身份调 `https://appleid.apple.com/auth/revoke`（`token_type_hint=refresh_token`），再删 `apple_tokens`、照常清除（审核 5.1.1(v)）。失败只记日志，不挡删除。
 - **密钥**（wrangler secret，api Worker，staging/prod 各一份）：`APPLE_P8`（.p8 文件全文；也认 `\n` 转义、钥匙串 `security -w` 输出的十六进制和去掉首尾行的正文）、`APPLE_KEY_ID`、`APPLE_TEAM_ID`。没配时校验和登录照常，换码和撤销跳过（日志 `apple: no .p8 key …`）。2026-12-04 已配：key id `4K785M39F5`，团队 `9UXM7M6CX5`，staging 和 prod 都有；.p8 备份在本机钥匙串 `quiet-apple-siwa-p8`。自检：用它签的 client secret 拿假授权码调 `/auth/token`，回 `invalid_grant`（码无效）而不是 `invalid_client`，说明密钥被 Apple 认可。
 - **staging 测试登录**：和 Google 一样，`identity_token` 为 `test:<TEST_AUTH_SECRET>:<email>` 时跳过 Apple 校验（只在 staging/dev），邮箱视为已确认。
+- **网页和电脑**（2026-12-05）：Services ID `com.s1dashu.quietmd.web`（Apple 开发者后台的 “Quiet Web”，绑主 App ID，域名 `app.quiet.md`、`staging.app.quiet.md`，回调 `https://<域名>/auth/apple/callback`；Apple 只回调 https 地址）。web Worker 的 `APPLE_SERVICES_ID` 配上它才显示「通过 Apple 登录」。流程：`GET /auth/apple` 记下 state、nonce 和用途（`__Host-quiet_apple` cookie），跳到 Apple（`response_mode=form_post`）；Apple 从它自己的站点 POST 回 `/auth/apple/callback`，这个请求不带本站的 SameSite cookie，所以只把回答存进 `__Host-quiet_apple_answer` cookie、303 到 `/auth/apple/finish`（顶层 GET，带得上 cookie），在那里核对 state 再登录。电脑上的 App 打开 `/auth/apple?desktop=<端口>&state=…&nonce_hash=…`（`signin::begin_apple`），finish 把 id token 和授权码交回 `http://127.0.0.1:<端口>/apple`，App 自己带 nonce 原文去换会话；nonce 原文不出 App。
+- **登录方式（账号关联）**：设置 › 同步 › 登录方式列出账号的 Google 和 Apple，各自添加或移除（不能移除最后一个）。`GET /v1/me` 带 `sign_ins`；`POST /v1/me/sign-ins`（body 同登录，去掉设备字段，带 `provider`）加一个：这个身份已属于另一个账号时，那个账号**没有文件夹、没用空间**就并过来（它的身份和 Apple token 移到这里，会话作废，账号标删除；两边都有的同类身份保留这边的），有文件夹就拒（`LINK_IN_USE`）；这个账号已有另一个同类身份也拒（`LINK_HAS_ONE`）。`DELETE /v1/me/sign-ins/:provider` 去掉一个，Apple 的同时去 Apple 撤销授权。网页上添加走 `/auth/google?link=1`、`/auth/apple?link=1`，回到 `/?settings=sync&linked=<provider>` 或 `&link_error=<in_use|has_one|signed_out|failed|cancelled>`。审计记 `link`、`unlink`。
 - **iOS 的 Google 登录**：iOS 专用 Google OAuth 客户端建好后，把它的 client id 追加进三个环境的 `GOOGLE_CLIENT_IDS`（逗号分隔）再部署 api。
+
+### 4.6 邮箱验证码登录（四端，2026-12-05）
+
+服务端在 `cloud/api/src/email.ts`。`POST /v1/auth/email/start` `{ email }` 发码，`POST /v1/auth/email/verify` `{ email, code, device_id, device_name, platform }` 换会话（返回和 Google 一样的 `SignedIn`）。
+
+- **发信**：Cloudflare Email Service（Workers Paid 才能发给任意收件人），api Worker 的 `send_email` 绑定 `EMAIL`，发件人 `EMAIL_FROM` = `no-reply@quiet.md`（绑定里 `allowed_sender_addresses` 只放这一个）。quiet.md 用 `wrangler email sending enable quiet.md` 开通，Cloudflare 自动建好记录：`cf-bounce.quiet.md` 的 MX 和 SPF（`include:_spf.mx.cloudflare.net`）、`cf-bounce._domainkey.quiet.md` 的 DKIM、`_dmarc.quiet.md` 的 `p=reject`。Gmail 实测 SPF、DKIM（d=quiet.md）、DMARC 都 PASS，3 秒进收件箱。每月 3000 封免费，之后每千封 $0.35。
+- **邮件**：中文在上、英文在下，验证码也放进标题（手机通知里直接看到），纯文本和 HTML 两份，没有图片和追踪。
+- **验证码**：6 位数字，均匀随机；只存 HMAC-SHA256（密钥是 wrangler secret `EMAIL_CODE_SECRET`，staging/prod 各一份，丢了重设即可，只会让没用的码失效），表 `email_codes`（迁移 0005），每个邮箱最多一条，再要一次就替换。10 分钟过期；5 次机会，每次先原子地扣次数再比对，所以并发猜也超不过 5 次；比对用 `timingSafeEqual`；对的那次用 `DELETE … RETURNING` 删掉，同一个码并发提交只有一个能换到会话。全角数字、空格、横线按同一个码处理。
+- **限流**：沿用每 IP 每分钟 20 次登录（`auth_per_ip_per_minute`），另加：同一邮箱 60 秒内只发一次（回 429 和 `retry_after`）、每小时 5 次；同一 IP 每小时 10 次发码。都在 `Limiter` Durable Object 里，按哈希命名，不存原文。
+- **防枚举**：发码接口不查账号，对任何邮箱都发同样的邮件、回同样的 `{ sent, resend_after, expires_in }`；码不对和没码可验也回同样的话（`EMAIL_CODE_WRONG` / `EMAIL_CODE_EXPIRED`，客户端按这两句话分辨「再输一次」和「重新发送」）。封闭测试（staging）和账号已在删除，只在验对之后才说，只有邮箱主人看得到。
+- **账号合并**：身份写进 `identities`，`provider = 'email'`，`subject` = 小写邮箱。验对的邮箱算经过确认，和 Google、Apple 一样并入同邮箱、还没有邮箱身份的账号；反过来，先用邮箱建的账号，之后用同邮箱的 Google 登录也并进来。登录方式里能添加（发码到要加的地址，验对即加，`LinkSignIn` 的 `{ provider: "email", email, code }`）和移除。
+- **客户端**：桌面和 iOS 的设置 › 同步有「用邮箱登录」，对话框（`src/cloud/ui/email.rs`）两步：邮箱 → 验证码，验证码框只收数字（全角转半角，粘贴整段邮件文字也只留数字），满 6 位自动提交，错了清空重输，「N 秒后可重新发送」倒数；iOS 登录页同样的输入框代替三个按钮，键盘升起时整页上移。网页走 web Worker 的 `/auth/email` 两页表单（`autocomplete="one-time-code"`，无脚本），添加走 `/auth/email?link=1`。CLI：`quiet sync login --email [ADDRESS]`，在终端里输码；没有终端（脚本、`quiet mcp`）时只发码，之后 `--code CODE` 登录。网页的注销要求重新登录时，按账号已有的登录方式去 Google、Apple 或邮箱。
+- **没配好时**：没有 `EMAIL` 绑定、`EMAIL_FROM` 或 `EMAIL_CODE_SECRET`（dev 有固定密钥）时两个接口回 `unavailable`，其余照常；自部署不开通 Email Service 也不受影响。
 
 ---
 
@@ -297,6 +312,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
   - 1 年以上，每天留一个。
 
   稀疏化在每日 GC 的第一步做（Account DO 的闹钟逐个调 `Library.thin`）：被稀疏掉的提交从日志里移除，`file_versions` 里对应的行一并删除，它们独有的对象交给 GC。按服务端写入时间（`log.at`）分桶，head 永远保留。以后不同 plan 可以有不同的保留期。
+- **删掉的文件只留 30 天**（`KEEP_DELETED`）：上面留下的旧提交只替还在的文件存旧版本。GC 先从「近期提交」（head、30 天内的每次提交、30 天前最近的一次）记下所有出现过的路径（`gc_live`），再标记更早的提交时，路径不在其中的文件（30 天前就删了）不标记；同样内容别处还用着就照样留着。这些路径在 `file_versions` 里的行一并删掉（只删到本次开始时的 head，之后重建的同名文件不受影响），导出历史时跳过。按服务端时间（`log.at`）算，不信客户端的提交时间；也不靠 `file_versions` 里的删除行（稀疏化可能把它删掉）。旧提交的 tree 保留，只是缺了这些文件的内容。
 - **恢复**：
   - 恢复单个文件：客户端把旧 blob 写回去，当作一次普通修改（可撤销）；
   - 恢复整个库：`/restore` 写一个以旧 tree 为内容的新提交，不改写历史。
@@ -348,7 +364,9 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 
 - 实现 `SyncRemote`，只依赖已有的 `Http` trait：桌面用 `CurlHttp`，iOS 用 NSURLSession，网页用 `fetch`。
 - 对象缓存：本机应用数据 `quiet-md/cloud/<user>/objects/`，存 tree 和 commit，blob 不缓存（磁盘上就有）。比较两次提交时只读不同的子树。
-- 下载并发 8 路，小对象用 `/objects/batch` 打包取。
+- 下载并发 8 路，小对象用 `/objects/batch` 打包取（`client::PARALLEL`：电脑 8 路，手机 4 路；引擎每批电脑最多 256 个文件、32 MB，手机 200 个、16 MB，网页 192 个、12 MB，内存按批封顶）。服务端每个请求是独立的 Worker 调用，R2 读写一次只能 6 个，一个请求 32 个对象约 1 秒、跟字节数关系不大，所以快靠多个请求并行（2026-12-08 staging 实测：8 路约快 7 倍）。首次下载批与批流水线：引擎拿到一批就告诉远端下一批是哪些（`SyncRemote::prefetch`），云端在自己的线程里用一份客户端副本（同一个暂停开关）先取，写当前批的同时下一批在路上，下一次 `blobs` 直接用这份回答，缺的再补取；网页没有线程，由脚本预取（下面 §12.1），这一步有预取内容时引擎不另取。
+- 首次上传的 `/objects/upload` 也并行（`client::UPLOAD_PARALLEL`：电脑 8 路，手机 3 路，网页 1 路）：每个 40 个对象、约 4 MB，带 head 的最后一批（树和提交）等前面的全部存好才发；一个请求失败就不再开新的，已经在跑的跑完，整次推送报错，下次同步只传缺的；暂停时进行中的请求立刻放弃。进度在主线程上汇总（已完成的加上各个进行中请求已发出的字节），只进不退。
+- 推送时一次多个文件（首次上传每批 500 个）的合并基准只做有序落盘（`Flush::Ordered`），不逐个 F_FULLFSYNC（原来每个文件两次，1000 个文件要 4–20 秒，期间空闲的连接还会被断开）；随后 `State` 的保存做一次完整落盘。万一断电丢了某个基准，用到时从云端取回（`base_blob`）。单个文件的编辑照旧完整落盘。
 - **每次同步的请求**：
   - 同步一开始用 `/changes {from: 上次同步到的提交}` 问 head，顺便拿到变化、新 tree 和小文件内容；head 没动时它和 `GET head` 一样只是一个请求，动了就省掉后面所有的取对象。`changed()` 和 `blob()` 先用这次拿到的。
   - 本机刚编辑过（文件监听触发、没有待拉的推送）时用 `local::sync_edit`：直接假定 head 还在上次同步的位置，一个 `/commit` 推上去。假定错了，服务端 409 附上当前 head，引擎照常重试一轮（`/changes` 拉、合并、再 `/commit`）；什么都没推时假定没被检验过，就再问一次 head 照常同步。所以假定只省请求，不会漏掉别处的修改。
@@ -386,12 +404,33 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 - 读到就删、不给人处理的记录：`.quiet/format.json`（合并自己会好）；`theirs_device_id` 是本设备的（自己和自己，2026-12-05 之前的版本在提交回答丢了时会生成）；本设备自己的元数据分片。本设备的 id 取 `<app data>/cloud/*/config.json` 里的 `device_id`。新的记录里对方设备取 head 那个提交的作者（id 和名字），是本设备就不记。
 - 两台设备各有一条，方向相反：发现冲突的那台（先拉后推的一方）主文件留本机版本，记录里是对方的；它的提交说明带 `Quiet-Kept-Mine: <路径>` 尾注（`engine::KEPT_MINE`）。另一台拉到这条提交时，若那个文件它刚推过（`State.mine` 记着推之前的底和推上去的 sha）且被盖掉，就用「推之前的底 / 收到的 / 自己推的」三方合并，把自己被换掉的那几块记成 `reverse: true` 的记录：提示条写「这里换成了 <设备> 的修改」，按钮「知道了 / 恢复我的 / 都保留」，折叠里是自己的版本。`apply` 不变（Mine 不动文件，Theirs 换回自己的，Both 两份都留）。先后改、没有冲突时不记。
 
+- **找得到、处理得了**（2026-12-09，用户：「这种情况怎么解决冲突呢？」）：设置 › 同步 文件夹行的「有冲突 · N 处改动待确认」可以点（⋯ 里第一项「查看冲突」也是），只有一篇时直接打开它并滚到提示条（`Editor::reveal_first_cloud_bar`），多篇时进「待确认的改动」页：按文件夹列出每条记录（文档名、所在子文件夹、哪台设备改的、什么时候、几处），「打开」是首选，旁边是提示条的三个选择（反向的是「知道了 / 恢复我的 / 都保留」），不打开也能处理（`conflict::settle`）。侧栏里有记录的文档行尾有一个 warning 色的点（和同步状态同一个 token），悬停写「有改动待确认」。
+- **记录对不上文件时**：列表用 `conflict::pending` 读，文件不在原路径时，文件夹里恰好有一个同名文件就跟过去（Quiet 之外移动的；Quiet 里改名本来就走 `conflict::rename`），记录改写到新路径；找不到就标 `gone`，只给「用 <设备> 的恢复」（把对方的整份写回原路径）和「不用了」（删记录）。`settle` 对 gone 的记录：Theirs / Both 写回对方的版本，Mine 只删记录，不会点了没反应或报错。
+- **CLI**：`quiet sync conflicts [FOLDER] [--json]` 列出，`quiet sync resolve DOC --keep mine|theirs|both` 处理一篇的全部记录，和应用读写同一份记录。网页和手机用同一套设置页和 `settle`。
+
+### 6.5.1 什么时候才算冲突：其余一律后写覆盖（2026-12-10，0.2.6）
+
+用户原话（要点）：「一台机器开两个实例改同一个文档，就相当于一个用户连续操作，后面的肯定覆盖前面的。不同设备也是一个逻辑……唯一的冲突情况是断网：A 断网期间做了大量修改，B 也做了大量修改，这时才算冲突。除此之外都应该跟随最新状态。」
+
+- **起因**（用户在 sida-m5-pro 上同时开着正式版和「0.2.6 审核」预览，预览的云状态在 `QUIET_CLOUD_HOME` 里，算另一台设备）：两个应用同步的是**同一个本地文件夹**，各记各的「上次同步到哪」（`engine::State`）。一个应用改完推上去，另一个应用的同步底还停在更早的版本，可磁盘上的文件已经是新的了。之后在新文件上再改一次，这次修改本来就包含了前一次（因果上 B 已含 A），三方合并却拿旧底去比：「底→云端」和「底→磁盘」都改了同一段，于是判成并发冲突，标题上那条是同一段被再次改过后找不到原位置的。
+- **规则**（`engine::later`，`Options::other` 设了才用，即只有云同步；GitHub 同步照旧写冲突副本）：
+  - 快进（云端没变或本机没变）照旧，不经过合并。
+  - 两边都改了同一块：**后写的胜**，不弹提示条。比较本机文件的修改时间和云端 head 提交的时间（`Other.time`）。本机的晚，就留本机的块、推上去，不带 `Quiet-Kept-Mine`，对方不会收到反向记录；云端的晚，就用云端的块（`merge(base, theirs, ours)`），本机其余不冲突的修改照样合进去。
+  - 被覆盖的那份进本机的版本历史（对象库），可以找回：本机输了就在写入前把本机内容提交一次（`objects::before_sync`）；云端输了就先把云端那份记成一个 `Quiet-Sync` 提交、再提交本机的（`objects::lost_to_sync`），历史里能看到对方那份。普通的「拉取覆盖本机文件」写入前也先提交一次本机内容，所以 60 秒提交节奏里还没成提交的本机保存也不会丢。
+  - **只有离线分叉、两边都改了很多**才进冲突流程（写记录、显示提示条），而且只在真正同块冲突的地方提示：
+    - 离线：上次同步失败（`Error::Offline`）以来已经超过 `OFFLINE_MS` = 5 分钟（`State.offline_since`），或者这次本机所有改动里最早的那个文件，已经等了 5 分钟以上没同步出去（在线时保存后几秒就会同步）。
+    - 改了很多：两边相对于底各自改了至少 `MANY_BLOCKS` = 3 个块（`merge::changed`，标题/图标/封面算 1 个；不是文档的文件一律算多）。
+  - **同一台电脑上的两个应用**（head 提交的设备名和本机相同，或设备 id 相同：正式版和预览、CLI）：任何情况都不弹，一律后写覆盖。设备名重名的不同电脑也会被这样当成一台，代价可接受。
+  - 编辑器保存时遇到「保存期间被外部改了」（`Store::merge_outside`）：外部是不认识的程序（另一个 Quiet、别的编辑器，`另一个程序`）时同样后写覆盖，这次保存胜出，磁盘上原来那份记成一个版本；外部是认得出的 Agent（CLI/MCP 记了自己的名字）时照旧显示提示条，让人决定。
+- **旧记录**：0.2.6 之前留下的、对方是本机设备名的记录（不是 `outside`）读到就删（`conflict::moot`），文件里已经是本机的版本。
+- **文案**：提示条的块找不到原位置时（`Bar::stale`），不再加「（那一段后来又改过，原来的位置找不到了）」，整条改成说整篇文档：「这篇文档有一处在 <设备> 上也改过」（反向：「这篇文档有一处换成了 <设备> 的修改」；外部程序：「<程序> 也改了这篇文档的一处」）。
+
 ### 6.6 冲突情形全表
 
 | 情形 | 处理 |
 |---|---|
 | 两边改了同一文档的不同块 | 按块自动合并 |
-| 两边改了同一块，改法不同 | 先合并的一方保留自己的，对方版本进冲突记录；被换掉的一方收到反向记录（6.5）。两边都显示提示条 |
+| 两边改了同一块，改法不同 | 在线（或同一台电脑上的两个应用）：后写的胜，另一份进版本历史，不弹提示条（6.5.1）。离线分叉、两边各改了 3 块以上：先合并的一方保留自己的，对方版本进冲突记录；被换掉的一方收到反向记录（6.5），两边都显示提示条 |
 | 两边改成了一样的内容 | 视为没有冲突 |
 | 一边改了，另一边删了 | 改的一方胜出，文件回来；删除记录进回收站，可以再删 |
 | 两边都删了 | 删除 |
@@ -413,11 +452,27 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 
 ---
 
+### 打开同步时认文件夹（`local::turn_on` / `recognize`，2026-12-09）
+
+打开同步时不让用户判断「是不是云端那个」，由客户端自己认。这台电脑上没有其他文件夹在同步的云端文件夹里，按顺序找：
+
+1. 以前在这台电脑上和哪个库同步过（`former`，或者退出登录后还留着的同步状态）：连回那个库，合到一起。
+2. 文件夹里除了 `.quiet/` 什么都没有，云端有同名的：就是它。
+3. 标记一样：本机 `.quiet/format.json` 里的 `id` 和某个云端库的标记文件里的 `id` 相同，说明在这台或别的电脑上同步过（换电脑、预览算另一台设备都是这种）。不看名字，同名的先查，最多查 12 个库，每个读一次 tree。
+4. 内容基本一样：同名的云端库里，路径和内容（按 git blob 哈希比，大小不同直接算不同，超过 32 MB 的只比大小）都相同的文件，至少占文件多的那一边的 60%，并且至少 3 个（两边都不到 3 个时要全部相同）。复制出来的文件夹、换电脑重建的都能认出来。两个只是都带着开始指南的新文件夹，或者一个只是另一个的一部分，认不出来。阈值按「宁可多建一个，不要错合」定，错合了也能用「和云端那个分开」挽回。
+5. 都不是：新建库。云端有同名的就叫「<名> (2)」「<名> (3)」…，本机文件夹名不变。
+
+1 到 4 都按合并处理（`merge = true`）：两边的文件合到一起，冲突照常记录，不再问。结果用一条提示说一次：「已接上云端的「X」，两边的文件合到了一起」，或者「云端已有另一个「X」，这个文件夹作为「X (2)」上传」。
+
+认错了可以挽回：已同步文件夹的 ⋯ 里有「和云端那个分开…」。确认后这个文件夹停止同步，再作为新库重新上传（`turn_on(Some(""))`），云端原来那个不动。之前合进来的文件两边都还在，多余的自己删。新建成「X (2)」的，以后不会自动并回去。
+
+同一套规则也用来显示（`local::pair`）：设置 › 同步里，没同步的本机文件夹和云端没人同步的库两两配对，每个库最多配一个文件夹，标记相同优先于内容相同。配上的只列一行（本机那行，状态「云端有，未同步」），点「同步」用 `turn_on(Some("+<库 id>"))` 直接接上并合并；「云端还有 N 个文件夹」只列没配上的。CLI 的 `quiet sync status` 暂不配对。
+
 ## 7. 桌面端界面（`src/cloud/ui`）
 
 - **状态模型**（运行时和界面之间的契约）：`CloudStatus { account: Option<Account>, folders: Vec<FolderSync { key, library_id, state: Synced{at} | Syncing{done, total} | Offline | Attention(Reason) | Paused }> }`。运行时改了状态就发事件，界面只读它。
 - **要做的页面和部件**：
-  - 设置 › 同步；
+  - 设置 › 同步（2026-12-09 起是首页加四个子页面，云端空间是其中一页，见 docs/design/cloud-space.md）；
   - 侧栏状态图标；
   - 文件夹菜单里的三项；
   - 冲突提示条；
@@ -436,7 +491,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 quiet sync login [--device]    登录（浏览器或设备码）
 quiet sync logout
 quiet sync status [--json]     账号、用量、每个文件夹的状态
-quiet sync on <文件夹>         开始同步（首次上传，可续传）；以前同步过的（退出登录后本机同步状态还在，或标记里的库 id 和云端同名文件夹的一样）连回原来的库，不另建
+quiet sync on <文件夹>         开始同步（首次上传，可续传）；认得出是云端哪个的（见 §6「打开同步时认文件夹」）连回去合到一起，不另建；认不出就新建，云端同名时叫「<名> (2)」
 quiet sync off <文件夹>        停止同步，本机文件保留
 quiet sync now [<文件夹>]      立即同步一次
 quiet sync list-remote         云端的库
@@ -444,6 +499,9 @@ quiet sync clone <库> <位置>   把云端的库下载到本机
 quiet sync history <文档>      一个文档的云端版本
 quiet sync restore <文档> <版本>
 quiet sync export <位置>       导出全部云端数据
+quiet sync space [<库>]        云端空间：总用量、各库按类型拆分；给库名列出明细（docs/design/cloud-space.md）
+quiet sync space clear <库>    清历史版本：全部 / --older-than 30d / --deleted / --internal / --path
+quiet sync space remove|purge <库>
 ```
 
 CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会话和本机的同步状态。同时开着时用现有的本机写锁协调。
@@ -522,7 +580,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 - **页面**：`web/cloud.html` + `boot.js` 设 `QUIET_CLOUD`，`src/web.rs` 走 `cloud_main`：先起 Worker、拿到全部文件再开窗口。`src/cloud/web.rs` 和 `desktop.rs` 提供同一组函数（`Cloud::*` 经 `backend::` 调用），设置 › 同步、侧栏图标、冲突提示条、版本历史都是桌面的代码。侧栏左下角的「设置」换成账号行，照 shadcn 的 NavUser（sidebar-07）：头像（Google 头像，经浏览器 fetch 取，取不到显示首字母）、名字压在邮箱上、右边上下箭头；点开的菜单挂在这一行量得的边界上（上方、左对齐、间距 4，放不下翻面），和行一样宽、至少 224，顶部重复头像 / 名字 / 邮箱，下面是 设置 / 账号 / 退出登录，再点这一行收起。没登录时整行就是「登录」一个动作（人形图标 + 登录），点了去 Google 登录；两种状态行高相同，切换时不跳。
 - **库的位置**：内存 vfs 的 `/Cloud/<库名>`（重名加「 (2)」），key 就是库 id，写进 `folders.json`。只在这个浏览器里的文件夹在 `/Local/<名字>`（key `local-<名字>`），Worker 一样存进 OPFS，从不同步；没登录、这里也什么都没有时，在这里放一份开始指南（`seed_guides`，只是欢迎用的填充内容）；一登录就移除（`drop_guides`，经 Worker 删掉 OPFS 里的副本），登录后只显示账号自己的文件夹（用户 2026-12-04 定）。`top_folders::set_web_listed()` 让 wasm 也读这份列表，`follow_folder_list` 照常跟随。
 - **Worker**：`crates/web-sync` 单独一个 crate（cdylib），绑定 `QuietSync`。`core.rs` 的 `Worker` 是不依赖浏览器的逻辑，有原生测试（假服务端 + 桌面同库互改）。
-- **首次下载分步**：`sync` 带时间预算（约 3 秒），引擎在批与批之间问 `Options::stop`，到点就把已下的落定、返回 `more`；脚本写进 OPFS、发给页面，再排下一步（小库优先），页面的编辑可以插队。刷新后从 OPFS 读回的文件带着原来的修改时间，库链接按 `merge: true` 处理，接着下、不重复下载。进度（文件数、字节数）在 `sync` 进行中就 post 给页面：侧栏显示「云朵向下」图标，提示和设置 › 同步写「正在下载 n / 总数 · 百分比」，进度条按字节走。首次遍历目录按层用 `/v1/objects/batch` 一次取一层；服务端 batch 同时读 R2（按大小截到 16 MB）。
+- **首次下载分步**：`sync` 带时间预算（约 3 秒），引擎在批与批之间问 `Options::stop`，到点就把已下的落定、返回 `more`；脚本写进 OPFS、发给页面，再排下一步（小库优先），页面的编辑可以插队。刷新后从 OPFS 读回的文件带着原来的修改时间，库链接按 `merge: true` 处理，接着下、不重复下载。进度（文件数、字节数）在 `sync` 进行中就 post 给页面：侧栏显示「云朵向下」图标，提示和设置 › 同步写「正在下载 n / 总数 · 百分比」，进度条按字节走。首次遍历目录按层用 `/v1/objects/batch` 一次取一层；服务端 batch 同时读 R2（按大小截到 16 MB）。网页的同步请求是同步 XHR，引擎一次只能发一个（单路约 1.9 MB/s），所以每一步开始前脚本先预取（2026-12-08）：`QuietSync.ahead(id, 8 MB)` 按引擎的分批规则（顺序、每批个数和字节、图片和文档分开）算出接下来整批整批要下的文件（至少一批）：笔记库一步就能取完，图片库按引擎的批（网页上 12 MB）一批一批取、写完再取下一批（一次预取 48 MB 时，图片库的第一个文件要等约 50 秒；每步只取一批时，1000 篇笔记要 21–27 秒），再拆成每个请求最多 32 个、约 4 MB；脚本用异步 `fetch` 6 路并行取 `/objects/batch`（同源走 HTTP/2，不多握手），回答交给 `take_ahead` 存进本 Worker 的 `Home::ahead`；引擎取对象时先查这里。预取的都被取走、写完以后这一步就结束（停在整批边界），下一步再预取；这一步一个文件都没写成就隔 5 秒再试，不会空转。预取失败的引擎自己再取，和以前一样。
 
 ### 12.2 和原计划的出入
 

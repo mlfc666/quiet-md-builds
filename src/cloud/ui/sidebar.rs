@@ -6,6 +6,7 @@
 use super::*;
 use crate::design::{Notice, Popover, Spinner, StatusDot, color, icon};
 use crate::ui::TipExt;
+use crate::design::Pointer;
 
 /// The slot's side: the mark is 12, the slot a little larger to hit.
 pub const SLOT: f32 = 18.;
@@ -26,13 +27,25 @@ pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) 
         SyncState::Syncing { .. } => slot().child(Spinner::new(12.).id(SharedString::from(format!("{id}-spin")))).tip(&line, None).into_any_element(),
         SyncState::Paused { .. } => slot().child(icon("sync-ring", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
         SyncState::Offline => slot().child(icon("cloud-slash", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
-        SyncState::Attention(_) => slot().cursor_pointer().rounded(px(5.)).hover(|s| s.bg(crate::theme::Theme::sidebar_hover())).child(StatusDot::new().size(px(7.)))
+        SyncState::Attention(_) => {
+            // hung on the dot itself (Radix: bottom, start, sideOffset 4), wherever on it the click landed
+            let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+            let set = at.clone();
+            slot().relative().cursor_control().rounded(px(5.)).hover(|s| s.bg(crate::theme::Theme::sidebar_hover())).child(StatusDot::new().size(px(7.)))
+            .child(canvas(move |b, _, _| set.set(b), |_, _, _, _| {}).absolute().inset_0())
             .tip(tr("需要处理", "Needs attention"), None)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |e, window, cx| { cx.stop_propagation(); let b = e.position(); open(point(b.x, b.y + px(10.)), window, cx) })
-            .into_any_element(),
+            .on_click(move |_, window, cx| { cx.stop_propagation(); let b = at.get(); open(point(b.left(), b.bottom() + px(4.)), window, cx) })
+            .into_any_element()
+        }
         _ => return None,
     })
+}
+
+/// An encrypted folder that is up to date: a lock, the tooltip saying so after where its sync stands.
+pub fn lock(f: &FolderSync) -> AnyElement {
+    div().id(SharedString::from(format!("sync-mark-{}", f.key))).size(px(SLOT)).flex_none().flex().items_center().justify_center()
+        .child(icon("lock", 11., color::muted_foreground())).tip(&format!("{} · {}", state_line(f), tr("端到端加密", "End-to-end encrypted")), None).into_any_element()
 }
 
 /// The explanation the dot opens: the folder, the sentence, its buttons.
@@ -45,7 +58,7 @@ pub fn explain(f: &FolderSync, quota: Option<u64>, on: &OnAct) -> Popover {
 }
 
 impl Workspace {
-    /// The open explanation (`cloud_pop`), hung where the dot was clicked.
+    /// The open explanation (`cloud_pop`), hung under the dot.
     pub(crate) fn render_cloud_pop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (key, pos) = self.cloud_pop.clone()?;
         let s = Cloud::status(cx);
@@ -62,6 +75,9 @@ impl Workspace {
         let f = Cloud::status(cx).folders.iter().find(|f| f.key == key && (f.library.is_some() || matches!(f.state, SyncState::Attention(Reason::LocalOnly)))).cloned()?;
         let k = f.key.clone();
         let me = cx.entity().downgrade();
+        // up to date and encrypted end to end: a lock in the slot, quiet (cloud-e2ee.md §15)
+        let e = &Cloud::status(cx).e2ee;
+        if matches!(f.state, SyncState::Synced { .. }) && f.library.as_ref().is_some_and(|l| e.encrypted.contains(l)) { return Some(lock(&f)) }
         mark(&f, move |pos, _, cx| { let _ = me.update(cx, |w, cx| { w.cloud_pop = if w.cloud_pop.as_ref().is_some_and(|p| p.0 == k) { None } else { Some((k.clone(), pos)) }; cx.notify(); }); })
     }
 }

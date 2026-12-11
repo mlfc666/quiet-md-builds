@@ -108,7 +108,7 @@ impl Gen<'_> {
                 let k = text_kind(rng);
                 Block::new(k, rich(rng, false))
             }
-            5 => Block::new(BlockKind::Code { lang: rng.pick(LANGS).to_string(), caption: rng.chance(20).then(|| words(rng, 2)), wrap: rng.chance(30), show_code: rng.chance(20) }, rich(rng, true)),
+            5 => Block::new(BlockKind::Code { lang: rng.pick(LANGS).to_string(), caption: rng.chance(20).then(|| words(rng, 2)), wrap: rng.chance(30), show_code: rng.chance(20), raw: rng.chance(10) }, rich(rng, true)),
             6 => Block::new(BlockKind::Divider, RichText::default()),
             7 => Block::new(BlockKind::Image { src_kind: rng.pick(&["src", "href", "path"]).to_string(), src: rng.pick(&["https://x/y.png?a=1&b=2", "/lib/.assets/a b.png", "pics/中 文.jpg"]).to_string(),
                 width: rng.chance(50).then(|| (10 + rng.below(800)) as f32), height: rng.chance(30).then(|| (10 + rng.below(600)) as f32),
@@ -199,7 +199,7 @@ impl Gen<'_> {
         let header_rows = rng.below(nr.min(2) + 1);
         // (a table of header rows alone has nowhere to say it has a header column)
         let mut t = Table { col_widths: (0..nc).map(|_| (40 + rng.below(200)) as f32).collect(), header_rows, header_col: header_rows < nr && rng.chance(30),
-            caption: rng.chance(30).then(|| words(rng, 3)), rows };
+            caption: rng.chance(30).then(|| words(rng, 3)), rows, nowrap: (0..nc).map(|_| rng.chance(20)).collect() };
         t.repair();
         // (nor one whose body rows all start under a header cell merged down)
         if t.rows[t.header_rows.min(nr)..].iter().all(|r| r[0].is_covered()) { t.header_col = false }
@@ -214,7 +214,7 @@ fn random_doc(rng: &mut Rng) -> Document {
     if rng.chance(20) { title = RichText::default() }
     let n = 1 + rng.below(8);
     let blocks = Gen { rng, in_cell: false }.blocks(n, 0);
-    let doc = Document { title, icon: rng.chance(10).then(|| "📘".into()), cover: None, blocks };
+    let doc = Document { title, icon: rng.chance(10).then(|| "📘".into()), cover: None, blocks, props: None, comments: vec![] };
     if let Err(e) = check_blocks(&doc.blocks, None, &mut Default::default()) {
         panic!("generated an invalid document: {e}\n{}", serialize(&doc));
     }

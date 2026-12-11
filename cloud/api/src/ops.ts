@@ -2,9 +2,10 @@
 // web Worker, which reaches them over a service binding (Internal) with the
 // user id of its own cookie session. Every query is scoped by that user id.
 
-import { revokeAll } from "./apple";
-import { P, type DeletedLibrary, type Export, type Library as LibraryBody, type Me, type Revoked, type Session, type SignedIn, type Status } from "../../shared/api";
-import { signInWith } from "./auth";
+import { revoke } from "./apple";
+import { P, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type SpaceFiles, type ClearHistory, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type EmailSent, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
+import { link, signInAppleWith, signInEmailWith, signInWith, signInsOf, unlink } from "./auth";
+import * as email from "./email";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
 import { limitSignIn } from "./limiter";
@@ -17,7 +18,10 @@ export const UNDELETE_DAYS = 30;
 const EXPORTS_PER_DAY = 5;
 
 export function library(r: any): LibraryBody {
-  return { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  const out: LibraryBody = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  // Only for an encrypted library: a plaintext one reads as before.
+  if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
+  return out;
 }
 
 const account = (env: Env, user: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user));
@@ -29,6 +33,7 @@ export async function me(env: Env, user: string): Promise<Me> {
     user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
     usage: await account(env, user).usage(),
     limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
+    sign_ins: await signInsOf(env, user),
   };
 }
 
@@ -59,6 +64,73 @@ export async function undeleteLibrary(env: Env, user: string, id: string): Promi
  * Deleting the account (§5.5): every session ends now and the account is
  * marked; its Durable Object then removes all of it in the background.
  */
+// ---- 管理空间 (Settings › Sync): where the space goes, and letting go of it
+
+/** A folder's figures: its history index is in its Durable Object (versions.ts). */
+async function librarySpace(env: Env, user: string, l: { id: string; name: string; deleted_at: number | null }): Promise<LibrarySpace> {
+  const f = await env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).space(l.id, user, l.deleted_at !== null);
+  return { id: l.id, name: l.name, deleted: l.deleted_at ?? null, ...f };
+}
+
+export async function space(env: Env, user: string): Promise<Space> {
+  const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at")
+    .bind(user, now() - UNDELETE_DAYS * DAY).all<{ id: string; name: string; deleted_at: number | null }>()).results;
+  const all: LibrarySpace[] = [];
+  for (const l of rows) all.push(await librarySpace(env, user, l));
+  return { usage: await account(env, user).usage(), libraries: all.filter((l) => l.deleted === null), deleted: all.filter((l) => l.deleted !== null) };
+}
+
+/**
+ * 云端空间's list of one folder (`GET /v1/libraries/:id/space/files`): its current files, what its history holds by file,
+ * or its duplicates; of one type, sorted, a page at a time (versions.files).
+ */
+export async function spaceFiles(env: Env, user: string, id: string, q: URLSearchParams): Promise<SpaceFiles> {
+  const pick = (k: string) => q.get(k);
+  return env.LIBRARY.get(env.LIBRARY.idFromName(id)).files(id, user, { view: pick("view"), type: pick("type"), sort: pick("sort"), offset: pick("offset"), limit: pick("limit") });
+}
+
+/** At most this many files' history cleared at once by name. */
+const CLEAR_PATHS = 1000;
+
+/**
+ * 清除历史版本 for a folder (docs/design/cloud-space.md §2): all of it (only its current files stay), the history older
+ * than `before`, or by file — `paths`, every file no longer there (`deleted`), `.quiet/`'s own (`internal`). What
+ * the rest held is freed within minutes (a collection that removes what was let go of at once).
+ */
+export async function clearHistory(env: Env, user: string, id: string, b: ClearHistory = {}): Promise<Space> {
+  const db = env.DB;
+  const audit = (detail: string) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now());
+  // Anything not understood is refused rather than read as "all of it".
+  if (typeof b !== "object" || b === null || (b.paths !== undefined && !Array.isArray(b.paths)) || (b.deleted !== undefined && typeof b.deleted !== "boolean") || (b.internal !== undefined && typeof b.internal !== "boolean")) fail("bad_request", "paths, deleted, internal or before");
+  const byFile = Array.isArray(b.paths) || b.deleted === true || b.internal === true;
+  if (byFile && b.before !== undefined) fail("bad_request", "before, or by file: not both");
+  if (byFile) {
+    const paths = Array.isArray(b.paths) ? b.paths : [];
+    if (paths.length > CLEAR_PATHS || !paths.every((p) => typeof p === "string" && p.length > 0 && p.length <= 4096)) fail("bad_request", `paths: up to ${CLEAR_PATHS}`);
+    // The index rows that were only older versions go; the collection passes over the versions they named in older commits.
+    const forget = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearFiles(id, user, { paths, deleted: b.deleted === true, internal: b.internal === true });
+    const acct = account(env, user);
+    for (let i = 0; i < forget.length; i += 5000) await acct.forget(id, forget.slice(i, i + 5000));
+    await audit(`${id} files`).run();
+    await acct.scheduleGc(user, 0, true, true);
+    return space(env, user);
+  }
+  if (b.before !== undefined && !(typeof b.before === "number" && Number.isFinite(b.before))) fail("bad_request", "before");
+  // The Durable Object also drops the index rows the commits it removed alone had.
+  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(id, user, b.before);
+  if (lib.head && lib.removed.length) await audit(b.before === undefined ? id : `${id} before ${b.before}`).run();
+  await account(env, user).scheduleGc(user, 0, true, true);
+  return space(env, user);
+}
+
+/** 永久删除 a folder removed from the cloud: not waiting for its 30 days; its space is freed within minutes. */
+export async function purgeLibrary(env: Env, user: string, id: string): Promise<Space> {
+  const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
+  if (!row) fail("not_found", "no folder removed from the cloud with that id");
+  await account(env, user).dropLibraries(user, [id], true);
+  return space(env, user);
+}
+
 export async function deleteAccount(env: Env, user: string, confirm: unknown) {
   const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first<{ email: string }>();
   if (!u) fail("not_found", "no such account");
@@ -69,7 +141,7 @@ export async function deleteAccount(env: Env, user: string, confirm: unknown) {
     env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user),
   ]);
   // Sign in with Apple's authorizations revoked at Apple (App Store Review 5.1.1(v)); never holds up the deletion.
-  await revokeAll(env, user);
+  await revoke(env, user);
   await account(env, user).startPurge(user);
 }
 
@@ -99,6 +171,27 @@ export async function revokeSessions(env: Env, user: string, id: string | null, 
   ]);
   await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
   return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
+}
+
+/**
+ * Ends the sessions of the device removed from end-to-end encryption (cloud-e2ee.md §6.6 step 1):
+ * `device` is its id, and a session's device id may add `-<suffix>` to it (a browser's names its
+ * tab) or it to the session's (a device let in again is on the log under a new id). Sessions
+ * that never named a device aren't touched.
+ */
+export async function revokeDevice(env: Env, user: string, device: string, current: string | null = null): Promise<Revoked> {
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(device)) fail("bad_request", "device: its id on the device list");
+  const which = " AND device_id != '' AND (device_id = ? OR device_id LIKE ? || '-%' OR ? LIKE device_id || '-%')";
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device, device).all<{ token_hash: string }>()).results;
+  if (current !== null && rows.some((r) => r.token_hash === current)) fail("bad_request", "that is this device");
+  if (!rows.length) return { revoked: 0, current: false };
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device, device),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, `device ${rows.length}`, t),
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: false };
 }
 
 /** Closes the live feeds those sessions have open, in each of the account's libraries. */
@@ -175,8 +268,18 @@ export function exportDay(t: number, day: string | null, zone: string | null): s
   return new Date(t).toISOString().slice(0, 10);
 }
 
+/**
+ * End-to-end encryption here (cloud-e2ee.md §11): E2EE as set; unset, off on Quiet's service and
+ * `opt-in` on a self-hosted one (cloud-self-host.md §4.4): the person's devices choose, folder by folder.
+ */
+export function e2eeMode(env: Env): "off" | "opt-in" | "default" {
+  if (env.E2EE === "opt-in" || env.E2EE === "default" || env.E2EE === "off") return env.E2EE;
+  return env.MODE === "selfhost" ? "opt-in" : "off";
+}
+
 export function status(env: Env): Status {
-  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null };
+  const e2ee = e2eeMode(env);
+  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null, e2ee };
 }
 
 /**
@@ -232,6 +335,22 @@ export function internalApi(env: Env) {
     /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
     signIn: (idToken: string, nonce: string | null, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
       wrap(async () => { await limitSignIn(env, ip); return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? undefined, ip); }),
+    /** Apple's form post, read by the web Worker: the token, its code and the nonce it sent (in the clear). */
+    signInApple: (identityToken: string, code: string | null, nonce: string, name: string, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
+      wrap(async () => {
+        await limitSignIn(env, ip);
+        const b: AppleSignIn = { identity_token: identityToken, authorization_code: code ?? undefined, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
+        return signInAppleWith(env, b, "web", ip);
+      }),
+    /** The web's sign-in page asking for a code (`ip`: the browser's). */
+    emailStart: (address: string, ip: string | null = null): Promise<Result<EmailSent>> =>
+      wrap(async () => { await limitSignIn(env, ip); return email.start(env, email.normalize(address), ip); }),
+    /** The code typed there, for a 'web' session. */
+    signInEmail: (address: string, code: string, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
+      wrap(async () => { await limitSignIn(env, ip); return signInEmailWith(env, { email: address, code, device_id: "", device_name: deviceName, platform: "web" }, "web", ip); }),
+    /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
+    link: (user: string, b: LinkSignIn, nonce: string | null): Promise<Result<SignInMethod[]>> => wrap(() => link(env, user, b, nonce ?? undefined)),
+    unlink: (user: string, provider: string): Promise<Result<SignInMethod[]>> => wrap(() => unlink(env, user, provider)),
     me: (user: string) => wrap(() => me(env, user)),
     libraries: (user: string) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })),
     deleteLibrary: (user: string, id: string) => wrap(() => deleteLibrary(env, user, id)),

@@ -1,4 +1,4 @@
-//! Cloud sync on a phone or tablet (iOS): nothing works without it, as in the web client. Signed
+//! Cloud sync on a phone or tablet (iOS, Android): nothing works without it, as in the web client. Signed
 //! out, [`Workspace::render_sign_in`] fills the screen (the app's mark, one sentence, a button per
 //! provider, [`PROVIDERS`]: Sign in with Apple first, in Apple's black (white in dark mode), then Google); signed in, the app opens on a
 //! top-level folder's page, as on the desktop: there is no page above them, the sidebar (the phone's
@@ -17,35 +17,40 @@ use gpui::prelude::FluentBuilder;
 
 /// A way to sign in, shown as one button on the sign-in page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider { Apple, Google }
+pub enum Provider { Apple, Google, Email }
 
 /// The providers offered, in order: Sign in with Apple first (App Review 4.8 asks for it beside
 /// any other account sign-in; its sheet in `ios_apple`, its token to the service's `/v1/auth/apple`).
-pub const PROVIDERS: &[Provider] = &[Provider::Apple, Provider::Google];
+#[cfg(not(target_os = "android"))]
+pub const PROVIDERS: &[Provider] = &[Provider::Apple, Provider::Google, Provider::Email];
+/// Android: Google first (the system's account sheet); Apple after it, through the browser, for an
+/// account made on an iPhone.
+#[cfg(target_os = "android")]
+pub const PROVIDERS: &[Provider] = &[Provider::Google, Provider::Apple, Provider::Email];
 
 impl Provider {
     fn label(self) -> &'static str {
-        match self { Provider::Apple => tr("通过 Apple 登录", "Sign in with Apple"), Provider::Google => tr("用 Google 登录", "Sign in with Google") }
+        match self { Provider::Apple => tr("通过 Apple 登录", "Sign in with Apple"), Provider::Google => tr("用 Google 登录", "Sign in with Google"), Provider::Email => tr("用邮箱登录", "Sign in with Email") }
     }
-    fn id(self) -> &'static str { match self { Provider::Apple => "sign-in-apple", Provider::Google => "sign-in-google" } }
+    fn id(self) -> &'static str { match self { Provider::Apple => "sign-in-apple", Provider::Google => "sign-in-google", Provider::Email => "sign-in-email" } }
     /// Its mark, in its own colours (the providers' branding asks for them): Apple's logo in the button's text colour.
     fn mark(self, fg: Hsla) -> AnyElement {
         match self {
             Provider::Apple => svg().path("branding/apple-logo.svg").size(px(20.)).flex_none().text_color(fg).into_any_element(),
             Provider::Google => img("branding/google-g.svg").size(px(20.)).flex_none().into_any_element(),
+            Provider::Email => icon("mail", 20., fg).flex_none().into_any_element(),
         }
     }
     /// Apple's button is black on a light page and white on a dark one (its guidelines); Google's is the page's.
     fn colors(self) -> Option<(Hsla, Hsla)> {
-        match self { Provider::Apple => Some(if crate::theme::dark() { (white(), black()) } else { (black(), white()) }), Provider::Google => None }
+        match self { Provider::Apple => Some(if crate::theme::dark() { (white(), black()) } else { (black(), white()) }), Provider::Google | Provider::Email => None }
     }
     fn start(self, cx: &mut App) {
         match self {
-            #[cfg(target_os = "ios")]
             Provider::Apple => Cloud::sign_in_apple(cx),
-            #[cfg(not(target_os = "ios"))]
-            Provider::Apple => {}
             Provider::Google => Cloud::sign_in(cx),
+            // opened by the page itself (`Workspace::open_email_login`)
+            Provider::Email => {}
         }
     }
 }
@@ -92,30 +97,38 @@ impl Workspace {
             div().id(p.id()).w(px(col)).h(px(52.)).flex_none().rounded(px(14.)).flex().items_center().justify_center().gap(px(10.))
             .bg(bg).when(p.colors().is_none(), |d| d.border_1().border_color(color::border()).shadow(crate::design::shadow::frame()))
             .text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(fg)
-            .when(!signing, |d| d.cursor_pointer().active(|s| s.opacity(0.6)).on_click(cx.listener(move |_, _, _, cx| { haptic(Haptic::Light); p.start(cx); cx.notify(); })))
+            .when(!signing, |d| d.cursor_pointer().active(|s| s.opacity(0.6)).on_click(cx.listener(move |w, _, window, cx| { haptic(Haptic::Light); if p == Provider::Email { w.open_email_login(false, window, cx) } else { p.start(cx) } cx.notify(); })))
             .when(signing, |d| d.opacity(0.5))
             .child(p.mark(fg)).child(p.label())
         };
         let mut buttons = div().flex().flex_col().items_center().gap(px(12.));
         for &p in PROVIDERS { buttons = buttons.child(button(p, cx)); }
+        // 用邮箱登录 open: its fields in the buttons' place, the page lifted over the keyboard
+        let emailing = self.email_login.is_some();
+        let email = self.email_login_inline(col, window, cx);
+        let keyboard = f32::from(insets.ime.bottom);
+        // the keyboard up: the hero folds to its title, or 返回 and the terms end up under the keyboard
+        let folded = email.is_some() && keyboard > 0.;
+        let buttons = match email { Some(e) => e, None => buttons };
         let base = fdl_core::remote::cloud::local::web_base(&fdl_core::remote::cloud::local::api_base());
         let link = |id: &'static str, label: &'static str, url: String, cx: &mut Context<Self>| div().id(id).text_color(color::foreground()).cursor_pointer()
             .on_click(cx.listener(move |_, _, _, cx| { crate::editor::open_link(cx, &url); })).child(label);
-        page.pt(px(top)).pb(px(bottom.max(16.) + 8.)).px(px(24.)).flex().flex_col().items_center()
+        page.pt(px(top)).pb(px(bottom.max(16.).max(keyboard) + 8.)).px(px(24.)).flex().flex_col().items_center()
             .child(div().flex_1().min_h(px(24.)))
-            .child(img(crate::settings::about_icon()).size(px(88.)).flex_none())
-            .child(div().pt(px(20.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child("Quiet"))
-            .child(div().pt(px(8.)).max_w(px(col)).text_center().text_size(px(text(17.))).line_height(px(text(24.))).text_color(color::muted_foreground())
-                .child(tr("登录后，你在电脑上同步的文件夹都在这里，改动随写随存，回到电脑上接着写。", "Sign in and the folders you sync on your computer are here. What you write saves as you go and is waiting back on your computer.")))
-            .child(if phone { div().flex_1().min_h(px(32.)) } else { div().h(px(40.)).flex_none() })
+            .when(!folded, |d| d.child(img(crate::settings::about_icon()).size(px(88.)).flex_none()))
+            .child(div().when(!folded, |d| d.pt(px(20.))).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child("Quiet"))
+            .when(!folded, |d| d.child(div().pt(px(8.)).max_w(px(col)).text_center().text_size(px(text(17.))).line_height(px(text(24.))).text_color(color::muted_foreground())
+                .child(tr("登录后，你在电脑上同步的文件夹都在这里，改动随写随存，回到电脑上接着写。", "Sign in and the folders you sync on your computer are here. What you write saves as you go and is waiting back on your computer."))))
+            .child(if phone { div().flex_1().min_h(px(if folded { 16. } else { 32. })) } else { div().h(px(40.)).flex_none() })
             .when(signing, |d| d.child(div().pb(px(16.)).flex().items_center().gap(px(8.)).text_size(px(text(15.))).text_color(color::muted_foreground())
                 .child(Spinner::new(16.).id("sign-in-spin")).child(tr("请在弹出的页面中完成登录", "Finish signing in on the page that opened"))))
             .children(error.map(|e| div().pb(px(16.)).max_w(px(col)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::destructive())
                 .child(if e == fdl_core::remote::cloud::api::CLOSED_BETA {
                     // Google or Apple: the account, not the provider
                     tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "Quiet sync is in a closed beta, and this account isn’t on the list yet.").to_string()
-                } else { crate::localized_format!("没能登录：{}", "Couldn’t sign in: {}", e) })))
+                } else { super::page::unreachable_text(&e, false).unwrap_or_else(|| crate::localized_format!("没能登录：{}", "Couldn’t sign in: {}", e)) })))
             .child(buttons)
+            .when(!signing && !emailing && super::super::selfhost_entries(), |d| d.child(own_server(col, cx)))
             .when(signing, |d| d.child(div().id("sign-in-cancel").mt(px(12.)).h(px(44.)).px(px(16.)).flex().items_center().cursor_pointer().active(|s| s.opacity(0.5))
                 .text_size(px(text(17.))).text_color(color::foreground()).child(tr("取消", "Cancel"))
                 .on_click(cx.listener(|_, _, _, cx| { Cloud::cancel_sign_in(cx); cx.notify(); }))))
@@ -175,7 +188,9 @@ impl Workspace {
 
         // Coming: the account's folders not here yet (each downloads by itself, `desktop::join_all`), or,
         // before the account's first answer (its folders come with its space), a row of them, not 还没有文件夹.
-        let coming = signed_in && (!s.elsewhere.is_empty() || s.usage.is_none());
+        // (an encrypted one this device has no keys for isn't coming: it waits, locked, said in the banner above)
+        let locked = s.elsewhere.iter().filter(|l| crate::cloud::locked(l)).count();
+        let coming = signed_in && (s.elsewhere.len() > locked || s.usage.is_none());
         let grid = coming.then(|| div().pt(px(8.)).px(px(pad)).child(self.skeleton_cards(if phone { 4 } else { n.max(2) }, 0, n, col_w, card_h, gap, window)));
 
         let expired = matches!(s.account, AccountState::Expired { .. }).then(|| div().id("cloud-expired").mx(px(pad)).mb(px(8.)).px(px(16.)).py(px(12.)).rounded(px(14.)).bg(color::muted())
@@ -185,7 +200,8 @@ impl Workspace {
             .child(crate::design::Button::primary("cloud-sign-in-again").label(tr("重新登录", "Sign in again")).on_click(cx.listener(|_, _, _, cx| Cloud::sign_in(cx)))));
 
         // Nothing in the cloud either: make the first folder (it syncs from the start).
-        let empty = (!coming).then(|| div().mx(px(32.)).pt(px(72.)).flex().flex_col().items_center().gap(px(10.))
+        let banner = self.e2ee_banner(pad, cx);
+        let empty = (!coming && locked == 0).then(|| div().mx(px(32.)).pt(px(72.)).flex().flex_col().items_center().gap(px(10.))
             .child(icon("folder", 40., color::muted_foreground()))
             .child(div().text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("还没有文件夹", "No folders yet")))
             .child(div().max_w(px(320.)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground())
@@ -196,6 +212,7 @@ impl Workspace {
         let column = div().id("cloud-home-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&HOME_SCROLL.with(|s| s.clone()))
             .child(div().w_full().flex().flex_col().when(!phone, |d| d.pt(px(8.)))
                 .children(expired)
+                .children(banner)
                 .children(grid)
                 .children(empty)
                 .child(div().h(px(bottom + 32.))));
@@ -217,7 +234,7 @@ impl Workspace {
         let taken = |n: &str| s.elsewhere.iter().any(|l| l.name == n) || s.folders.iter().any(|f| f.name == n);
         let base = tr("笔记", "Notes");
         let name = (1..).map(|i| if i == 1 { base.to_string() } else { format!("{base} ({i})") }).find(|n| !taken(n)).unwrap_or_default();
-        let dir = super::super::default_place(&name);
+        let dir = super::super::default_place(&name, cx);
         if std::fs::create_dir_all(&dir).is_err() { return }
         self.add_download_folder(&dir, window, cx);
         let Some(key) = cx.global::<crate::shared_store::SharedStore>().folder_of_path(&dir) else { return };
@@ -225,4 +242,49 @@ impl Workspace {
         let row = crate::shared_store::top_row(&key);
         cx.defer_in(window, move |w, window, cx| { w.open_folder(&row, window, cx); });
     }
+}
+
+/// Under the sign-in buttons: a server of one's own (cloud-self-host.md §1.2). A link that came in (the
+/// Camera's QR code from a computer's 添加设备) is asked about; else 使用自己的服务器 connects with a link
+/// copied to the clipboard, or says how to get one.
+fn own_server(col: f32, cx: &mut Context<Workspace>) -> Div {
+    let s = Cloud::status(cx).setup.clone();
+    let small = |id: &'static str, label: &'static str| div().id(id).h(px(44.)).px(px(16.)).flex().items_center().cursor_pointer().active(|s| s.opacity(0.5))
+        .text_size(px(text(15.))).text_color(color::foreground()).child(label);
+    let note = |t: String, c: Hsla| div().max_w(px(col)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(c).child(t);
+    let d = div().pt(px(12.)).flex().flex_col().items_center().gap(px(4.));
+    match s {
+        Some(Setup::Offer { link }) => {
+            let host = fdl_core::remote::cloud::local::Connection::parse(&link).map(|c| super::own::host(&c.base)).unwrap_or_default();
+            d.child(note(crate::localized_format!("连接到你的服务器 {}？", "Connect to your server {}?", host), color::foreground()))
+                .child(div().flex().gap(px(8.))
+                    .child(small("sign-in-own-connect", tr("连接", "Connect")).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |_, _, _, cx| { haptic(Haptic::Light); Cloud::connect(&link, cx); cx.notify(); })))
+                    .child(small("sign-in-own-cancel", tr("取消", "Cancel")).on_click(cx.listener(|_, _, _, cx| { Cloud::dismiss_setup(cx); cx.notify(); }))))
+        }
+        Some(Setup::Connecting) => d.child(div().h(px(44.)).flex().items_center().gap(px(8.)).text_size(px(text(15.))).text_color(color::muted_foreground()).child(Spinner::new(16.).id("sign-in-own-spin")).child(tr("正在连接…", "Connecting…"))),
+        failed => d
+            .children(match failed { Some(Setup::Failed { message }) => Some(note(message, color::destructive())), _ => None })
+            .child(small("sign-in-own", tr("使用自己的服务器", "Use your own server")).text_color(color::muted_foreground()).on_click(cx.listener(|_, _, _, cx| {
+                let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                Cloud::connect(&text, cx);
+                cx.notify();
+            }))),
+    }
+}
+
+/// 扫码 when this device is let into end-to-end encrypted sync (cloud-e2ee.md §6.3): the platform's own
+/// scanner (iOS: `ios_scan`'s camera screen; Android: Google's code scanner, QuietActivity.scanQr). The
+/// other device's `quietmd://pair?…` code comes back as a link does, as when the system camera opens it
+/// (`local_files::open_link`). Err: what to say instead (no camera here, or it isn't allowed).
+#[cfg(mobile)]
+pub fn scan_pair() -> Result<(), &'static str> {
+    #[cfg(target_os = "ios")]
+    return match crate::ios_scan::scan() {
+        crate::ios_scan::Scan::Started => Ok(()),
+        crate::ios_scan::Scan::Denied => Err(tr("Quiet 没有使用相机的权限，可以在系统设置里打开。", "Quiet isn’t allowed to use the camera. You can turn it on in Settings.")),
+        crate::ios_scan::Scan::Unavailable => Err(tr("这台设备上没有可用的相机。", "There’s no camera available on this device.")),
+    };
+    #[cfg(target_os = "android")]
+    return if crate::android::has_play_services() && crate::android::scan_qr() { Ok(()) }
+        else { Err(tr("这台设备不能在 Quiet 里扫码，可以用系统相机扫另一台设备上的二维码。", "This device can’t scan in Quiet. Scan the code on your other device with the system camera instead.")) };
 }

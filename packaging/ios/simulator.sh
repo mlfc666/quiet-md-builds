@@ -37,12 +37,14 @@ xc() { sed -n "s/^$1 *= *//p" packaging/ios/Config/Base.xcconfig | head -1 }
 sed -e "s/\$(MARKETING_VERSION)/$(xc MARKETING_VERSION)/" -e "s/\$(CURRENT_PROJECT_VERSION)/${BUILD:-1}/" -e "s/\$(GOOGLE_IOS_CLIENT_ID)/$(xc GOOGLE_IOS_CLIENT_ID)/" packaging/ios/Info.plist > $app/Info.plist
 cp packaging/ios/PrivacyInfo.xcprivacy $app/
 packaging/ios/icons.sh $app
+# The asset catalog (Assets.car): the launch colour and the Home Screen long press's icons (src/home_shortcuts.rs).
+xcrun actool packaging/ios/Assets.xcassets --compile $app --platform iphonesimulator --minimum-deployment-target 17.0 --target-device iphone --target-device ipad --output-partial-info-plist target/ios/$profile/assets.plist >/dev/null
 codesign --force --sign - $app
 xcrun simctl install $dev $app
 log=${LOG:-target/ios/console.log}
 mkdir -p ${log:h}
 # simctl passes SIMCTL_CHILD_* to the app; an empty variable would name nothing.
-for v in QUIET_MD_HOME QUIET_CLOUD_TEST_SECRET QUIET_CLOUD_TEST_EMAIL QUIET_CLOUD_FAKE QUIET_CLOUD_TRACE QUIET_MD_LANG; do
+for v in QUIET_MD_HOME QUIET_CLOUD_TEST_SECRET QUIET_CLOUD_TEST_EMAIL QUIET_CLOUD_FAKE QUIET_CLOUD_TRACE QUIET_MD_LANG QUIET_SELFHOST; do
   [[ -n ${(P)v} ]] && export SIMCTL_CHILD_$v=${(P)v}
 done
 SIMCTL_CHILD_RUST_BACKTRACE=1 xcrun simctl launch --console-pty --terminate-running-process $dev com.s1dashu.quietmd > $log 2>&1 &

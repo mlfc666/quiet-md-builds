@@ -1,7 +1,9 @@
 //! File access for the engine and the app. Desktop builds use the real file
 //! system (`std::fs` re-exported as is); the web build (wasm32, the site's
 //! live demo) keeps a library in memory, seeded from a bundle at startup, and
-//! forgets edits on reload.
+//! forgets edits on reload. In an agent's panel the memory is a mirror of the
+//! user's real files behind a [`Backend`] (integrations/codex/PANEL.md): each
+//! change under it is made there first, and a lock taken there.
 //!
 //! Path queries go through [`PathExt`] (`p.fs_exists()` for `p.exists()`, and
 //! so on) and kinds through [`KindExt`], since `Path`'s own methods always ask
@@ -13,8 +15,56 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_family = "wasm"))]
 pub use std::fs::*;
 
+// The calls that change a library tell `writers` who changed what (shadowing `std::fs`'s).
+#[cfg(not(target_family = "wasm"))]
+pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, contents: C) -> io::Result<()> {
+    std::fs::write(p.as_ref(), contents)?;
+    crate::writers::saw(crate::writers::Op::Write(p.as_ref().to_path_buf()));
+    Ok(())
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
+    let n = std::fs::copy(from, to.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Write(to.as_ref().to_path_buf()));
+    Ok(n)
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
+    std::fs::rename(from.as_ref(), to.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Rename(from.as_ref().to_path_buf(), to.as_ref().to_path_buf()));
+    Ok(())
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
+    std::fs::remove_file(p.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Remove(p.as_ref().to_path_buf()));
+    Ok(())
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> io::Result<()> {
+    std::fs::remove_dir_all(p.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Remove(p.as_ref().to_path_buf()));
+    Ok(())
+}
+
 #[cfg(target_family = "wasm")]
 pub use mem::*;
+
+/// `file.sync_all()`, which on Apple systems is F_FULLFSYNC: it waits for the drive's own cache and
+/// queues behind every other writer on the device, tens of milliseconds a call when tests run side by
+/// side (it was most of core's test time). Core's own tests simulate crashes rather than cut the power,
+/// so there it stops at fsync(2), which still reports the errors a real sync would.
+pub fn sync_all(file: &File) -> io::Result<()> {
+    #[cfg(all(test, target_vendor = "apple"))]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" { fn fsync(fd: i32) -> i32; }
+        // SAFETY: the descriptor is `file`'s own and open.
+        if unsafe { fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+    #[cfg(not(all(test, target_vendor = "apple")))]
+    file.sync_all()
+}
 
 /// Whether `path` is a placeholder whose contents are still only in the
 /// cloud (iCloud's optimized storage, #406): reading it blocks until it is
@@ -149,8 +199,12 @@ pub fn lazy(path: &Path) -> bool {
     #[cfg(not(target_family = "wasm"))] { let _ = path; false }
 }
 
+/// Natively nothing is noted: `f` as it is (the web build's [`mem::unjournaled`]).
+#[cfg(not(target_family = "wasm"))]
+pub fn unjournaled<R>(f: impl FnOnce() -> R) -> R { f() }
+
 #[cfg(target_family = "wasm")]
-pub use mem::{add_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict};
+pub use mem::{add_lazy, finish_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict, Backend, set_backend, mirrored, seed_remote, apply_quietly};
 
 /// Puts a file into the in-memory library (web build), creating its folders.
 #[cfg(target_family = "wasm")]
@@ -172,7 +226,51 @@ mod mem {
 
     /// `Backed`: a file whose bytes stay where the loader reads them (the sync worker's OPFS
     /// copy), `key` there, `len` long; read each time it's asked for, held only once written to.
+    /// In an agent's panel the backend's files not read yet are `Backed` too, keyed by their own path.
     enum Node { Dir(SystemTime), File(Arc<Mutex<Vec<u8>>>, SystemTime), Backed { key: PathBuf, len: u64, at: SystemTime } }
+
+    /// The real files behind the memory (an agent's panel): a change to a path it covers is made
+    /// there first and fails as it fails there; a read-only path changes in memory only.
+    #[derive(Clone, Copy)]
+    pub struct Backend {
+        /// Whether `path` is the backend's: Some(writable).
+        pub covers: fn(&Path) -> Option<bool>,
+        pub put: fn(&Path, &[u8]) -> io::Result<()>,
+        pub mkdir: fn(&Path) -> io::Result<()>,
+        pub remove: fn(&Path) -> io::Result<()>,
+        pub rmdir: fn(&Path, bool) -> io::Result<()>,
+        pub rename: fn(&Path, &Path, bool) -> io::Result<()>,
+        /// A file's bytes not read yet (`seed_remote`).
+        pub read: fn(&Path) -> io::Result<Vec<u8>>,
+        /// The real lock on a lock file; what changed meanwhile is applied before it returns.
+        pub lock: fn(&Path) -> io::Result<()>,
+        pub unlock: fn(&Path),
+    }
+    static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
+    /// Set while the backend's own changes are applied: they are not sent back.
+    static FROM_BACKEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub fn set_backend(b: Backend) { *BACKEND.lock().unwrap() = Some(b); }
+    /// Whether the memory mirrors real files (an agent's panel).
+    pub fn mirrored() -> bool { BACKEND.lock().unwrap().is_some() }
+    /// The backend, for a change at `p` it takes (writable and covered).
+    fn backend_for(p: &Path) -> Option<Backend> {
+        if FROM_BACKEND.load(std::sync::atomic::Ordering::Relaxed) { return None }
+        let b = (*BACKEND.lock().unwrap())?;
+        ((b.covers)(p) == Some(true)).then_some(b)
+    }
+    /// Apply what the backend says changed without sending it back.
+    pub fn apply_quietly<R>(f: impl FnOnce() -> R) -> R {
+        let was = FROM_BACKEND.swap(true, std::sync::atomic::Ordering::Relaxed);
+        let r = f();
+        FROM_BACKEND.store(was, std::sync::atomic::Ordering::Relaxed);
+        r
+    }
+    /// A backend file known by its size and time, read on first use.
+    pub fn seed_remote(path: &Path, len: u64, modified: SystemTime) {
+        let p = norm(path);
+        apply_quietly(|| { if let Some(d) = p.parent() { let _ = create_dir_all(d); } });
+        with(|m| { if !matches!(m.get(&p), Some(Node::Dir(_))) { m.insert(p.clone(), Node::Backed { key: p, len, at: modified }); } });
+    }
 
     static NODES: LazyLock<Mutex<BTreeMap<PathBuf, Node>>> = LazyLock::new(|| Mutex::new(BTreeMap::from([(PathBuf::from("/"), Node::Dir(SystemTime::now()))])));
 
@@ -193,6 +291,7 @@ mod mem {
     /// Reads a backed file's bytes by its key, synchronously.
     pub fn set_loader(f: fn(&Path) -> Option<Vec<u8>>) { *LOADER.lock().unwrap() = Some(f); }
     fn load(key: &Path) -> io::Result<Vec<u8>> {
+        if let Some(b) = *BACKEND.lock().unwrap() { return (b.read)(key) }
         let f = *LOADER.lock().unwrap();
         f.and_then(|f| f(key)).ok_or_else(|| io::Error::other(format!("{}: couldn't be read", key.display())))
     }
@@ -248,6 +347,7 @@ mod mem {
         pub fn is_symlink(&self) -> bool { false }
         pub fn file_type(&self) -> FileType { self.kind }
         pub fn len(&self) -> u64 { self.len }
+        pub fn is_empty(&self) -> bool { self.len == 0 }
         pub fn modified(&self) -> io::Result<SystemTime> { Ok(self.modified) }
         pub fn created(&self) -> io::Result<SystemTime> { Ok(self.modified) }
         pub fn accessed(&self) -> io::Result<SystemTime> { Ok(self.modified) }
@@ -262,7 +362,7 @@ mod mem {
 
     /// `path` will be fetched from `url` on first use, by the fetcher.
     pub fn add_lazy(path: &Path, url: String) { LAZY.lock().unwrap().insert(norm(path), Lazy::Remote(url)); }
-    /// Fetches a lazy file; it calls `super::seed` with the bytes when they arrive.
+    /// Fetches a lazy file, then calls `finish_lazy` with what came (or didn't).
     pub fn set_fetcher(f: fn(PathBuf, String)) { *FETCHER.lock().unwrap() = Some(f); }
     pub(super) fn pending(p: &Path) -> bool {
         let p = norm(p);
@@ -284,6 +384,18 @@ mod mem {
     /// Where a lazy file not here yet is fetched from.
     pub fn lazy_url(p: &Path) -> Option<String> { LAZY.lock().unwrap().get(&norm(p)).map(|(Lazy::Remote(u) | Lazy::Loading(u))| u.clone()) }
     fn arrived(p: &Path) { LAZY.lock().unwrap().remove(p); }
+    /// A fetch of lazy file `path` from `url` settled, with its bytes or none when the browser couldn't get
+    /// them: the picture then shows as missing instead of loading for good. A file written meanwhile, or the
+    /// entry moved or fetched again from elsewhere, wins: false, and nothing changes.
+    pub fn finish_lazy(path: &Path, url: &str, bytes: Option<Vec<u8>>) -> bool {
+        let p = norm(path);
+        if !matches!(LAZY.lock().unwrap().get(&p), Some(Lazy::Loading(u)) if u == url) { return false }
+        match bytes {
+            Some(b) => { if let Some(d) = p.parent() { let _ = create_dir_all(d); } let _ = write(&p, b); }
+            None => { LAZY.lock().unwrap().remove(&p); }
+        }
+        true
+    }
     /// The lazy files under `dir` (itself included), not fetched yet.
     pub fn lazy_under(dir: &Path) -> Vec<PathBuf> { let d = norm(dir); LAZY.lock().unwrap().keys().filter(|k| k.starts_with(&d)).cloned().collect() }
 
@@ -342,6 +454,10 @@ mod mem {
         with(|m| {
             if !parent_is_dir(m, &p) { return Err(not_found(p.parent().unwrap_or(&p))) }
             if matches!(m.get(&p), Some(Node::Dir(_))) { return Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")) }
+            Ok(())
+        })?;
+        if let Some(b) = backend_for(&p) { (b.put)(&p, contents.as_ref())? }
+        with(|m| {
             m.insert(p.clone(), Node::File(Arc::new(Mutex::new(contents.as_ref().to_vec())), SystemTime::now()));
             arrived(&p);
             note(&p);
@@ -353,27 +469,30 @@ mod mem {
         with(|m| {
             if m.contains_key(&p) { return Err(io::Error::new(io::ErrorKind::AlreadyExists, "exists")) }
             if !parent_is_dir(m, &p) { return Err(not_found(&p)) }
-            note(&p);
-            m.insert(p, Node::Dir(SystemTime::now()));
             Ok(())
-        })
+        })?;
+        if let Some(b) = backend_for(&p) { (b.mkdir)(&p)? }
+        with(|m| { note(&p); m.insert(p, Node::Dir(SystemTime::now())); });
+        Ok(())
     }
     pub fn create_dir_all<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
-        with(|m| {
-            for a in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
-                match m.get(a) {
-                    Some(Node::Dir(_)) => {}
-                    Some(Node::File(..) | Node::Backed { .. }) => return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory")),
-                    None => { note(a); m.insert(a.to_path_buf(), Node::Dir(SystemTime::now())); }
+        for a in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            match with(|m| m.get(a).map(|n| matches!(n, Node::Dir(_)))) {
+                Some(true) => {}
+                Some(false) => return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory")),
+                None => {
+                    if let Some(b) = backend_for(a) { (b.mkdir)(a)? }
+                    with(|m| { note(a); m.insert(a.to_path_buf(), Node::Dir(SystemTime::now())); });
                 }
             }
-            Ok(())
-        })
+        }
+        Ok(())
     }
     pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
         // One not fetched yet is gone too (and so goes from the copy elsewhere).
+        if with(|m| matches!(m.get(&p), Some(Node::File(..) | Node::Backed { .. }))) && let Some(b) = backend_for(&p) { (b.remove)(&p)? }
         let was_lazy = LAZY.lock().unwrap().remove(&p).is_some();
         with(|m| match m.get(&p) {
             Some(Node::File(..) | Node::Backed { .. }) => { m.remove(&p); note(&p); Ok(()) }
@@ -387,15 +506,17 @@ mod mem {
         with(|m| {
             if !matches!(m.get(&p), Some(Node::Dir(_))) { return Err(not_found(&p)) }
             if children(m, &p).next().is_some() { return Err(io::Error::new(io::ErrorKind::DirectoryNotEmpty, "not empty")) }
-            m.remove(&p);
-            note(&p);
             Ok(())
-        })
+        })?;
+        if let Some(b) = backend_for(&p) { (b.rmdir)(&p, false)? }
+        with(|m| { m.remove(&p); note(&p); });
+        Ok(())
     }
     pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
+        if !with(|m| m.contains_key(&p)) { return Err(not_found(&p)) }
+        if let Some(b) = backend_for(&p) { (b.rmdir)(&p, true)? }
         with(|m| {
-            if !m.contains_key(&p) { return Err(not_found(&p)) }
             let gone: Vec<PathBuf> = children(m, &p).cloned().collect();
             for k in gone { m.remove(&k); }
             m.remove(&p);
@@ -407,6 +528,16 @@ mod mem {
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
         let (from, to) = (norm(from.as_ref()), norm(to.as_ref()));
         if from == to { return metadata(&from).map(|_| ()) }
+        // Both ends the backend's: renamed there. From memory only into it (a read-only place to a
+        // writable one): written there. Out of it: removed there.
+        if let Some(dir) = with(|m| m.get(&from).map(|n| matches!(n, Node::Dir(_)))) && with(|m| parent_is_dir(m, &to)) {
+            match (backend_for(&from), backend_for(&to)) {
+                (Some(b), Some(_)) => (b.rename)(&from, &to, dir)?,
+                (None, Some(b)) if !dir => (b.put)(&to, &read(&from)?)?,
+                (Some(b), None) if !dir => (b.remove)(&from)?,
+                _ => {}
+            }
+        }
         with(|m| {
             if !parent_is_dir(m, &to) { return Err(not_found(&to)) }
             // A file not fetched yet: it is fetched from where it was until the copy elsewhere has it here.
@@ -527,24 +658,35 @@ mod mem {
             let pos = if self.append { data.lock().unwrap().len() as u64 } else { 0 };
             let writes = self.write || self.append || self.truncate || self.create || self.create_new;
             if writes { note(&p) }
-            Ok(File { data, pos, append: self.append, path: writes.then_some(p) })
+            // A truncated file is written out even if nothing more is.
+            Ok(File { data, pos, append: self.append, path: writes.then(|| p.clone()), dirty: std::cell::Cell::new(self.truncate && self.write), at: p })
         }
     }
 
     /// `path`: set when opened to write, noted again when dropped (what was written by then).
-    pub struct File { data: Arc<Mutex<Vec<u8>>>, pos: u64, append: bool, path: Option<PathBuf> }
-    impl Drop for File { fn drop(&mut self) { if let Some(p) = &self.path { note(p) } } }
+    /// In an agent's panel a file written to goes to the backend when synced or dropped.
+    pub struct File { data: Arc<Mutex<Vec<u8>>>, pos: u64, append: bool, path: Option<PathBuf>, dirty: std::cell::Cell<bool>, at: PathBuf }
+    impl File {
+        fn flush_back(&self) -> io::Result<()> {
+            if !self.dirty.take() { return Ok(()) }
+            let Some(b) = backend_for(&self.at) else { return Ok(()) };
+            let bytes = self.data.lock().unwrap().clone();
+            (b.put)(&self.at, &bytes)
+        }
+    }
+    impl Drop for File { fn drop(&mut self) { let _ = self.flush_back(); if let Some(p) = &self.path { note(p) } } }
     impl File {
         pub fn open<P: AsRef<Path>>(p: P) -> io::Result<File> { OpenOptions::new().read(true).open(p) }
         pub fn create<P: AsRef<Path>>(p: P) -> io::Result<File> { OpenOptions::new().write(true).create(true).truncate(true).open(p) }
         pub fn options() -> OpenOptions { OpenOptions::new() }
-        pub fn lock(&self) -> io::Result<()> { Ok(()) }
-        pub fn lock_shared(&self) -> io::Result<()> { Ok(()) }
-        pub fn try_lock(&self) -> Result<(), std::fs::TryLockError> { Ok(()) }
-        pub fn unlock(&self) -> io::Result<()> { Ok(()) }
-        pub fn sync_all(&self) -> io::Result<()> { Ok(()) }
-        pub fn sync_data(&self) -> io::Result<()> { Ok(()) }
-        pub fn set_len(&self, n: u64) -> io::Result<()> { self.data.lock().unwrap().resize(n as usize, 0); Ok(()) }
+        /// The backend's lock, for a lock file it covers.
+        pub fn lock(&self) -> io::Result<()> { match backend_for(&self.at) { Some(b) => (b.lock)(&self.at), None => Ok(()) } }
+        pub fn lock_shared(&self) -> io::Result<()> { self.lock() }
+        pub fn try_lock(&self) -> Result<(), std::fs::TryLockError> { self.lock().map_err(std::fs::TryLockError::Error) }
+        pub fn unlock(&self) -> io::Result<()> { if let Some(b) = backend_for(&self.at) { (b.unlock)(&self.at) } Ok(()) }
+        pub fn sync_all(&self) -> io::Result<()> { self.flush_back() }
+        pub fn sync_data(&self) -> io::Result<()> { self.flush_back() }
+        pub fn set_len(&self, n: u64) -> io::Result<()> { self.data.lock().unwrap().resize(n as usize, 0); self.dirty.set(true); Ok(()) }
         pub fn metadata(&self) -> io::Result<Metadata> {
             Ok(Metadata { kind: FileType { dir: false }, len: self.data.lock().unwrap().len() as u64, modified: SystemTime::now() })
         }
@@ -567,6 +709,7 @@ mod mem {
             if d.len() < start + buf.len() { d.resize(start + buf.len(), 0) }
             d[start..start + buf.len()].copy_from_slice(buf);
             self.pos += buf.len() as u64;
+            self.dirty.set(true);
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
@@ -587,6 +730,22 @@ mod mem {
 
         // The web's paths use `/`; joined on Windows here they come with `\`.
         fn loader(key: &Path) -> Option<Vec<u8>> { key.starts_with("/opfs-test").then(|| key.to_string_lossy().replace('\\', "/").into_bytes()) }
+
+        /// A lazy fetch that failed settles (the picture is missing, not loading), a late answer doesn't
+        /// overwrite a file written meanwhile, and one for an entry fetched from elsewhere since is ignored.
+        #[test]
+        fn lazy_fetches_settle() {
+            let r = Path::new("/lazy-settle-test");
+            create_dir_all(r).unwrap();
+            let (gone, ok, mine) = (r.join("gone.png"), r.join("ok.png"), r.join("mine.png"));
+            for (p, u) in [(&gone, "u/gone"), (&ok, "u/ok"), (&mine, "u/mine")] { add_lazy(p, u.into()) }
+            assert!(pending(&gone) && pending(&ok) && pending(&mine));
+            assert!(!finish_lazy(&ok, "u/elsewhere", Some(b"x".to_vec())) && pending(&ok));
+            assert!(finish_lazy(&gone, "u/gone", None) && !pending(&gone) && metadata(&gone).is_err());
+            assert!(finish_lazy(&ok, "u/ok", Some(b"ok".to_vec())) && read(&ok).unwrap() == b"ok");
+            write(&mine, b"mine").unwrap();
+            assert!(!finish_lazy(&mine, "u/mine", Some(b"late".to_vec())) && read(&mine).unwrap() == b"mine");
+        }
 
         /// The web client's two kinds of files not held: backed (the worker's, read through the
         /// loader) and lazy (the page's, fetched when shown), through the moves the page makes.

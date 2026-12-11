@@ -25,12 +25,78 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Smallest image width and crop box side (`ZM`).
 pub(super) const MIN: f32 = 32.;
 /// Size of an image whose pixels can't be measured.
 const FALLBACK: (f32, f32) = (480., 270.);
 const FORMATS: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
+
+/// What a picture block can be made of: `FORMATS`, and SVG, kept as a PNG drawn from it (#648).
+fn takes(ext: &str) -> bool { FORMATS.contains(&ext) || is_svg_ext(ext) }
+
+fn is_svg_ext(ext: &str) -> bool { matches!(ext, "svg" | "svg+xml") }
+
+/// A file a picture block can be made of, by its extension.
+fn is_image_name(p: &Path) -> bool {
+    p.extension().and_then(|s| s.to_str()).is_some_and(|e| takes(&e.to_ascii_lowercase()))
+}
+
+/// Text that is one SVG document and nothing else (ChatGPT's 复制 on an SVG code block).
+pub(super) fn is_svg_text(t: &str) -> bool {
+    let t = t.trim();
+    let body = t.strip_prefix("<?xml").and_then(|r| r.split_once("?>")).map_or(t, |(_, r)| r.trim_start());
+    body.starts_with("<svg") && t.ends_with("</svg>") && svg_size(t.as_bytes()).is_some()
+}
+
+/// The fonts an SVG's text is drawn in: the system's, read once, on the first SVG.
+fn svg_fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static DB: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        std::sync::Arc::new(db)
+    }).clone()
+}
+
+fn svg_tree(bytes: &[u8]) -> Option<resvg::usvg::Tree> {
+    let opt = resvg::usvg::Options { fontdb: svg_fonts(), ..Default::default() };
+    resvg::usvg::Tree::from_data(bytes, &opt).ok()
+}
+
+/// An SVG's own size, in points.
+fn svg_size(bytes: &[u8]) -> Option<(f32, f32)> {
+    let opt = resvg::usvg::Options::default();
+    let s = resvg::usvg::Tree::from_data(bytes, &opt).ok()?.size();
+    (s.width() >= 1. && s.height() >= 1.).then(|| (s.width(), s.height()))
+}
+
+/// An SVG drawn as a PNG (#648): twice its size, at least 512 and at most 4096 pixels on its longer
+/// side, so it stays sharp shown at its own size on a Retina screen.
+fn svg_to_png(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let tree = svg_tree(bytes).ok_or(BAD_DIMS)?;
+    // Nothing drawn (a lazy page's placeholder): no picture.
+    if !tree.root().has_children() { return Err(BAD_DIMS) }
+    let size = tree.size();
+    let long = size.width().max(size.height());
+    if long < 1. { return Err(BAD_DIMS) }
+    let scale = (2. * long).clamp(512., 4096.) / long;
+    let (w, h) = (((size.width() * scale).round() as u32).max(1), ((size.height() * scale).round() as u32).max(1));
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or(BAD_DIMS)?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    // tiny-skia keeps premultiplied alpha; a PNG wants it straight.
+    let mut rgba = pixmap.take();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut px[..3] { *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8 }
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_raw(w, h, rgba).ok_or(BAD_DIMS)?.write_to(&mut png, image::ImageFormat::Png).map_err(|_| BAD_DIMS)?;
+    Ok(png.into_inner())
+}
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub(super) const BAD_FORMAT: &str = "图片格式仅支持 jpeg、jpg、png、gif、webp、bmp";
 const BAD_DIMS: &str = "识别图片宽高失败";
@@ -155,6 +221,9 @@ struct Lightbox {
     pull_side: bool,
     /// The note had the keyboard's focus when the viewer opened, and takes it back.
     refocus: bool,
+    /// A Mermaid block's diagram shown instead of the images (`ids` is that block
+    /// alone): no turning, no other pictures, 下载 saves the SVG.
+    diagram: Option<crate::mermaid::Diagram>,
 }
 
 pub struct ImageUi {
@@ -169,6 +238,8 @@ pub struct ImageUi {
     resize: Option<Resize>,
     crop: Option<CropEdit>,
     lightbox: Option<Lightbox>,
+    /// The selected picture pressed: its viewer opens on release unless the press drags it.
+    press_open: Option<BlockId>,
     lb_focus: FocusHandle,
     chrome_task: Option<Task<()>>,
     /// The window its toasts go to (`design::toast`).
@@ -179,7 +250,8 @@ pub struct ImageUi {
     pub(super) generation: u64,
     retried: HashMap<String, Instant>,
     /// Where dragged-in files would land, and the drop line.
-    pub(super) file_drop: Option<(BlockId, DropPlace, Bounds<Pixels>)>,
+    /// Where dragged files would land, its line, and the side of a picture they'd go beside.
+    pub(super) file_drop: Option<(BlockId, DropPlace, Bounds<Pixels>, Option<bool>)>,
 }
 
 type Decoded = Result<Arc<RenderImage>, ImageCacheError>;
@@ -233,10 +305,33 @@ thread_local! {
 static DECODERS: std::sync::LazyLock<async_lock::Semaphore> = std::sync::LazyLock::new(|| {
     async_lock::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 4))
 });
-/// Decodes waiting for a decoder, taken in the order they were asked for: the
-/// order pictures paint in, top to bottom.
+/// More decoders while a 瀑布流 is on screen (`boost_decoders`): the cores but two, 10 at
+/// most in all. A PNG shrinks row by row as it decodes, so each holds little.
+static EXTRA: std::sync::LazyLock<async_lock::Semaphore> = std::sync::LazyLock::new(|| {
+    let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let base = (n / 2).clamp(2, 4);
+    async_lock::Semaphore::new(n.saturating_sub(2).clamp(base, 10) - base)
+});
+/// Until when (`ms`) the extra decoders may run.
+static BOOST: AtomicU64 = AtomicU64::new(0);
+/// Decodes waiting for a decoder, taken in the order they were asked for (the
+/// order pictures paint in, top to bottom), save those a view ranked (`rank_pictures`).
 static QUEUE: std::sync::Mutex<Vec<Job>> = std::sync::Mutex::new(Vec::new());
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// How soon each file is wanted, as the last view to rank them said: lower first, all before
+/// the unranked.
+static RANKS: std::sync::Mutex<Option<HashMap<Arc<Path>, u32>>> = std::sync::Mutex::new(None);
+/// Each file's last decode shrunk to a few pixels a side, with its mean colour: drawn blurred
+/// in its place while it decodes again. Kept past the decodes (a few KiB each), up to `TINY_MAX`.
+/// The last field: drawn since its atlas tile last went (`DocImages::sweep`).
+static TINY: std::sync::Mutex<Option<HashMap<Arc<Path>, (Arc<RenderImage>, Hsla, Instant, bool)>>> = std::sync::Mutex::new(None);
+const TINY_MAX: usize = 4000;
+const TINY_SIDE: u32 = 24;
+/// A tiny picture not drawn for this long leaves the atlases (its pixels stay here). Tiles a few
+/// pixels a side, one per picture a 瀑布流 showed, sat beside the big ones in every texture and
+/// kept each from being freed when its big picture went: 2 GB of textures after scrolling
+/// through 3,000 pictures, against under 300 MB without them.
+const TINY_IN_ATLAS: Duration = Duration::from_secs(2);
 /// When each window last drew a frame (`ms`), for the decoders.
 static FRAME_MS: std::sync::Mutex<Vec<(WindowId, u64)>> = std::sync::Mutex::new(Vec::new());
 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
@@ -248,12 +343,18 @@ struct Job { seq: u64, work: Work, slot: std::sync::Weak<()>, wanted: Arc<Atomic
 /// Runs the earliest waiting decode, or skips it (None) when its slot is gone
 /// or the last frame of its window no longer drew it (scrolled past).
 async fn run_next() {
-    let _permit = DECODERS.acquire().await;
-    let job = { let mut q = QUEUE.lock().unwrap(); q.iter().enumerate().min_by_key(|(_, j)| j.seq).map(|(i, _)| i).map(|i| q.swap_remove(i)) };
+    let extra = if BOOST.load(Ordering::Relaxed) > ms() { EXTRA.try_acquire() } else { None };
+    let _permit = match extra { Some(p) => p, None => DECODERS.acquire().await };
+    let job = {
+        let mut q = QUEUE.lock().unwrap();
+        let ranks = RANKS.lock().unwrap();
+        let rank = |j: &Job| match (&j.work, ranks.as_ref()) { (Ok((p, _)), Some(r)) => r.get(p).copied().unwrap_or(u32::MAX), _ => u32::MAX };
+        q.iter().enumerate().min_by_key(|(_, j)| (rank(j), j.seq)).map(|(i, _)| i).map(|i| q.swap_remove(i))
+    };
     let Some(job) = job else { return };
     let frame = FRAME_MS.lock().unwrap().iter().find(|(w, _)| *w == job.window).map_or(0, |f| f.1);
     let skip = job.slot.strong_count() == 0 || job.wanted.load(Ordering::Relaxed) < frame;
-    let d = if skip { None } else { Some(match job.work { Ok((p, c)) => decode(&p, c), Err(fut) => fut.await }) };
+    let d = if skip { None } else { Some(match job.work { Ok((p, c)) => decode_kept(&p, c), Err(fut) => fut.await }) };
     if d.is_some() { DECODED.store(true, Ordering::Relaxed); }
     let _ = job.out.set(d).await;
 }
@@ -318,6 +419,16 @@ pub fn picture(path: &Path, long: f32) -> Img {
     match PICTURES.with(|p| p.get().cloned()) { Some(e) => im.image_cache(&e).load_visible_only(), None => im }
 }
 
+/// `picture`, loaded whenever it is laid out, on screen or not: a 瀑布流's cards just past the
+/// view decode before they come into it.
+pub fn picture_eager(path: &Path, long: f32) -> Img {
+    let cap = cap(long * SCALE.with(|s| s.get()));
+    let uri = SharedUri::from(format!("docpic:{cap}:{}", path.display()));
+    KEYS.with(|k| { k.borrow_mut().entry(uri.clone()).or_insert_with(|| (Arc::from(path), cap)); });
+    let im = img(uri);
+    match PICTURES.with(|p| p.get().cloned()) { Some(e) => im.image_cache(&e), None => im }
+}
+
 /// A board's image file (`board::render`), painted by hand: the pixels
 /// straight from the picture cache, decoded for a long edge of `long`
 /// logical pixels; None until they arrive (the view being painted is
@@ -330,10 +441,53 @@ pub fn board_picture(path: &Path, long: f32, window: &mut Window, cx: &mut App) 
     e.update(cx, |c, cx| c.load(&Resource::Uri(uri), window, cx))?.ok()
 }
 
-/// Decodes `path` with its long edge at most `cap` pixels (0: as is). The
-/// shrunken image keeps the file's size for layout through its scale factor.
-fn decode(path: &Path, cap: u32) -> Decoded {
+/// The extra decoders run for the next second: a 瀑布流 asks each frame it is drawn.
+pub fn boost_decoders() { BOOST.store(ms() + 1000, Ordering::Relaxed); }
+
+/// Which pictures a view wants first, lowest first (a 瀑布流: those on screen, nearest the
+/// middle, then those coming). Replaces the last ranking.
+pub fn rank_pictures(ranks: HashMap<Arc<Path>, u32>) { *RANKS.lock().unwrap() = Some(ranks); }
+
+/// `path`'s last decode a few pixels a side, to draw stretched (soft as a blur) while it
+/// decodes, and its mean colour.
+pub fn tiny(path: &Path) -> Option<(Arc<RenderImage>, Hsla)> {
+    let mut t = TINY.lock().unwrap();
+    let e = t.as_mut()?.get_mut(path)?;
+    e.2 = Instant::now();
+    e.3 = true;
+    Some((e.0.clone(), e.1))
+}
+
+/// When the picture `picture(path, long)` draws arrived: None while nothing of it is decoded,
+/// long ago when another size of it stands in.
+pub fn picture_ready(path: &Path, long: f32, cx: &App) -> Option<Instant> {
+    let cap = cap(long * SCALE.with(|s| s.get()));
+    let uri = SharedUri::from(format!("docpic:{cap}:{}", path.display()));
+    let e = PICTURES.with(|p| p.get().cloned())?;
+    let map = e.read(cx).0.clone();
+    let map = map.borrow();
+    if let Some(s) = map.get(&Resource::Uri(uri)) && s.image.is_some() { return Some(s.ready.unwrap_or(*START)) }
+    map.values().any(|s| s.path.as_deref() == Some(path) && matches!(s.image, Some(Ok(_)))).then_some(*START)
+}
+
+/// Decodes `path` with its long edge at most `cap` pixels (0: as is), keeping a few pixels of
+/// it for `tiny`.
+fn decode_kept(path: &Path, cap: u32) -> Decoded {
     let (im, w, _) = shrunk(path, cap)?;
+    if cap > 0 {
+        let mut t = im.thumbnail(TINY_SIDE, TINY_SIDE).into_rgba8();
+        let n = (t.width() * t.height()).max(1) as u64;
+        let sum = t.pixels().fold([0u64; 3], |s, p| [s[0] + p[0] as u64, s[1] + p[1] as u64, s[2] + p[2] as u64]);
+        let mean: Hsla = gpui::Rgba { r: (sum[0] / n) as f32 / 255., g: (sum[1] / n) as f32 / 255., b: (sum[2] / n) as f32 / 255., a: 1. }.into();
+        for px in t.as_chunks_mut::<4>().0 { px.swap(0, 2); }
+        let small = Arc::new(RenderImage::new(vec![image::Frame::new(t)]));
+        TINY.lock().unwrap().get_or_insert_with(HashMap::new).insert(Arc::from(path), (small, mean, Instant::now(), false));
+    }
+    finish(im, w)
+}
+
+/// The shrunken image keeps the file's size for layout through its scale factor.
+fn finish(im: image::DynamicImage, w: u32) -> Decoded {
     let mut rgba = im.into_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 { px.swap(0, 2); }
     let scale = rgba.width() as f32 / w.max(1) as f32;
@@ -401,6 +555,8 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
         Some(p) => p,
         None => {
             let bytes = fdl_core::vfs::read(path)?;
+            // a board's SVG picture (from excalidraw.com): drawn at its own size, or shrunk to `cap`
+            if is_svg(&bytes) { return svg_pixels(&bytes, cap).ok_or(ImageCacheError::Other(Arc::new(anyhow::anyhow!("svg")))); }
             let format = image::guess_format(&bytes)?;
             let jpeg = if format == image::ImageFormat::Jpeg && cap > 0 {
                 std::panic::catch_unwind(|| decode_jpeg(&bytes, cap)).ok().flatten()
@@ -423,6 +579,33 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
         small
     } else { im };
     Ok((im, w, h))
+}
+
+/// SVG source (a board picture's `image/svg+xml`): it opens with `<svg` or
+/// an XML prolog / comment / doctype before one.
+pub(crate) fn is_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let t = head.trim_start_matches('\u{feff}').trim_start();
+    t.starts_with("<svg") || ((t.starts_with("<?xml") || t.starts_with("<!--") || t.starts_with("<!DOCTYPE")) && head.contains("<svg"))
+}
+
+/// An SVG drawn into pixels: at its own size, the long edge at most `cap`
+/// (0: as is, but never past 4096); with its own size, as `shrunk` returns.
+/// Text in it uses the system fonts (loaded once).
+pub(crate) fn svg_pixels(bytes: &[u8], cap: u32) -> Option<(image::DynamicImage, u32, u32)> {
+    use resvg::{tiny_skia, usvg};
+    static FONTS: std::sync::OnceLock<Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    let mut o = usvg::Options { fontdb: FONTS.get_or_init(|| { let mut db = usvg::fontdb::Database::new(); db.load_system_fonts(); Arc::new(db) }).clone(), ..Default::default() };
+    o.resources_dir = None;
+    let tree = usvg::Tree::from_data(bytes, &o).ok()?;
+    let size = tree.size();
+    let (w, h) = (size.width().ceil().max(1.) as u32, size.height().ceil().max(1.) as u32);
+    let limit = if cap > 0 { cap } else { 4096 };
+    let k = (limit as f32 / w.max(h) as f32).min(1.);
+    let mut pm = tiny_skia::Pixmap::new(((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1))?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(pm.width() as f32 / size.width(), pm.height() as f32 / size.height()), &mut pm.as_mut());
+    let px: Vec<u8> = pm.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect();
+    Some((image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(pm.width(), pm.height(), px)?), w, h))
 }
 
 /// A PNG shrunk row by row as it decodes (box filter, alpha-weighted), so only
@@ -523,8 +706,11 @@ impl DocImages {
                     }
                     continue
                 }
+                // What it holds in the atlas, by its size: a hollowed picture has no pixels left
+                // here, and counted as nothing it never pushed the cache past its cap (a 瀑布流
+                // scrolled through 3,000 pictures kept 2 GB of textures).
                 let size = match &s.image {
-                    Some(Ok(im)) => (0..im.frame_count()).map(|i| im.as_bytes(i).map_or(0, |bytes| bytes.len())).sum(),
+                    Some(Ok(im)) => (0..im.frame_count().max(1)).map(|i| { let z = im.size(i); z.width.0.max(0) as usize * z.height.0.max(0) as usize * 4 }).sum(),
                     _ => 0,
                 };
                 bytes += size;
@@ -542,6 +728,22 @@ impl DocImages {
         });
         if !gone.is_empty() || hollowed > 0 || DECODED.swap(false, std::sync::atomic::Ordering::Relaxed) { self.1 = 3; }
         for im in gone { cx.drop_image(im, None); }
+        // The fewest-used tiny pictures past their cap go, a tenth at a time.
+        let old: Vec<Arc<RenderImage>> = {
+            let mut t = TINY.lock().unwrap();
+            let mut old = match t.as_mut().filter(|t| t.len() > TINY_MAX) {
+                Some(t) => {
+                    let mut by: Vec<(Arc<Path>, Instant)> = t.iter().map(|(p, e)| (p.clone(), e.2)).collect();
+                    by.sort_by_key(|(_, u)| *u);
+                    by.into_iter().take(TINY_MAX / 10).filter_map(|(p, _)| t.remove(&p).map(|e| e.0)).collect()
+                }
+                None => vec![],
+            };
+            // And those no longer drawn leave the atlases, kept here for the next time.
+            for e in t.iter_mut().flat_map(|t| t.values_mut()).filter(|e| e.3 && now - e.2 > TINY_IN_ATLAS) { e.3 = false; old.push(e.0.clone()); }
+            old
+        };
+        for im in old { cx.drop_image(im, None); }
         // Command buffers can release their last references after this sweep.
         if self.1 > 0 { self.1 -= 1; release_freed(); }
     }
@@ -661,6 +863,7 @@ impl ImageUi {
             resize: None,
             crop: None,
             lightbox: None,
+            press_open: None,
             lb_focus: cx.focus_handle(),
             chrome_task: None,
             window,
@@ -833,7 +1036,7 @@ fn error_el(w: f32, h: f32, missing: Option<&Path>, blocked: bool, border: Hsla,
         div()
             .id("img-retry")
             .text_color(Theme::link())
-            .cursor_default()
+            .cursor_control()
             .child(s)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
@@ -1010,11 +1213,38 @@ impl R<'_> {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
-                    // A click on the selected image opens the viewer. Touch: the first tap does, as
-                    // in Photos (a long press selects the image, for its toolbar).
-                    if ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none() && (crate::design::touch() || e.image_active(id, e.focus.is_focused(window))) {
+                    // A click on the selected image opens the viewer (on release, so that a press can
+                    // drag it), and so does the second click of a double click (the first selected it;
+                    // as in Feishu). Touch: the first tap does, as in Photos (a long press selects the
+                    // image, for its toolbar).
+                    e.img.press_open = None;
+                    let can_open = e.img.lightbox.is_none() && !ev.modifiers.shift && e.img.crop.is_none();
+                    let touch = crate::design::touch();
+                    let active = e.image_active(id, e.focus.is_focused(window));
+                    let draggable = !ev.modifiers.platform && !e.read_only && !touch;
+                    if can_open && (touch && ev.click_count == 1 || ev.click_count == 2 && (active || touch)) {
                         cx.stop_propagation();
                         window.prevent_default();
+                        e.open_lightbox(id, window, cx);
+                    } else if can_open && ev.click_count == 1 && active {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        e.img.press_open = Some(id);
+                        if draggable { e.press_handle(id, ev.position); }
+                        cx.notify();
+                    } else if ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none() && draggable {
+                        // Pressed on the picture itself, it can be dragged as its handle is: beside
+                        // another picture for a row, or anywhere in the page. The click still selects it.
+                        e.press_handle(id, ev.position);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |e, _: &MouseUpEvent, window, cx| {
+                    // Released without dragging it: the viewer.
+                    let dragged = e.block_drag.as_ref().is_some_and(|d| d.started);
+                    if e.img.press_open.take() == Some(id) && !dragged && e.img.lightbox.is_none() {
                         e.open_lightbox(id, window, cx);
                     }
                 }),
@@ -1286,6 +1516,20 @@ impl Editor {
             *height = Some(h);
         }
         cx.notify();
+    }
+
+    /// #639: the picture `frac` of the room it has (the page, or its column), keeping its shape; one undo step.
+    pub(super) fn set_image_fraction(&mut self, id: BlockId, frac: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((g, container)) = self.image_geo(id) else { return };
+        let w = clampf((container * frac).round(), MIN, container.max(MIN));
+        if (g.w - w).abs() < 0.5 || g.w <= 0. { return }
+        let h = w * g.h / g.w;
+        self.core.checkpoint(EditKind::Other);
+        if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(id).map(|b| &mut b.kind) {
+            *width = Some(w);
+            *height = Some(h);
+        }
+        self.changed_preserving_viewport(window, cx);
     }
 
     pub(super) fn end_resize(&mut self, cx: &mut Context<Self>) {
@@ -1595,6 +1839,30 @@ impl Editor {
             );
             widths.push(tw::TOGGLE);
         }
+        if !cropping && ok {
+            // #639: 25 / 50 / 75 / 100% of the room the picture has (the page, or its column), one undo step each.
+            let now = self.image_geo(id).map(|(g, c)| g.w / c.max(1.));
+            let g = crate::design::geo();
+            let mut style = window.text_style();
+            style.font_family = crate::theme::ui_family().into();
+            bar = bar.child(sep());
+            widths.push(tw::SEPARATOR);
+            for (key, pct) in [("itb-w25", 25u8), ("itb-w50", 50), ("itb-w75", 75), ("itb-w100", 100)] {
+                let text = format!("{pct}%");
+                let lw = f32::from(window.text_system().shape_line(text.clone().into(), px(g.text), &[style.to_run(text.len())], None).width);
+                let on = now.is_some_and(|f| (f * 100. - pct as f32).abs() < 0.5);
+                bar = bar.child(
+                    Toggle::new(key).label(text).pressed(on)
+                        .tip_above(match pct { 25 => crate::settings::tr("页宽的 25%", "25% of the page"), 50 => crate::settings::tr("页宽的 50%", "50% of the page"), 75 => crate::settings::tr("页宽的 75%", "75% of the page"), _ => crate::settings::tr("页宽的 100%", "100% of the page") }, None)
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            e.set_image_fraction(id, pct as f32 / 100., window, cx);
+                        })),
+                );
+                widths.push((lw + 20.).max(32.));
+            }
+        }
         if !cropping {
             bar = bar.child(sep()).child(
                 btn("itb-copy", "copy")
@@ -1651,7 +1919,7 @@ impl Editor {
                 );
                 widths.push(lw + 2. * g.button_px);
             }
-            if let Some(target) = target.filter(|_| !cfg!(target_family = "wasm")) {
+            if let Some(target) = target.filter(|_| crate::local_folders::can_reveal()) {
                 bar = bar.child(
                     Button::ghost("itb-reveal").sized(ButtonSize::Sm).icon("folder")
                         .tip_above(crate::local_folders::show_in_files(), None)
@@ -1707,7 +1975,7 @@ impl Editor {
     // ---- lightbox
 
     /// The viewer is up (iOS: its black room wants the status bar's light text).
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     pub fn viewer_open(&self) -> bool { self.img.lightbox.as_ref().is_some_and(|l| l.closing.is_none()) }
 
     fn open_lightbox(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1718,6 +1986,15 @@ impl Editor {
             }
         });
         let ix = ids.iter().position(|i| *i == id).unwrap_or(0);
+        self.open_viewer(ids, ix, None, window, cx);
+    }
+
+    /// A Mermaid block's diagram in the viewer, to zoom and pan (#614).
+    pub(super) fn open_diagram(&mut self, id: BlockId, d: crate::mermaid::Diagram, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_viewer(vec![id], 0, Some(d), window, cx);
+    }
+
+    fn open_viewer(&mut self, ids: Vec<BlockId>, ix: usize, diagram: Option<crate::mermaid::Diagram>, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let vp = window.viewport_size();
         self.img.lightbox = Some(Lightbox {
@@ -1744,6 +2021,7 @@ impl Editor {
             pull_side: false,
             // Touch: a picture tapped while reading leaves the keyboard down afterwards.
             refocus: !crate::design::touch() || self.focus.is_focused(window),
+            diagram,
         });
         window.focus(&self.img.lb_focus, cx);
         cx.notify();
@@ -1773,6 +2051,7 @@ impl Editor {
     /// Rotated pixel size of the current image.
     fn lb_size(&self) -> Option<(f32, f32)> {
         let lb = self.img.lightbox.as_ref()?;
+        if let Some(d) = &lb.diagram { return Some(d.size) }
         let (_, _, w, h) = self.lb_source(*lb.ids.get(lb.ix)?)?;
         Some(if lb.rot % 2 == 1 { (h, w) } else { (w, h) })
     }
@@ -1782,7 +2061,11 @@ impl Editor {
         let Some((w, h)) = self.lb_size() else { return };
         let Some(lb) = &mut self.img.lightbox else { return };
         let (vw, vh) = lb.vp;
-        if h / w > 2.4 && h >= vh && w > 400. {
+        if lb.diagram.is_some() {
+            // Drawn at twice its size: sharp up to 200%.
+            lb.scale = 2f32.min(0.95 * vw / w).min(0.9 * vh / h);
+            (lb.tx, lb.ty) = (0., 0.);
+        } else if h / w > 2.4 && h >= vh && w > 400. {
             lb.scale = (520f32).min(0.95 * vw) / w;
             lb.tx = 0.;
             lb.ty = (h * lb.scale - vh) / 2.;
@@ -1892,6 +2175,7 @@ impl Editor {
 
     fn lb_rotate(&mut self, cx: &mut Context<Self>) {
         let Some(lb) = &mut self.img.lightbox else { return };
+        if lb.diagram.is_some() { return }
         lb.rot = (lb.rot + 1) % 4;
         lb.tx = 0.;
         lb.ty = 0.;
@@ -1925,6 +2209,16 @@ impl Editor {
     /// 下载: saves the shown (cropped) image.
     fn lb_download(&mut self, cx: &mut Context<Self>) {
         let Some(lb) = &self.img.lightbox else { return };
+        if let Some(d) = &lb.diagram {
+            let bytes = d.image.bytes.clone();
+            let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
+            let rx = cx.prompt_for_new_path(&dir, Some("diagram.svg"));
+            cx.spawn(async move |_, _| {
+                if let Ok(Ok(Some(dest))) = rx.await { let _ = fdl_core::vfs::write(&dest, &bytes); }
+            })
+            .detach();
+            return;
+        }
         let Some((path, crop, _, _)) = lb.ids.get(lb.ix).and_then(|id| self.lb_source(*id)) else { return };
         let fmt = image::ImageReader::open(&path).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.format());
         let ext = fmt.and_then(|f| f.extensions_str().first().copied()).unwrap_or("png");
@@ -2013,7 +2307,9 @@ impl Editor {
         }
         let animating = lb.opened.elapsed().as_secs_f32() < FADE || lb.closing.is_some() || lb.chrome_t.elapsed().as_secs_f32() < FADE;
         let cur = lb.ids.get(lb.ix).copied();
-        if cur.is_none_or(|id| self.lb_source(id).is_none()) {
+        let diagram = lb.diagram.is_some();
+        let gone = |id: BlockId| if diagram { !matches!(self.core.kind_of(id), Some(BlockKind::Code { lang, .. }) if lang == crate::mermaid::LANG) } else { self.lb_source(id).is_none() };
+        if cur.is_none_or(gone) {
             // The image went away (undo, another edit).
             if let Some(lb) = &mut self.img.lightbox
                 && lb.closing.is_none()
@@ -2037,7 +2333,7 @@ impl Editor {
     pub(super) fn lightbox_el(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lb = self.img.lightbox.as_ref()?;
         let id = *lb.ids.get(lb.ix)?;
-        let (path, crop, _, _) = self.lb_source(id)?;
+        let source = if lb.diagram.is_some() { None } else { Some(self.lb_source(id)?) };
         let (w, h) = self.lb_size()?;
         let (vw, vh) = lb.vp;
         let fade = match lb.closing {
@@ -2055,7 +2351,11 @@ impl Editor {
         let backdrop = if touch { 1. - (lb.pull.1.abs() / 300.).min(0.7) } else { 0.8 };
         let chrome = if touch { 1. } else { chrome };
         let can_drag = sw > vw + 0.5 || sh > vh + 0.5;
-        let pic = if lb.rot == 0 {
+        let pic = if let Some(d) = &lb.diagram {
+            // On the page it was coloured for.
+            div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).rounded(px(8.)).bg(crate::theme::Theme::code_bg()).child(img(d.source()).size_full().object_fit(ObjectFit::Fill))
+        } else if let Some((path, crop, _, _)) = source.as_ref().filter(|_| lb.rot == 0) {
+            let (path, crop) = (path, *crop);
             let (frw, frh) = (crop[2] - crop[0], crop[3] - crop[1]);
             let (fw, fh) = (sw / frw, sh / frh);
             div()
@@ -2067,7 +2367,7 @@ impl Editor {
                 .overflow_hidden()
                 .bg(gpui::white())
                 .child(
-                    picture(&path, fw.max(fh))
+                    picture(path, fw.max(fh))
                         .absolute()
                         .left(px(-crop[0] * fw))
                         .top(px(-crop[1] * fh))
@@ -2111,7 +2411,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_default()
+            .cursor_control()
             .opacity(chrome)
             .child(icon("x", 20., white))
             .on_mouse_down(
@@ -2134,7 +2434,7 @@ impl Editor {
                 .child(icon(ic, 18., white))
                 .map(|d| {
                     if enabled {
-                        d.cursor_default().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
+                        d.cursor_control().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |e, _, window, cx| {
                                 cx.stop_propagation();
@@ -2165,10 +2465,13 @@ impl Editor {
             .font_family(theme::ui_family())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(tool("lb-prev", "chevron-left", crate::settings::text("上一张"), lb.ix > 0, |e, _, cx| e.lb_go(-1, cx)))
-            .child(label(format!("{}/{}", lb.ix + 1, n), 0.))
-            .child(tool("lb-next", "chevron-right", crate::settings::text("下一张"), lb.ix + 1 < n, |e, _, cx| e.lb_go(1, cx)))
-            .child(sep())
+            // A diagram is one picture, not turned.
+            .when(lb.diagram.is_none(), |d| {
+                d.child(tool("lb-prev", "chevron-left", crate::settings::text("上一张"), lb.ix > 0, |e, _, cx| e.lb_go(-1, cx)))
+                    .child(label(format!("{}/{}", lb.ix + 1, n), 0.))
+                    .child(tool("lb-next", "chevron-right", crate::settings::text("下一张"), lb.ix + 1 < n, |e, _, cx| e.lb_go(1, cx)))
+                    .child(sep())
+            })
             .child(tool("lb-out", "zoom-out", crate::settings::text("缩小"), lb.scale > 0.1 + 1e-4, |e, _, cx| e.lb_zoom(1. / 1.15, cx)))
             .child(label(format!("{}%", (lb.scale * 100.).round() as i32), 40.))
             .child(tool("lb-in", "zoom-in", crate::settings::text("放大"), lb.scale < 5. - 1e-4, |e, _, cx| e.lb_zoom(1.15, cx)))
@@ -2178,7 +2481,7 @@ impl Editor {
                 tool("lb-size", "one-to-one", crate::settings::text("原始尺寸"), true, |e, _, cx| e.lb_toggle(cx))
             })
             .child(sep())
-            .child(tool("lb-rotate", "rotate-ccw-square", crate::settings::text("旋转"), true, |e, _, cx| e.lb_rotate(cx)))
+            .when(lb.diagram.is_none(), |d| d.child(tool("lb-rotate", "rotate-ccw-square", crate::settings::text("旋转"), true, |e, _, cx| e.lb_rotate(cx))))
             .child(tool("lb-download", "download", crate::settings::text("下载"), true, |e, _, cx| e.lb_download(cx)));
         // Touch: fingers zoom; the pill keeps to pointers.
         let pill = div().absolute().bottom(px(20.)).left_0().w(px(vw)).flex().justify_center().opacity(if touch { 0. } else { chrome }).when(!touch, |d| d.child(pill));
@@ -2213,6 +2516,9 @@ impl Editor {
                 cx.listener(|e, ev: &MouseDownEvent, _, cx| {
                     // Touch: a double tap zooms in and back; a single one leaves the picture be.
                     if crate::design::touch() { if ev.click_count == 2 { e.lb_toggle(cx); } return }
+                    // The second click of the double click that opened the viewer leaves it open
+                    // (a click closes it on release).
+                    if ev.click_count >= 2 { return }
                     if let Some(lb) = &mut e.img.lightbox {
                         lb.press = Some((ev.position, lb.tx, lb.ty));
                         lb.moved = false;
@@ -2296,7 +2602,20 @@ impl Editor {
     /// Dragged files over the page: the drop line follows the pointer.
     pub(super) fn file_drag_move(&mut self, ev: &DragMoveEvent<ExternalPaths>, _: &mut Window, cx: &mut Context<Self>) {
         let p = ev.event.position;
-        let d = if ev.bounds.contains(&p) { self.file_drop_at(p) } else { None };
+        let paths = ev.drag(cx).paths().to_vec();
+        self.file_drag_over(p, &paths, ev.bounds.contains(&p), cx);
+    }
+
+    /// `file_drag_move` at `p`, `inside` the page.
+    pub fn file_drag_over(&mut self, p: Point<Pixels>, paths: &[PathBuf], inside: bool, cx: &mut Context<Self>) {
+        // Pictures only: beside a picture, to make a row with it.
+        let pics = !paths.is_empty() && paths.iter().all(|f| is_image_name(f));
+        let side = (pics && inside).then(|| self.picture_side_at(p)).flatten();
+        let d = match side {
+            Some((t, before, line)) => Some((t, DropPlace::After, line, Some(before))),
+            None if inside => self.file_drop_at(p).map(|(t, pl, l)| (t, pl, l, None)),
+            None => None,
+        };
         if d != self.img.file_drop {
             self.img.file_drop = d;
             cx.notify();
@@ -2304,15 +2623,61 @@ impl Editor {
     }
 
     pub(super) fn file_drop_line(&self) -> Option<AnyElement> {
-        let (_, _, l) = self.img.file_drop?;
+        let (_, _, l, side) = self.img.file_drop?;
         let o = self.content_origin.get();
-        // The drop indicator: a 2pt accent line, its ends rounded.
-        Some(div().absolute().left(l.left() - o.x).top(l.top() - o.y).w(l.size.width).h(px(2.)).rounded(px(1.)).bg(Theme::primary()).into_any_element())
+        // The drop indicator: a 2pt accent line, its ends rounded; upright beside a picture.
+        let h = if side.is_some() { l.size.height } else { px(2.) };
+        Some(div().absolute().left(l.left() - o.x).top(l.top() - o.y).w(l.size.width).h(h).rounded(px(1.)).bg(Theme::primary()).into_any_element())
     }
 
     pub(super) fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.img.file_drop.take().map(|(t, p, _)| (t, p)).or_else(|| self.caret_drop());
-        self.insert_files(paths.paths(), target, window, cx);
+        self.drop_file_paths(paths.paths(), window, cx)
+    }
+
+    /// `drop_files` of these paths, where the last `file_drag_over` put the drop.
+    pub fn drop_file_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let drop = self.img.file_drop.take();
+        let side = drop.and_then(|d| d.3);
+        let target = drop.map(|(t, p, _, _)| (t, p)).or_else(|| self.caret_drop());
+        self.insert_files(paths, target, side, window, cx);
+    }
+
+    /// A new picture (dropped, pasted or picked) takes 设置 › 编辑 › 插入图片的默认宽度: its own
+    /// size (no wider than the page), or 25 / 50 / 75 / 100% of the page's width; and 插入图片的对齐方式.
+    pub(super) fn size_new_image(&self, b: &mut Block) {
+        if !matches!(b.kind, BlockKind::Image { .. }) { return }
+        // 插入图片的对齐方式 (#606): centred unless set to the left.
+        if crate::settings::prefs().image_align == "left" { b.align = Align::Left }
+        let BlockKind::Image { width, .. } = &mut b.kind else { return };
+        let page = self.content_width();
+        let share = match crate::settings::prefs().image_width.as_str() { "25" => 0.25, "half" | "50" => 0.5, "75" => 0.75, "fit" | "100" => 1., _ => return };
+        *width = Some((page * share).round());
+    }
+
+    /// Pictures inserted together (#603) — picked, dropped or pasted at once — as a small gallery:
+    /// rows of three side by side, each opening in the viewer, whose ← → go through them all.
+    /// Not inside a column (no grid goes there) nor in a Markdown file (it keeps no columns).
+    pub(super) fn gallery(&self, blocks: Vec<Block>, at: Option<BlockId>) -> Vec<Block> {
+        let pictures = blocks.iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count();
+        if pictures < 2 || pictures != blocks.len() || self.markdown || at.is_some_and(|t| self.core.in_columns(t)) { return blocks }
+        fdl_core::editor::core::picture_rows(blocks, 3)
+    }
+
+    /// The picture whose left or right edge `p` is at, the side (true: left) and the upright line:
+    /// pictures dropped there make a row with it.
+    fn picture_side_at(&self, p: Point<Pixels>) -> Option<(BlockId, bool, Bounds<Pixels>)> {
+        if !self.list.viewport_bounds().contains(&p) { return None }
+        self.img.boxes.borrow().iter().find_map(|(&target, b)| {
+            if !self.core.takes_images_beside(target) { return None }
+            let edge = b.size.width * 0.25;
+            let mid = p.y > b.top() + b.size.height * 0.2 && p.y < b.bottom() - b.size.height * 0.2;
+            let left = p.x >= b.left() - px(24.) && p.x <= b.left() + edge;
+            let right = p.x >= b.right() - edge && p.x <= b.right() + px(24.);
+            (mid && (left || right)).then(|| {
+                let x = if left { b.left() - px(4.) } else { b.right() + px(2.) };
+                (target, left, Bounds::from_corners(point(x, b.top()), point(x + px(2.), b.bottom())))
+            })
+        })
     }
 
     /// Where files go without a drop line: after the caret's block (before the first, from the title).
@@ -2326,10 +2691,11 @@ impl Editor {
     }
 
     /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
-    pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `side`: beside the target picture (true: on its left), the pictures in a row with it.
+    pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-            FORMATS.contains(&ext.as_str())
+            takes(&ext)
         });
         let mut blocks = vec![];
         let mut err = None;
@@ -2346,8 +2712,15 @@ impl Editor {
             let after = blocks.last().map(|b| (b.id, DropPlace::After)).or(target);
             self.import_files(others.into_iter().cloned().collect(), after, window, cx);
         }
+        for b in &mut blocks { self.size_new_image(b) }
         let Some(last) = blocks.last().map(|b| b.id) else { return cx.notify() };
+        let beside = match (target, side) {
+            (Some((t, _)), Some(before)) if self.core.takes_images_beside(t) => Some((t, before)),
+            _ => None,
+        };
+        if beside.is_none() { blocks = self.gallery(blocks, target.map(|(t, _)| t)) }
         match target {
+            _ if let Some((t, before)) = beside && self.core.insert_images_beside(blocks.clone(), t, before) => {}
             Some((t, place)) => self.core.insert_blocks_at(blocks, t, place),
             None => {
                 self.core.checkpoint(EditKind::Other);
@@ -2365,12 +2738,16 @@ impl Editor {
 
     /// Fetches queued remote images into the cache (`curl`, off the main thread).
     pub(super) fn start_downloads(&mut self, cx: &mut Context<Self>) {
-        let queued: Vec<String> = self.img.remote.borrow().iter().filter(|(_, s)| **s == Remote::Queued).map(|(u, _)| u.clone()).collect();
+        // A few at a time (#607): a long article pasted at once asked one image host for dozens of
+        // pictures together, and those past what it allows failed. The rest start as these land.
+        let busy = self.img.remote.borrow().values().filter(|s| **s == Remote::Pending).count();
+        let queued: Vec<String> = self.img.remote.borrow().iter().filter(|(_, s)| **s == Remote::Queued).map(|(u, _)| u.clone()).take(MAX_DOWNLOADS.saturating_sub(busy)).collect();
         for url in queued {
             self.img.remote.borrow_mut().insert(url.clone(), Remote::Pending);
             let dest = self.img.remote_path(&url);
             let u = url.clone();
-            let task = cx.background_executor().spawn(async move { download(&u, &dest) });
+            let refs = referers(&u);
+            let task = cx.background_executor().spawn(async move { refs.iter().any(|r| download(&u, &dest, r.as_deref())) });
             cx.spawn(async move |this, cx| {
                 let ok = task.await;
                 let _ = this.update(cx, |e, cx| {
@@ -2395,6 +2772,36 @@ impl Editor {
 /// document may be closed before the download lands, and is relinked the
 /// next time an editor opens it.
 static PASTED: std::sync::Mutex<Vec<(String, Option<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The page each pasted web picture was copied from (`clipboard::clipboard_source_url`), for its Referer.
+static PAGES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remembers `page` as where these pasted pictures came from.
+pub(super) fn note_pasted_page(urls: &[String], page: Option<String>) {
+    let Some(page) = page else { return };
+    let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    for u in urls {
+        pages.retain(|(x, _)| x != u);
+        pages.push((u.clone(), page.clone()));
+    }
+}
+
+/// The Referers a picture is fetched with, in turn (#626): the page it was copied from, else its own
+/// site (`https://host/`: WordPress and 公众号-style hotlink guards take their own site), then none
+/// (hosts that take only an empty one).
+fn referers(url: &str) -> Vec<Option<String>> {
+    let page = PAGES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(u, _)| u == url).map(|(_, p)| p.clone());
+    let site = url.split_once("://").and_then(|(scheme, rest)| {
+        let host = rest.split(['/', '?', '#']).next().filter(|h| !h.is_empty())?;
+        Some(format!("{scheme}://{host}/"))
+    });
+    let mut out: Vec<Option<String>> = vec![];
+    for r in [page, site].into_iter().flatten() {
+        if !out.contains(&Some(r.clone())) { out.push(Some(r)) }
+    }
+    out.push(None);
+    out
+}
 
 impl Editor {
     /// Queues pasted web images for download now (not only once scrolled
@@ -2465,9 +2872,17 @@ fn remote_srcs(blocks: &[Block], out: &mut Vec<String>) {
     }
 }
 
+/// Bytes that begin as an SVG document does (after any XML declaration, doctype or comment).
+fn looks_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let head = head.trim_start_matches('\u{feff}').trim_start();
+    head.starts_with("<svg") || (head.starts_with('<') && head.contains("<svg"))
+}
+
 /// A downloaded remote image (no extension in the cache) as a new asset.
 fn adopt_file(cached: &Path) -> Option<PathBuf> {
     let bytes = fdl_core::vfs::read(cached).ok()?;
+    if looks_svg(&bytes) { return store_image(&bytes, "svg").ok() }
     let ext = match image::guess_format(&bytes).ok()? {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
@@ -2482,9 +2897,12 @@ fn adopt_file(cached: &Path) -> Option<PathBuf> {
 /// Some image hosts refuse requests that don't look like a browser — 知乎's
 /// zhimg.com answers `curl/8.x` with 403 before it even looks at the path — so
 /// the fetch goes out with a browser's User-Agent.
+/// Remote pictures fetched at once; the others wait their turn.
+const MAX_DOWNLOADS: usize = 4;
+
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-fn download(url: &str, dest: &Path) -> bool {
+fn download(url: &str, dest: &Path, referer: Option<&str>) -> bool {
     let Some(dir) = dest.parent() else { return false };
     let Some(assets) = dir.parent() else { return false };
     if !assets.fs_symlink_metadata().is_ok_and(|m| m.is_dir())
@@ -2492,7 +2910,9 @@ fn download(url: &str, dest: &Path) -> bool {
     let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-A", BROWSER_UA, "--"])
+    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA])
+        .args(referer.map(|r| ["-e", r]).into_iter().flatten())
+        .arg("--")
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(file)
@@ -2503,7 +2923,8 @@ fn download(url: &str, dest: &Path) -> bool {
     let fetched = curl.status().is_ok_and(|s| s.success());
     drop(curl);
     let ok = fetched
-        && image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
+        && (image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
+            || fdl_core::vfs::read(&tmp).is_ok_and(|b| looks_svg(&b) && svg_size(&b).is_some()))
         && fdl_core::vfs::rename(&tmp, dest).is_ok();
     if !ok {
         let _ = fdl_core::vfs::remove_file(&tmp);
@@ -2548,7 +2969,8 @@ pub(crate) fn clipboard_image_data(img: &gpui::Image) -> Result<(std::borrow::Co
         ImageFormat::Gif => "gif",
         ImageFormat::Webp => "webp",
         ImageFormat::Bmp => "bmp",
-        ImageFormat::Svg | ImageFormat::Ico | ImageFormat::Pnm => return Err(BAD_FORMAT),
+        ImageFormat::Svg => "svg",
+        ImageFormat::Ico | ImageFormat::Pnm => return Err(BAD_FORMAT),
         ImageFormat::Tiff => {
             let im = image::ImageReader::with_format(std::io::Cursor::new(&img.bytes), image::ImageFormat::Tiff)
                 .decode().map_err(|_| BAD_DIMS)?;
@@ -2564,8 +2986,10 @@ pub(crate) fn clipboard_image_data(img: &gpui::Image) -> Result<(std::borrow::Co
 /// The picture copied into `assets`, as an image block.
 fn image_block_named(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<Block, &'static str> {
     let path = store_image_in(assets, bytes, ext, name)?;
+    // An SVG's PNG is drawn at twice its size or more: shown at the SVG's own width.
+    let width = if is_svg_ext(&ext.to_ascii_lowercase()) { svg_size(bytes).map(|(w, _)| w.round()) } else { None };
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width, height: None, caption: None, crop: None },
         RichText::default(),
     );
     b.align = Align::Center;
@@ -2582,13 +3006,19 @@ pub(crate) fn store_image_named(bytes: &[u8], ext: &str, name: Option<&str>) -> 
 
 /// `store_image_named` into `assets`: an import names the library it writes to, never the one in front.
 fn store_image_in(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<PathBuf, &'static str> {
-    let ext = ext.to_ascii_lowercase();
-    if !FORMATS.contains(&ext.as_str()) {
+    let mut ext = ext.to_ascii_lowercase();
+    if !takes(&ext) {
         return Err(BAD_FORMAT);
     }
     if bytes.len() as u64 > MAX_BYTES {
         return Err(TOO_BIG);
     }
+    let drawn;
+    let bytes = if is_svg_ext(&ext) {
+        drawn = svg_to_png(bytes)?;
+        ext = "png".into();
+        &drawn[..]
+    } else { bytes };
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()
@@ -2609,7 +3039,7 @@ pub(crate) fn image_block_from_file(p: &Path) -> Result<Block, &'static str> { i
 /// `image_block_from_file`, copied into `assets`.
 pub(crate) fn image_block_from_file_in(assets: &Path, p: &Path) -> Result<Block, &'static str> {
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !p.fs_is_file() || !FORMATS.contains(&ext.as_str()) {
+    if !p.fs_is_file() || !takes(&ext) {
         return Err(BAD_FORMAT);
     }
     if fdl_core::vfs::metadata(p).map(|m| m.len()).unwrap_or(0) > MAX_BYTES {
@@ -2643,7 +3073,7 @@ pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
 
 pub(crate) fn is_local_image_file(p: &Path) -> bool {
     let ext = p.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
-    p.fs_is_absolute() && FORMATS.contains(&ext.as_str()) && p.fs_is_file()
+    p.fs_is_absolute() && takes(&ext) && p.fs_is_file()
 }
 
 /// File name of a remote image's download in `assets/remote`.
@@ -2679,7 +3109,13 @@ pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
         let local = if let Some(data) = src.strip_prefix("data:image/") {
             let Some((head, payload)) = data.split_once(',') else { return false };
             let ext = head.split(';').next().unwrap_or_default().replace("jpeg", "jpg");
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload.trim()) else { return false };
+            let bytes = if head.contains(";base64") || !is_svg_ext(&ext) {
+                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload.trim()) else { return false };
+                bytes
+            } else {
+                // `data:image/svg+xml,%3Csvg…` / `;utf8,<svg…`: the SVG written out.
+                fdl_core::paste::percent_decode_str(payload).into_bytes()
+            };
             image_block_named(assets, &bytes, &ext, None)
         } else if let Some(file) = local_file(src) {
             // Any absolute path, Windows' `C:\…` too: never left pointing at the folder it came from.
@@ -2705,9 +3141,59 @@ pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap, clipboard_image_data, decode, decode_png, local_file, local_image_path, pasted_remote, BAD_DIMS};
+    use super::{cap, clipboard_image_data, decode_kept, decode_png, image_block_from_file_in, image_block_named, is_image_name, is_local_image_file, is_svg_text, local_file, local_image_path, localize_images_in, looks_svg, pasted_remote, BAD_DIMS};
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
+
+    /// #648: an SVG file, a `data:` SVG written out or in base64, and SVG code become a PNG drawn
+    /// sharp from it, shown at the SVG's own width; an empty one is refused.
+    #[test]
+    fn svg_pictures_come_in_as_sharp_pngs() {
+        use base64::Engine;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60"><rect width="120" height="60" fill="#3b82f6"/><circle cx="30" cy="30" r="20" fill="#fff"/></svg>"##;
+        let dir = std::env::temp_dir().join(format!("quiet-svg-{}", uuid::Uuid::new_v4()));
+        let assets = dir.join(".assets");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("logo.svg");
+        std::fs::write(&file, svg).unwrap();
+        assert!(is_local_image_file(&file) && is_image_name(&file));
+        let check = |b: &Block| {
+            let BlockKind::Image { src, width, .. } = &b.kind else { panic!("not a picture") };
+            assert!(src.ends_with(".png"), "{src}");
+            assert_eq!(*width, Some(120.));
+            let (w, h) = image::image_dimensions(src).unwrap();
+            assert_eq!((w, h), (512, 256), "twice its size, at least 512 on the long side");
+            let px = image::open(src).unwrap().to_rgba8();
+            assert_eq!(px.get_pixel(2, 2).0, [0x3b, 0x82, 0xf6, 255]);
+            assert_eq!(px.get_pixel(128, 128).0, [255, 255, 255, 255]);
+        };
+        check(&image_block_from_file_in(&assets, &file).unwrap());
+        let percent = svg.replace('<', "%3C").replace('>', "%3E").replace('#', "%23").replace('"', "'");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(svg);
+        for src in [format!("data:image/svg+xml,{percent}"), format!("data:image/svg+xml;utf8,{svg}").replace('#', "%23"), format!("data:image/svg+xml;base64,{b64}")] {
+            let mut blocks = vec![Block::new(BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None }, RichText::default())];
+            localize_images_in(&assets, &mut blocks);
+            assert_eq!(blocks.len(), 1);
+            check(&blocks[0]);
+        }
+        assert!(is_svg_text(&format!("<?xml version=\"1.0\"?>\n{svg}\n")));
+        assert!(!is_svg_text("<svg> is how a picture starts"));
+        check(&image_block_named(&assets, svg.as_bytes(), "svg", None).unwrap());
+        assert!(looks_svg(format!("<?xml version=\"1.0\"?><!-- x -->{svg}").as_bytes()) && !looks_svg(b"\x89PNG"));
+        assert!(image_block_named(&assets, br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#, "svg", None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #626: a pasted picture is fetched with the page it came from as the Referer, then its own site,
+    /// then none; one the browser named no page for, its site then none.
+    #[test]
+    fn pasted_pictures_fetch_with_their_page_then_their_site() {
+        let u = "https://www.gndown.com/wp-content/uploads/2025/06/df12507bdd3bb35.png".to_string();
+        assert_eq!(super::referers(&u), [Some("https://www.gndown.com/".to_string()), None]);
+        super::note_pasted_page(std::slice::from_ref(&u), Some("https://www.gndown.com/14712.html".into()));
+        assert_eq!(super::referers(&u), [Some("https://www.gndown.com/14712.html".to_string()), Some("https://www.gndown.com/".to_string()), None]);
+        assert_eq!(super::referers("http://a.b:8080?x=1"), [Some("http://a.b:8080/".to_string()), None]);
+    }
 
     /// #544: the toolbar's path keeps its two ends, is from the top-level folder when it is in it.
     #[test]
@@ -2796,7 +3282,7 @@ mod tests {
             let _ = s.write_all(&body);
         });
         let dest = dir.join("out");
-        assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest));
+        assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest, None));
         let ua = rx.recv().unwrap();
         assert!(ua.starts_with("user-agent: mozilla/5.0"), "got: {ua:?}");
         assert!(dest.fs_is_file());
@@ -2816,7 +3302,7 @@ mod tests {
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let p = photo(&dir, 4032, 3024);
         for (c, long) in [(2048, 2016), (512, 504), (384, 384)] {
-            let im = decode(&p, c).unwrap();
+            let im = decode_kept(&p, c).unwrap();
             let s = im.size(0);
             assert_eq!(s.width.0 as u32, long, "cap {c}");
             assert!(s.width.0 as u32 <= c && s.width.0 as f32 >= c as f32 * 0.85);
@@ -2824,10 +3310,10 @@ mod tests {
             assert!(h.is_hollow() && h.id == im.id && h.size(0) == s && h.as_bytes(0).is_none());
         }
         // 0 keeps every pixel; a PNG shrinks through `image`.
-        assert_eq!(decode(&p, 0).unwrap().size(0).width.0, 4032);
+        assert_eq!(decode_kept(&p, 0).unwrap().size(0).width.0, 4032);
         let png = dir.join("wide.png");
         image::RgbaImage::new(3000, 1000).save(&png).unwrap();
-        assert_eq!(decode(&png, 1024).unwrap().size(0).width.0, 1024);
+        assert_eq!(decode_kept(&png, 1024).unwrap().size(0).width.0, 1024);
         let _ = fdl_core::vfs::remove_dir_all(&dir);
     }
 
@@ -2856,7 +3342,7 @@ mod tests {
                 let close = (0..4).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 4 || (c < 3 && a[3] < 8));
                 assert!(close, "{name} at {x},{y}: {a:?} vs {b:?}");
             }
-            assert_eq!(decode(&p, 1024).unwrap().size(0).width.0, 1024);
+            assert_eq!(decode_kept(&p, 1024).unwrap().size(0).width.0, 1024);
         }
         assert!(decode_png(&dir.join("rgb.png"), 4096).is_none());
         assert!(decode_png(&dir.join("missing.png"), 512).is_none());

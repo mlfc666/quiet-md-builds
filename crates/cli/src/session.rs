@@ -91,6 +91,10 @@ pub(crate) enum Pending {
     Props { id: String, width: Option<fdl_core::store::PageWidth>, reading: Option<bool>, refs: Option<bool>, outline: Option<bool>, info: Option<fdl_core::store::InfoRow> },
     /// 转换为 Markdown (`markdown`) / 转换为 Quiet 文档.
     Convert { id: String, markdown: bool },
+    /// 从模板新建: template `id` copied into `folder` of `top`, placeholders filled; renamed `title` if given.
+    FromTemplate { id: String, top: String, folder: Option<String>, title: Option<String> },
+    /// 存为模板: a copy of `id` in its top-level folder's templates folder.
+    SaveTemplate { id: String },
 }
 
 /// What a `Pending::Version` does to a document's 版本历史.
@@ -384,9 +388,20 @@ impl Session {
         }
     }
 
+    /// The documents (DocxXML and Markdown) in a folder and its folders, the library's without one: their paths.
+    pub(crate) fn doc_paths_in(&self, folder: Option<&str>) -> R<Vec<String>> {
+        let at = self.locate(folder)?;
+        let (in_top, base) = match &at { Some((k, f)) => (Some(k.clone()), self.folder_rel(f.as_deref())), None => (None, String::new()) };
+        let under = |rel: &str| base.is_empty() || rel.starts_with(&format!("{base}/"));
+        Ok(self.entries.iter().filter(|e| !e.meta.local() && in_top.as_ref().is_none_or(|r| &e.top == r) && under(e.meta.rel.trim_end_matches('/')))
+            .filter(|e| matches!(kind_of(e), "doc" | "md")).map(|e| self.label(e)).collect())
+    }
+
     pub(crate) fn folder_rel(&self, id: Option<&str>) -> String { id.and_then(|i| self.entry_by_id(i)).map(|e| e.meta.rel.trim_end_matches('/').to_string()).unwrap_or_default() }
 
     /// The open document a spec names (its session key, its path, its title), read in on first use.
+    pub(crate) fn doc_index(&mut self, spec: &str) -> R<usize> { self.doc(spec) }
+
     fn doc(&mut self, spec: &str) -> R<usize> {
         // A document made in this run is known by its path until commit.
         if let Some(i) = self.docs.iter().position(|d| d.key == spec || d.path == spec.trim_matches('/')) { return Ok(i); }
@@ -425,7 +440,7 @@ impl Session {
     }
 
     /// Run `f` on the document through the editing core, as one edit.
-    fn edit<T>(&mut self, i: usize, f: impl FnOnce(&mut Core) -> R<T>) -> R<T> {
+    pub(crate) fn edit<T>(&mut self, i: usize, f: impl FnOnce(&mut Core) -> R<T>) -> R<T> {
         self.editable(i)?;
         let mut core = Core::new(std::mem::take(&mut self.docs[i].doc));
         let r = f(&mut core);
@@ -520,6 +535,9 @@ impl Session {
             "create" => self.create(a),
             "mkdir" => self.mkdir(a),
             "rename" | "mv" | "trash" | "pin" | "unpin" | "duplicate" => self.entry_op(op, a),
+            "templates" => self.templates(a),
+            "template_new" => self.template_new(a),
+            "template_save" => self.template_save(a),
             "links" => self.links(a),
             "path" => self.disk_path(a),
             "table" => self.table(a),
@@ -537,6 +555,9 @@ impl Session {
             "convert" => self.convert(a),
             "export" => self.export(a),
             "replace_text" => self.replace_text(a),
+            "comments" => self.comments_list(a),
+            "comment_add" => self.comment_add(a),
+            "comment_reply" | "comment_edit" | "comment_react" | "comment_solve" | "comment_reopen" | "comment_delete" => self.comment_act(op, a),
             "tidy_spacing" => { let i = self.doc_arg(a)?; let n = self.edit(i, |core| Ok(core.space_document()))?; Ok(json!({ "path": self.docs[i].path, "spaces": n })) }
             "untrash" => self.untrash(a),
             "import" => self.import(a),
@@ -700,7 +721,7 @@ impl Session {
         let heads: Vec<Value> = all.iter().filter_map(|it| {
             let level = blocks::heading_level(it.block)?;
             let seq_auto = matches!(it.block.kind, BlockKind::Heading { seq_auto: true, .. });
-            let chars: usize = blocks::section(doc, it.block.id).iter().filter_map(|id| blocks::find(doc, *id)).map(sub_chars).sum();
+            let chars: usize = blocks::section_at(doc, &it.path).iter().map(sub_chars).sum();
             Some(json!({ "ref": blocks::pin(it), "level": level, "seq_auto": seq_auto, "text": blocks::text_of(it.block), "chars": chars }))
         }).collect();
         let mut v = self.info(i);
@@ -883,13 +904,31 @@ impl Session {
         };
         let fonts: Vec<Option<&str>> = fdl_core::palette::FONT_COLORS.iter().map(|(n, _)| *n).collect();
         let (bg, fg, mark) = (color("bg", &fdl_core::palette::CELL_BG_COLORS)?, color("color", &fonts)?, color("highlight", &fdl_core::palette::BG_COLORS)?);
+        // a table's 自动换行: --wrap / --nowrap COLS (numbers from 1, or all)
+        // (None inside: all of them)
+        let wrap_cols = |k: &str| -> R<Option<Option<Vec<usize>>>> {
+            let s = match a.get(k) { None => return Ok(None), Some(Value::Array(l)) => l.iter().map(crate::tables::cell_text).collect::<Vec<_>>().join(","), Some(v) => crate::tables::cell_text(v) };
+            if s.trim().eq_ignore_ascii_case("all") { return Ok(Some(None)) }
+            let cols = s.split([',', '，']).map(str::trim).filter(|x| !x.is_empty()).map(|x| x.parse::<usize>().ok().filter(|n| *n >= 1).map(|n| n - 1).ok_or_else(|| fail("bad_args", format!("--{k} {x:?}: column numbers from 1 (2,3), or all")))).collect::<R<Vec<_>>>()?;
+            if cols.is_empty() { return Err(fail("bad_args", format!("--{k} needs column numbers from 1 (2,3), or all"))) }
+            Ok(Some(Some(cols)))
+        };
+        let (wrap, nowrap) = (wrap_cols("wrap")?, wrap_cols("nowrap")?);
         let looks = align.is_some() || bg.is_some() || fg.is_some() || mark.is_some();
         if looks && self.docs[i].kind == "md" { return Err(fail("bad_kind", "a Markdown file keeps no colors or alignment").hint("convert it first: quiet convert DOC --to doc")); }
-        if text.is_none() && done.is_none() && kind.is_none() && seq_auto.is_none() && !looks { return Err(fail("bad_args", "set needs text, done, kind, seq_auto, align, bg, color or highlight")); }
+        if text.is_none() && done.is_none() && kind.is_none() && seq_auto.is_none() && !looks && wrap.is_none() && nowrap.is_none() { return Err(fail("bad_args", "set needs text, done, kind, seq_auto, align, bg, color, highlight, wrap or nowrap")); }
         if seq_auto.is_some() && self.docs[i].kind == "md" {
             return Err(fail("bad_kind", format!("{} is a Markdown page, which cannot keep heading auto-numbering", self.docs[i].path)).hint("auto-numbering is stored in DocxXML documents only"));
         }
         self.edit(i, |core| {
+            for (cols, off) in [(&wrap, false), (&nowrap, true)] {
+                let Some(cols) = cols else { continue };
+                let Some(t) = core.table(id) else { return Err(fail("bad_kind", format!("--wrap / --nowrap set a table's columns; this is a {}", blocks::kind_name(&core.block(id).unwrap().kind)))) };
+                let n = t.ncols();
+                let cols = cols.clone().unwrap_or_else(|| (0..n).collect());
+                if let Some(c) = cols.iter().find(|c| **c >= n) { return Err(fail("bad_args", format!("column {} of a table of {n}", c + 1))) }
+                for c in cols { core.table_set_nowrap(id, c..c + 1, off); }
+            }
             if let Some(al) = align { core.set_align(&[id], al); }
             if let Some(c) = &bg {
                 if !core.block(id).unwrap().kind.takes_bg() { return Err(fail("bad_kind", format!("a {} block takes no fill", blocks::kind_name(&core.block(id).unwrap().kind)))); }
@@ -1091,7 +1130,8 @@ impl Session {
             let id = self.docs[i].id.clone().unwrap();
             let store = lib_in(&mut self.tops, &self.docs[i].top)?;
             if self.docs[i].keep_version { let _ = store.save_version_now(&id); }
-            store.save(&id, &self.docs[i].doc).map_err(|e| fail("io", format!("{}: {e:#}", self.docs[i].path)))?;
+            // changed since it was read (the app saved meanwhile): the two are merged, neither written over
+            store.save_editor(&id, &self.docs[i].doc).map_err(|e| fail("io", format!("{}: {e:#}", self.docs[i].path)))?;
             let disk = store.file_path(&id).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
             let d = &mut self.docs[i];
             let before = std::mem::replace(&mut d.rev, rev_of(&disk));
@@ -1171,6 +1211,23 @@ impl Session {
                     self.refresh();
                     report.push(json!({ "path": path, "action": if on { "pinned" } else { "unpinned" } }));
                 }
+                Pending::FromTemplate { id, top, folder, title } => {
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
+                    let zh = std::env::var("LANG").is_ok_and(|l| l.starts_with("zh"));
+                    let lib = self.lib(&top)?;
+                    let made = lib.from_template(&id, parent.as_deref(), fdl_core::time::now(), zh).map_err(|e| fail("io", format!("{e:#}")))?;
+                    if let Some(t) = &title { lib.rename(&made, t)?; }
+                    self.refresh();
+                    report.push(json!({ "path": self.entry_by_id(&made).map(|e| self.label(e)).unwrap_or_default(), "action": "made from template", "source": from }));
+                }
+                Pending::SaveTemplate { id } => {
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let name = if std::env::var("LANG").is_ok_and(|l| l.starts_with("zh")) { "模板" } else { "Templates" };
+                    let made = self.lib_of(&id)?.save_as_template(&id, name).map_err(|e| fail("io", format!("{e:#}")))?;
+                    self.refresh();
+                    report.push(json!({ "path": self.entry_by_id(&made).map(|e| self.label(e)).unwrap_or_default(), "action": "saved as template", "source": from }));
+                }
                 Pending::Duplicate { id, title } => {
                     let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
                     let made = self.lib_of(&id)?.duplicate(&id, &title).map_err(|e| fail("io", format!("{e:#}")))?;
@@ -1186,7 +1243,9 @@ impl Session {
                 Pending::Import { top, path, folder } => {
                     let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
                     let dir = self.top_dir(&top);
-                    let (id, more) = crate::library::import_any(self.lib(&top)?, &dir, &path, parent.as_deref())?;
+                    // One write for the whole import, as the app's: the index once at the end, each file ordered
+                    // before its rename and the drive flushed once (`Store::batch`).
+                    let (id, more) = self.lib(&top)?.batch(|s| crate::library::import_any(s, &dir, &path, parent.as_deref())).map_err(|e| fail("io", format!("{}: {e:#}", path.display())))??;
                     self.refresh();
                     let mut r = json!({ "path": self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default(), "action": "imported", "source": path.display().to_string() });
                     if let (Some(r), Some(m)) = (r.as_object_mut(), more.as_object()) { r.extend(m.clone()); }
@@ -1298,6 +1357,8 @@ impl Session {
             Pending::Untrash { title, .. } => json!({ "path": title, "action": "would restore from trash" }),
             Pending::Pin { id, on } => json!({ "path": rel(id), "action": if *on { "would pin" } else { "would unpin" } }),
             Pending::Duplicate { id, title } => json!({ "path": rel(id), "action": "would duplicate", "to": title }),
+            Pending::FromTemplate { id, top, folder, title } => json!({ "path": rel(id), "action": "would make from template", "to": self.full_path(top, folder.as_deref().unwrap_or("")), "title": title }),
+            Pending::SaveTemplate { id } => json!({ "path": rel(id), "action": "would save as template" }),
             Pending::Import { top, path, folder } => json!({ "path": path.display().to_string(), "action": "would import", "to": self.full_path(top, folder.as_deref().unwrap_or("")) }),
             Pending::ImportGuides { top, chinese } => json!({ "path": self.full_path(top, fdl_core::guides::folder_name(*chinese)), "action": "would import the guide" }),
             Pending::RestoreTable { id, version } => json!({ "path": rel(id), "action": "would restore version", "to": version }),

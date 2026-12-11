@@ -10,7 +10,6 @@
 //! Notice::new("Cloud storage is full.").action(button)
 //! ```
 
-use super::base::label;
 use super::{R, alpha, color, geo, icon};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -70,13 +69,19 @@ impl RenderOnce for Progress {
 /// A person (`Avatar`: `size-8 rounded-full`; `AvatarFallback`: `bg-muted`, the initial in text-sm):
 /// the initial, and over it the picture when there is one (a picture that fails leaves the initial).
 #[derive(IntoElement)]
-pub struct Avatar { base: Div, initial: SharedString, picture: Option<SharedString>, size: f32 }
+pub struct Avatar { base: Div, initial: SharedString, picture: Option<SharedString>, size: f32, tint: Option<usize> }
 impl Styled for Avatar { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Avatar {
     /// The first letter of `name` (upper-cased), or `?`.
     pub fn new(name: &str) -> Self {
         let initial = name.trim().chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "?".into());
-        Avatar { base: div(), initial: initial.into(), picture: None, size: 32. }
+        Avatar { base: div(), initial: initial.into(), picture: None, size: 32., tint: None }
+    }
+    /// A solid circle in one of the option colours (`chip`), picked by the name so one person keeps
+    /// one colour: where several people talk (评论), as 飞书 tells them apart.
+    pub fn tinted(mut self, name: &str) -> Self {
+        let h = name.trim().chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+        self.tint = Some(h as usize % super::chip::ALL.len()); self
     }
     /// A picture's address or a file on this computer.
     pub fn picture(mut self, url: Option<impl Into<SharedString>>) -> Self { self.picture = url.map(Into::into); self }
@@ -88,8 +93,10 @@ impl RenderOnce for Avatar {
         let s = self.size;
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.size(px(s)).flex_none().relative().rounded_full().overflow_hidden().bg(color::muted()).flex().items_center().justify_center()
-            .text_size(px(if s >= 40. { 16. } else { geo().text })).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(self.initial)
+        let (bg, fg) = self.tint.map(super::chip::colors).unwrap_or((color::muted(), color::foreground()));
+        let text = if s >= 40. { 16. } else if s < 32. { (s * 0.45).round() } else { geo().text };
+        let mut d = d.size(px(s)).flex_none().relative().rounded_full().overflow_hidden().bg(bg).flex().items_center().justify_center()
+            .text_size(px(text)).font_weight(FontWeight::MEDIUM).text_color(fg).child(self.initial)
             .when_some(self.picture, |d, p| {
                 let src: ImageSource = if p.contains("://") { SharedUri::from(p).into() } else { std::path::PathBuf::from(p.as_ref()).into() };
                 d.child(img(src).absolute().inset_0().size(px(s)).rounded_full())
@@ -156,7 +163,7 @@ impl RenderOnce for Notice {
             .when(!self.plain, |d| d.px(px(16.)).py(px(12.)).rounded(px(R)).border_1().border_color(color::border()).bg(color::card()))
             .child(div().h(px(g.text * 1.5)).flex().items_center().child(StatusDot::new()))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
-                .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(g.text * 1.375)).child(label(t))))
+                .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(g.text * 1.375)).child(crate::ui::ui_para(t))))
                 .child(div().line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_para(self.text)))
                 .when(!self.actions.is_empty(), |d| d.child(div().pt(px(6.)).flex().flex_wrap().gap(px(8.)).children(self.actions))));
         d.style().refine(&caller);

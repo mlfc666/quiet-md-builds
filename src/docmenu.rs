@@ -1,11 +1,12 @@
 //! The header "…" menu: how the document is seen (page width, then the 阅读模式 and 打字机模式
 //! switches, 专注模式, then 显示引用列表 and 窗口保持在最前), find & replace, move, pin, 新建子文档, 在新窗口中打开, duplicate,
-//! 下载为 PDF / Markdown, 复制为 Markdown, 打印, document info, 版本历史, delete, 快捷键.
+//! 下载为 PDF / Markdown, 复制为 Markdown, 打印, document info, 版本历史, 历史评论, delete, 快捷键.
 
 use crate::app::Workspace;
 use crate::settings::display_title;
 use crate::store::PageWidth;
 use crate::design::{MenuItem, MenuSeparator, Popover, menu};
+use crate::design::Pointer;
 use crate::ui::TipExt;
 use gpui::{prelude::FluentBuilder, *};
 
@@ -30,7 +31,7 @@ thread_local! {
 /// 窗口保持在最前 switches: the user's order, 2026-11-25; 打字机模式 and 专注模式, a document's only, after 阅读模式),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Download, CopyMd, Print, Info, History, Delete, Shortcuts, Rule }
+enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Template, Download, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -44,16 +45,16 @@ fn items(page: Page, child: bool) -> Vec<Item> {
     let top_rule: &[Item] = if crate::on_top::SUPPORTED { &[OnTop, Rule] } else { &[] };
     let list: Vec<&[Item]> = match page {
         // 在新窗口中打开 where the sidebar row's menu has it: after 新建子文档, before 创建副本
-        Page::Doc => vec![&[Width, Read, Typewriter, Focus, Refs], top, &[Rule, Find, IndentAll, Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete, Rule, Shortcuts]],
+        Page::Doc => vec![&[Width, Read, Typewriter, Focus, Refs], top, &[Rule, Find, IndentAll, Rule, Move, Pin, Rule], child, &[Window, Copy, Template, Download, CopyMd, CopyPath, CopyRel, Rule], print, &[Info, History, Comments, Rule, Delete, Rule, Shortcuts]],
         // a board isn't the page: no page width, no find in its text, its own shortcut help (`?`)
-        Page::Board => vec![&[Read, Refs], top, &[Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete]],
+        Page::Board => vec![&[Read, Refs], top, &[Rule, Move, Pin, Rule], child, &[Window, Copy, Template, Download, CopyMd, CopyPath, CopyRel, Rule], print, &[Info, History, Rule, Delete]],
         // a board file: no Markdown, no reading mode or references either
-        Page::BoardFile => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Download, Rule], print, &[Info, History, Rule, Delete]],
+        Page::BoardFile => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Template, Download, CopyPath, CopyRel, Rule], print, &[Info, History, Rule, Delete]],
         // a 数据库 file: the file's own things; finding, exporting and copying are the table's (its bar)
-        Page::Table => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Rule, History, Rule, Delete]],
+        Page::Table => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Template, CopyPath, CopyRel, Rule, History, Rule, Delete]],
     };
-    // the web has one window (gpui_web): no 在新窗口中打开
-    list.concat().into_iter().filter(|i| !(cfg!(target_family = "wasm") && *i == Window)).collect()
+    // the web and a phone have one window: no 在新窗口中打开; nor a path another program can open (copy_path; a phone's are inside the app)
+    list.concat().into_iter().filter(|i| !(cfg!(any(target_family = "wasm", mobile)) && matches!(i, Window | CopyPath | CopyRel))).collect()
 }
 
 /// Records where the row `key` is painted (a submenu's row).
@@ -84,7 +85,15 @@ pub(crate) fn on_ws(cx: &Context<Workspace>, f: impl Fn(&mut Workspace, &mut Con
 }
 
 impl Workspace {
-    fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
+    /// 下载为 › PNG / SVG… (the board's image export dialog) or Excalidraw (its 另存为…), for the open board.
+    fn board_files(&mut self, scene: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_doc_menu(cx);
+        let Some(view) = self.editor.as_ref().and_then(|e| e.read(cx).board_view()) else { return };
+        view.update(cx, |v, cx| if scene { crate::board::chrome::export::save_scene(v, window, cx) } else { crate::board::chrome::export::open(v, window, cx) });
+        cx.notify();
+    }
+
+    pub(crate) fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
         self.doc_menu = false;
         self.doc_sub = None;
         cx.notify();
@@ -93,12 +102,12 @@ impl Workspace {
     pub fn set_page_width(&mut self, width: PageWidth, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else { return };
         if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
-            e.meta.width = width;
+            e.meta.width = Some(width);
         }
         let _ = self.store.set_width(&id, width);
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| {
-                e.page_width = width;
+                e.page_width = Some(width);
                 cx.notify();
             });
         }
@@ -134,9 +143,8 @@ impl Workspace {
             self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("请先关闭正在编辑这篇文档的其他窗口，再转换", "Close the other windows editing this document first, then convert it"), cx);
             return;
         }
-        let losses = if !markdown {
-            if self.store.front_matter_of(id).trim().is_empty() { vec![] } else { vec![crate::markdown::Loss::FrontMatter] }
-        } else {
+        // (Markdown's front matter goes over as the page's 属性.)
+        let losses = if !markdown { vec![] } else {
             match self.store.load(id) {
                 Ok(doc) => crate::markdown::losses(&doc),
                 Err(e) => return self.convert_failed(&e, cx),
@@ -280,7 +288,7 @@ impl Workspace {
         let Some(id) = self.current.clone() else { return vec![] };
         let entry = self.entries.iter().find(|e| e.id == id);
         let pinned = entry.is_some_and(|e| e.meta.pinned);
-        let width = entry.map(|e| e.meta.width).unwrap_or_default();
+        let width = entry.and_then(|e| e.meta.width).unwrap_or_else(crate::settings::page_width);
         let refs_shown = !entry.is_some_and(|e| e.meta.refs_hidden);
         // which list the 「…」 shows (`items`)
         let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
@@ -304,8 +312,10 @@ impl Workspace {
         let (pin_id, mv_id, del_id, dup_id, print_id) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         // 新建子文档 (#357): under a document of the library.
         // not on iOS: child pages stay low-key there (the sheet below leaves it out too)
-        let child = matches!(page, Page::Doc | Page::Board) && !cfg!(target_os = "ios") && self.takes_children(&id);
-        let list = items(page, child);
+        let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && self.takes_children(&id);
+        // an `.html` or a `.base` is read, never written: no versions of it to keep or look back on
+        let read_only_file = entry.is_some_and(|e| e.meta.read_only_file());
+        let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(i, Item::History))).collect();
         let child_id = id.clone();
         let window_id = id.clone();
         // → opens a row's submenu from the keyboard, as the pointer resting on it does
@@ -321,6 +331,7 @@ impl Workspace {
             }));
         for item in &list {
             let (pin_id, mv_id, del_id, dup_id, print_id, child_id, window_id) = (pin_id.clone(), mv_id.clone(), del_id.clone(), dup_id.clone(), print_id.clone(), child_id.clone(), window_id.clone());
+            let tpl_id = dup_id.clone();
             menu = menu.child(match item {
                 Item::Rule => divider().into_any_element(),
                 Item::Width => menu_item("dm-width", "page-width", crate::settings::text("页宽设置"), true, sub == Some(DocSub::Width))
@@ -334,7 +345,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, window, cx| w.set_mode(!reading, window, cx))).into_any_element(),
                 Item::Typewriter => menu_item("dm-typewriter", crate::typewriter::ICON, crate::settings::tr("打字机模式", "Typewriter Mode"), false, false)
                     .switch(typewriter)
-                    .tip_right(crate::settings::tr("正在写的一行停在窗口中间", "Keeps the line you write in the middle"), Some(crate::shortcuts::hint("workspace::ToggleTypewriter", "⌘ + Shift + T")))
+                    .tip_right(crate::settings::tr("正在写的一行停在窗口中间", "Keeps the line you write in the middle"), Some(crate::shortcuts::hint("workspace::ToggleTypewriter", if cfg!(target_os = "macos") { "⌘ + Control + T" } else { "Alt + Shift + T" })))
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(move |w, _, _, cx| w.set_typewriter(!typewriter, false, cx))).into_any_element(),
                 Item::Refs => menu_item("dm-refs", "list", crate::settings::text("显示引用列表"), false, false)
@@ -381,6 +392,10 @@ impl Workspace {
                 Item::Copy => menu_item("dm-copy", "copy", crate::settings::text("创建副本"), false, false)
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup_id, window, cx))).into_any_element(),
+                // 存为模板 (#603): a copy in the top-level folder's templates folder, for 新建 › 从模板新建
+                Item::Template => menu_item("dm-template", "template", crate::settings::tr("存为模板", "Save as Template"), false, false)
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(move |w, _, _, cx| w.save_as_template(&tpl_id, cx))).into_any_element(),
                 Item::Download => menu_item("dm-download", "export", crate::settings::text("下载为"), true, sub == Some(DocSub::Download))
                     .child(record_row("dm-download"))
                     .opens(open_sub(DocSub::Download))
@@ -394,6 +409,14 @@ impl Workspace {
                             w.show_toast(crate::settings::text("已复制为 Markdown"), cx);
                         }
                     })).into_any_element(),
+                // 复制路径 / 复制相对路径 (#549), as the sidebar row's: the file, for an AI tool to open
+                Item::CopyPath | Item::CopyRel => {
+                    let (rel, id) = (*item == Item::CopyRel, print_id.clone());
+                    let (key, label) = if rel { ("dm-copy-rel", crate::settings::tr("复制相对路径", "Copy Relative Path")) } else { ("dm-copy-path", crate::settings::tr("复制路径", "Copy Path")) };
+                    menu_item(key, "copy", label, false, false)
+                        .on_hover(hover_sub(None))
+                        .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); w.copy_path(&id, rel, cx); })).into_any_element()
+                }
                 Item::Print => menu_item("dm-print", "printer", crate::settings::text("打印"), false, false)
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(move |w, _, window, cx| w.print_doc(&print_id, window, cx))).into_any_element(),
@@ -413,6 +436,13 @@ impl Workspace {
                     .on_click(cx.listener(|w, _, window, cx| {
                         w.close_doc_menu(cx);
                         if let Some(id) = w.current.clone() { w.open_history(&id, window, cx) }
+                    })).into_any_element(),
+                // 历史评论 (飞书's, right after 历史记录): the page's solved comments
+                Item::Comments => menu_item("dm-comments", "comment", crate::settings::tr("历史评论", "Comment history"), false, false)
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        w.close_doc_menu(cx);
+                        if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| e.toggle_history(cx)); }
                     })).into_any_element(),
                 Item::Delete => menu_item("dm-delete", "bin", crate::settings::text("删除"), false, false)
                     .on_hover(hover_sub(None))
@@ -460,7 +490,11 @@ impl Workspace {
                         .w(px(crate::design::menu_w::SM))
                         .child(recorder())
                         .when(crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", "PDF").on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))
-                        .child(sub_item("dm-md", "Markdown").on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&id, cx))))
+                        // a board file has no Markdown; a board (open or a file) has its picture and its `.excalidraw`
+                        .when(page != Page::BoardFile, |d| d.child(sub_item("dm-md", "Markdown").on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&id, cx)))))
+                        .when(matches!(page, Page::Board | Page::BoardFile), |d| d
+                            .child(sub_item("dm-board-image", "PNG / SVG…").on_click(cx.listener(|w, _, window, cx| w.board_files(false, window, cx))))
+                            .child(sub_item("dm-board-scene", "Excalidraw").on_click(cx.listener(|w, _, window, cx| w.board_files(true, window, cx)))))
                         .into_any_element()
                 },
             )),
@@ -516,12 +550,15 @@ impl Workspace {
             .on_click(cx.listener(move |w, _, window, cx| { w.close_doc_menu(cx); w.open_move(vec![mv_id.clone()], window, cx); })).into_any_element());
         let mut make = vec![];
         // 新建子文档 is the desktop's (child pages kept low-key, for Feishu's documents)
-        if !board_file && !cfg!(target_os = "ios") && self.takes_children(id) {
+        if !board_file && !cfg!(mobile) && self.takes_children(id) {
             make.push(row("ds-child", "plus", crate::settings::tr("新建子文档", "New child page").into(), false)
                 .on_click(cx.listener(move |w, _, window, cx| { w.close_doc_menu(cx); w.new_child(&child_id, window, cx); })).into_any_element());
         }
         make.push(row("ds-copy", "copy", t("创建副本").into(), false)
             .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup_id, window, cx))).into_any_element());
+        let tpl_id = id.to_string();
+        make.push(row("ds-template", "template", crate::settings::tr("存为模板", "Save as Template").into(), false)
+            .on_click(cx.listener(move |w, _, _, cx| w.save_as_template(&tpl_id, cx))).into_any_element());
         if !board_file {
             make.push(row("ds-copy-md", "doc-md", t("复制为 Markdown").into(), false)
                 .on_click(cx.listener(|w, _, _, cx| {
@@ -531,8 +568,8 @@ impl Workspace {
         }
         make.push(row("ds-export-md", "export", crate::settings::tr("导出 Markdown", "Export Markdown").into(), false)
             .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); w.open_export_md(&md_id, cx); })).into_any_element());
-        // iOS: the document's file to the share sheet (AirDrop, Messages, another app).
-        if cfg!(target_os = "ios") && let Some(path) = self.store.file_path(id) {
+        // Phones and tablets: the document's file to the share sheet (AirDrop, Messages, another app).
+        if cfg!(mobile) && let Some(path) = self.store.file_path(id) {
             make.push(row("ds-share", "share", crate::settings::tr("分享…", "Share…").into(), false)
                 .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); cx.open_with_system(&path); })).into_any_element());
         }
@@ -561,7 +598,7 @@ impl Workspace {
         crate::settings::phone_sheet("doc-sheet", title, false, body, |w, _, cx| w.close_doc_menu(cx), window, cx)
     }
 
-    /// 为当前窗口选择合适页宽: 默认 / 较宽 / 全宽 cards. The panel takes its width from its
+    /// 为当前窗口选择合适页宽: 标准 / 较宽 / 全宽 cards (标准, not 默认: 设置 › 默认页宽 may be another). The panel takes its width from its
     /// contents (the caption, or three equal cards each as wide as the longest label) so no
     /// language wraps or runs into a card's edge; the cards share it equally.
     fn width_panel(&self, current: PageWidth, cx: &mut Context<Self>) -> Popover {
@@ -586,7 +623,7 @@ impl Workspace {
                 .border_color(if on { color::ring() } else { color::border() })
                 .when(on, |d| d.shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]))
                 .bg(color::popover())
-                .cursor_default()
+                .cursor_control()
                 .when(!on, |d| d.hover(|s| s.bg(color::accent())))
                 .child(
                     div()
@@ -643,7 +680,7 @@ impl Workspace {
                     .grid()
                     .grid_cols_min_content(3)
                     .gap(px(12.))
-                    .child(card("pw-standard", crate::settings::text("默认"), PageWidth::Standard, 20.))
+                    .child(card("pw-standard", crate::settings::text("标准"), PageWidth::Standard, 20.))
                     .child(card("pw-wide", crate::settings::text("较宽"), PageWidth::Wide, 28.))
                     .child(card("pw-full", crate::settings::text("全宽"), PageWidth::Full, 38.)),
             )

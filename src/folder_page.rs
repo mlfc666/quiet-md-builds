@@ -17,6 +17,7 @@ use crate::editor::image::picture;
 use crate::theme::Theme;
 use crate::trash::{empty_state, list_header_text, row_hover, row_line};
 use crate::design::{MenuItem, MenuSeparator, Popover};
+use crate::design::Pointer;
 use crate::ui::{ROW_RADIUS, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
@@ -35,13 +36,15 @@ pub enum Col {
 }
 
 impl Col {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Col::Modified => "修改时间",
             Col::Created => "创建时间",
             Col::Visited => "最近访问",
         }
     }
+    /// Its name in settings (`Settings::page_hidden_cols`).
+    fn key(self) -> &'static str { match self { Col::Modified => "modified", Col::Created => "created", Col::Visited => "visited" } }
     /// The order this column sorts by.
     fn sort(self) -> Option<PageSort> {
         match self {
@@ -53,7 +56,7 @@ impl Col {
 }
 
 /// The list's columns beside 标题.
-const COLS: [Col; 3] = [Col::Modified, Col::Created, Col::Visited];
+pub(crate) const COLS: [Col; 3] = [Col::Modified, Col::Created, Col::Visited];
 
 /// Bounded document trees retain formatting without retaining a whole long document.
 type EquationNumbers = HashMap<crate::model::BlockId, u32>;
@@ -193,7 +196,7 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
                     crate::model::TableCell { blocks: thumb_blocks(&cell.blocks, budget, depth + 1, numbers, eqnos, grids), bg: cell.bg.clone(), valign: cell.valign.clone(),
                         colspan: cell.colspan.min((nc - c) as u32), rowspan: cell.rowspan.min((nr - r) as u32) }
                 }).collect()).collect();
-                BlockKind::Table(crate::model::Table { col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, caption: t.caption.clone(), rows })
+                BlockKind::Table(crate::model::Table { col_widths: t.col_widths.iter().take(nc).copied().collect(), header_rows: t.header_rows.min(nr), header_col: t.header_col, caption: t.caption.clone(), rows, nowrap: (0..nc).map(|c| t.nowrap(c)).collect() })
             }
             BlockKind::Image { src, width, height, .. } => {
                 let mut kind = b.kind.clone();
@@ -296,7 +299,7 @@ fn thumb_spec(b: &crate::model::Block, ink: Option<Hsla>, quote: bool) -> crate:
 /// same colours in its card as open, whatever the theme, light or dark; the card only draws it smaller.
 fn thumb_runs(b: &crate::model::Block, spec: &crate::editor::text::TextSpec) -> Vec<TextRun> {
     use crate::editor_theme as theme;
-    let s = bs::SCALE;
+    let s = bs::scale();
     b.text.runs.iter().map(|r| {
         let mut f = font(if r.marks.code { theme::MONO_FONT } else { theme::ui_family() });
         f.weight = if r.marks.bold { FontWeight::BOLD } else { bs::weight(&b.kind) };
@@ -312,14 +315,16 @@ fn thumb_runs(b: &crate::model::Block, spec: &crate::editor::text::TextSpec) -> 
 fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quote: bool, cell: bool, list_depth: usize, th: &ThumbContent) -> AnyElement {
     // The note's colours are the document theme's, as in the editor, not the window chrome's.
     use crate::editor_theme::{self as theme, Theme, craft};
-    let s = bs::SCALE;
+    let s = bs::scale();
     let metrics = bs::typography(&b.kind);
     let (font_size, line_height) = if cell && !matches!(b.kind, BlockKind::Heading { .. } | BlockKind::Code { .. }) { (14., 22.) } else { (metrics.size, metrics.line_height) };
+    // A heading no bigger than the card's title: its line shrinks with it.
+    let shrink = if matches!(b.kind, BlockKind::Heading { .. }) { (bs::HEADING_MAX / (font_size * s)).min(1.) } else { 1. };
     let spec = thumb_spec(b, ink, quote);
     let color = spec.color;
     let mut node = div().w_full().min_w_0().flex_none().flex().flex_col()
-        .text_size(px(font_size * s)).line_height(px(line_height * s)).text_color(color)
-        .when(b.kind.has_text(), |d| d.min_h(px(line_height * s)));
+        .text_size(px(font_size * s * shrink)).line_height(px(line_height * s * shrink)).text_color(color)
+        .when(b.kind.has_text(), |d| d.min_h(px(line_height * s * shrink)));
     if let Some(bg) = b.bg.as_ref().and_then(|c| theme::block_bg(&c.0)) { node = node.rounded(px(6. * s)).bg(bs::display_fill(bg)); }
     match &b.kind {
         BlockKind::Image { src, width, height, caption, .. } => {
@@ -550,6 +555,8 @@ pub struct FolderPage {
     pub grid: bool,
     /// A phone's own choice: its pages are cards, two to a row, unless a list is asked for there.
     pub phone_list: bool,
+    /// The list's time columns turned off (#536: a list of titles alone).
+    pub hidden_cols: Vec<Col>,
     /// A phone's cards: a preview not built yet is queued here and built between frames
     /// (`pump_thumbs`), not in the frame that scrolls it into view.
     pub(crate) thumb_queue: RefCell<Vec<String>>,
@@ -589,6 +596,10 @@ pub struct FolderPage {
     /// The list row under the pointer (its element id), so the hairlines on
     /// both sides of it hide (`ui::row_line`); the trash list shares it.
     pub(crate) list_hover: Option<SharedString>,
+    /// 瀑布流 (`masonry`): its scroll, springs, pictures and viewer.
+    pub(crate) masonry: crate::masonry::Masonry,
+    /// 表格 (文件夹表): the tables open, by folder page.
+    pub(crate) tables: crate::folder_table::FolderTables,
 }
 
 struct Level { key: (u64, u64), parent: Option<String>, order: Order, entries: Rc<Vec<Entry>> }
@@ -598,6 +609,7 @@ impl Default for FolderPage {
         FolderPage {
             grid: true,
             phone_list: false,
+            hidden_cols: vec![],
             thumb_queue: Default::default(),
             thumb_deferred: Default::default(),
             thumb_failed: Default::default(),
@@ -611,7 +623,8 @@ impl Default for FolderPage {
             // Manual: the sidebar's order (`Meta::place`), so both lists read the same.
             sort: PageSort::Manual,
             sort_dir: SortDir::Desc,
-            folders_first: false,
+            // 文件夹优先 by default, as Windows lists them; `load_page_view` reads what was saved.
+            folders_first: true,
             overrides: Default::default(),
             saved_sorts: Default::default(),
             sort_sub: false,
@@ -621,6 +634,8 @@ impl Default for FolderPage {
             folders: Default::default(),
             level: Default::default(),
             list_hover: None,
+            masonry: Default::default(),
+            tables: Default::default(),
         }
     }
 }
@@ -742,11 +757,8 @@ pub(crate) struct Order {
 
 impl Order {
     pub(crate) fn cmp(&self, a: &Entry, b: &Entry) -> std::cmp::Ordering {
-        // 多个顶层文件夹: their rows keep folders.json's order; only what is in a top-level folder is sorted.
-        let row = |e: &Entry| crate::shared_store::top_of_row(&e.id).is_some();
-        if row(a) || row(b) {
-            return row(b).cmp(&row(a)).then_with(|| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
-        }
+        // 手动排序: every row keeps the hand order on disk, top-level folders' rows included
+        // (`folders.json`'s order, which a drag rewrites).
         if self.field == PageSort::Manual {
             return (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
         }
@@ -786,6 +798,22 @@ thread_local! {
     /// keep the sidebar still), sorted by the visit it had until its folder is shown or unfolded
     /// again (`release_visits`). The generation, then id → (parent, visit sorted by).
     static HELD: RefCell<(u64, HashMap<String, (Option<String>, u64)>)> = Default::default();
+}
+
+/// `level_of`, made once for the windows that show the same rows (entries.rs): a folder of
+/// 15,000 pages is a dozen MB of cards a window. Held while some window holds it.
+fn shared_level(rows: &std::sync::Arc<Vec<Entry>>, parent: Option<&str>, order: Order) -> Rc<Vec<Entry>> {
+    type Made = (std::sync::Weak<Vec<Entry>>, u64, Option<String>, Order, std::rc::Weak<Vec<Entry>>);
+    thread_local! { static LEVELS: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(vec![]) }; }
+    let held = held_generation();
+    LEVELS.with_borrow_mut(|made| {
+        made.retain(|m| m.0.strong_count() > 0 && m.4.strong_count() > 0);
+        let same = |m: &&Made| m.1 == held && m.3 == order && m.2.as_deref() == parent && std::ptr::eq(m.0.as_ptr(), std::sync::Arc::as_ptr(rows));
+        if let Some(level) = made.iter().find(same).and_then(|m| m.4.upgrade()) { return level }
+        let level = Rc::new(level_of(rows, parent, order));
+        made.push((std::sync::Arc::downgrade(rows), held, parent.map(str::to_string), order, Rc::downgrade(&level)));
+        level
+    })
 }
 
 /// Bumps whenever `HELD` changes, so the cached orders (`Level`, the sidebar's rows) are redone.
@@ -855,7 +883,7 @@ impl Workspace {
         let (key, order) = (self.list_key(), self.level_order(parent));
         let mut level = self.folder_page.level.borrow_mut();
         if let Some(l) = level.as_ref().filter(|l| l.key == key && l.order == order && l.parent.as_deref() == parent) { return l.entries.clone(); }
-        let entries = Rc::new(level_of(&self.entries, parent, order));
+        let entries = shared_level(&self.entries.shared(), parent, order);
         *level = Some(Level { key, parent: parent.map(str::to_string), order, entries: entries.clone() });
         entries
     }
@@ -913,7 +941,7 @@ impl Workspace {
             .line_height(px(24.))
             .text_color(if sorted { Theme::text() } else { list_header_text() })
             .when(sorted, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .when(on.is_some(), |d| d.cursor_default().hover(|s| s.bg(Theme::fill_hover())))
+            .when(on.is_some(), |d| d.cursor_control().hover(|s| s.bg(Theme::fill_hover())))
             .child(crate::settings::label(label))
             .when(sorted, |d| d.child(sort_glyph(dir, 12.)))
             .when_some(on, |d, field| d.on_click(cx.listener(move |w, _, _, cx| w.sort_open_folder(field, cx))))
@@ -1003,7 +1031,7 @@ impl Workspace {
     /// Pick a sort field. Picking the current one flips 升序 / 降序; picking
     /// 手动排序 freezes the order shown right now, so later edits cannot
     /// reshuffle it.
-    fn sort_by(&mut self, field: PageSort, cx: &mut Context<Self>) {
+    pub(crate) fn sort_by(&mut self, field: PageSort, cx: &mut Context<Self>) {
         if field == PageSort::Manual {
             if self.folder_page.sort != PageSort::Manual && !self.prepare_manual_order(true, cx) { return; }
             self.folder_page.sort = PageSort::Manual;
@@ -1193,6 +1221,7 @@ impl Workspace {
     pub(crate) fn reset_folder_scroll(&self) {
         self.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.folder_page.masonry.scroll.set_offset(point(px(0.), px(0.)));
     }
 
     /// The folder pages' view and sort order are remembered (`settings.json`).
@@ -1203,7 +1232,8 @@ impl Workspace {
         let s = self.store.settings();
         self.folder_page.grid = !s.page_list;
         self.folder_page.phone_list = s.page_phone_list;
-        self.folder_page.folders_first = s.page_folders_first;
+        self.folder_page.hidden_cols = COLS.into_iter().filter(|c| s.page_hidden_cols.iter().any(|k| k == c.key())).collect();
+        self.folder_page.folders_first = s.page_folders_first.unwrap_or(true);
         // Never set: 手动排序, the sidebar's own order; one picked stays as it was saved.
         self.folder_page.sort = s.page_sort.as_deref().map(PageSort::of).unwrap_or(PageSort::Manual);
         release_visits(None);
@@ -1217,8 +1247,9 @@ impl Workspace {
 
     pub(crate) fn save_page_view(&mut self) {
         let mut s = self.store.settings();
-        s.page_folders_first = self.folder_page.folders_first;
+        s.page_folders_first = Some(self.folder_page.folders_first);
         s.page_phone_list = self.folder_page.phone_list;
+        s.page_hidden_cols = self.folder_page.hidden_cols.iter().map(|c| c.key().to_string()).collect();
         (s.page_list, s.page_sort) = (!self.folder_page.grid, Some(self.folder_page.sort.key().to_string()));
         s.page_sort_dir = Some(self.folder_page.sort_dir.key().to_string());
         s.folder_sorts = self.folder_page.saved_sorts.clone();
@@ -1240,7 +1271,7 @@ impl Workspace {
     pub(crate) fn render_page_list(&self, entries: &Rc<Vec<Entry>>, cx: &mut Context<Self>) -> AnyElement {
         let list_scroll = &self.folder_page.folder_list_scroll;
         self.page_nav.cols.set(1);
-        let cols = COLS.to_vec();
+        let cols: Vec<Col> = COLS.into_iter().filter(|c| !self.folder_page.hidden_cols.contains(c)).collect();
         // The arrows and the lit title follow the order shown (文件夹级排序 included).
         let order = self.level_order(self.folder_current.as_deref());
         let sort = sort_col(order);
@@ -1308,7 +1339,7 @@ impl Workspace {
                     .hover(row_hover)
                     .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.folder_page.hover_row(&key, *on) { cx.notify() }))
                     .when(menu_on, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
-                    .on_click(cx.listener(move |w, _, window, cx| w.card_click(&id, window, cx)))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in_new_tab(&id, false, window, cx) } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -1342,7 +1373,7 @@ impl Workspace {
 
     pub(crate) fn render_page_grid(&self, entries: &Rc<Vec<Entry>>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let grid_scroll = &self.folder_page.folder_grid_scroll;
-        let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
+        let main_w = self.pane_w(window);
         let avail = (main_w - 48.).max(1.);
         let entries = entries.clone();
         let mixed = entries.iter().any(|e| e.meta.folder.is_some() && e.note.is_none());
@@ -1422,18 +1453,21 @@ impl Workspace {
                 }
                 // A 数据库: its grid's top-left, the rows the card has room for.
                 if e.meta.kind == crate::store::DocKind::Table {
-                    return p.children(thumb.blocks.first().and_then(|b| thumb.grids.get(&b.id)).map(|g| g.element(bs::SCALE, h - pad - 28.)));
+                    return p.children(thumb.blocks.first().and_then(|b| thumb.grids.get(&b.id)).map(|g| g.element(bs::scale(), h - pad - 28.)));
                 }
                 for (i, block) in thumb.blocks.iter().enumerate() {
                     let (mt, _) = bs::gap(&block.kind);
                     let prev = if i == 0 { 0. } else { bs::gap(&thumb.blocks[i - 1].kind).1 };
-                    p = p.child(div().flex_none().mt(px(mt.max(prev) * bs::SCALE)).child(thumb_block(block, 0, None, false, thumb)));
+                    p = p.child(div().flex_none().mt(px(mt.max(prev) * bs::scale())).child(thumb_block(block, 0, None, false, thumb)));
                 }
                 p
             }
     }
 
-    pub(crate) fn render_doc_card(&self, e: &Entry, card_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_doc_card(&self, e: &Entry, card_h: f32, cx: &mut Context<Self>) -> AnyElement { self.render_doc_card_with(e, card_h, true, cx) }
+
+    /// `drag`: pressed, it starts a drag (not in a 瀑布流, whose order is the sort's).
+    pub(crate) fn render_doc_card_with(&self, e: &Entry, card_h: f32, drag: bool, cx: &mut Context<Self>) -> AnyElement {
             const RING: f32 = 3.;
             let id = e.id.clone();
             let id2 = e.id.clone();
@@ -1454,17 +1488,17 @@ impl Workspace {
             }
                 div()
                     .id(SharedString::from(format!("page-card-{}", e.id)))
-                    .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, ev: &MouseDownEvent, _, cx| w.arm_card_drag(&arm, ev.position, cx))))
+                    .when(check.is_none() && drag, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, ev: &MouseDownEvent, _, cx| w.arm_card_drag(&arm, ev.position, cx))))
                     .child(self.record_card(&e.id)).children(crate::devtools::anchor_probe(format!("card:{}", display_title(&e.title))))
                     .when(check.is_none(), |d| d.child(self.doc_card_hold(&e.id, cx)))
                     .w_full().min_w_0().h(px(card_h)).relative().group("page-card")
                     .flex_none()
                     // A loose sheet on a folder page: squircle corners, a 0.5pt
                     // hairline and the faintest lift; hover darkens the hairline.
-                    .cursor_default()
+                    .cursor_control()
                     // Inset as the folder card's shadow box is (6 a side, 10 from the top).
                     .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
-                    .on_click(cx.listener(move |w, _, window, cx| w.card_click(&id, window, cx)))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in_new_tab(&id, false, window, cx) } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -1528,10 +1562,11 @@ mod sort_tests {
             title: title.into(),
             icon: None,
             body: "".into(),
+            props: None,
             reminders: vec![],
             links: vec![],
             note: None,
-            top: String::new(),
+            top: String::new(), tags: vec![], aliases: vec![],
         }
     }
 
@@ -1672,20 +1707,33 @@ mod sort_tests {
     }
 
     #[test]
-    fn top_rows_keep_their_order() {
-        // 多个顶层文件夹: the rows stay in folders.json's order (`top_order`) whatever the sort.
-        let row = |key: &str, title: &str, at: u64| {
-            let mut e = page(&crate::shared_store::top_row(key), title, 0, 0, 0, true);
+    fn top_rows_sort_with_the_rest_of_the_root() {
+        // 多个顶层文件夹: their rows are rows of the root like any other and sort by the order
+        // picked; 手动排序 alone keeps folders.json's order (`top_order`). Their times come from
+        // what is in them (`with_top_rows`; a_top_row_carries_the_times_of_what_is_in_it), here 0.
+        let row = |key: &str, title: &str, at: u64, modified: u64| {
+            let mut e = page(&crate::shared_store::top_row(key), title, modified, 0, 0, true);
             (e.meta.parent, e.meta.top_order) = (None, Some(at));
             e
         };
-        let mut v = vec![row("b", "Alpha", 2), row("a", "Zulu", 1), page("x", "Middle", 5, 5, 0, false)];
-        for field in [PageSort::Title, PageSort::Kind, PageSort::Modified, PageSort::Manual] {
-            for dir in [SortDir::Asc, SortDir::Desc] {
-                sort_entries(&mut v, Order { field, dir, folders_first: false });
-                assert_eq!(ids(&v), ["top:a", "top:b", "x"]);
-            }
-        }
+        let mut v = vec![row("b", "Alpha", 2, 0), row("a", "Zulu", 1, 0), page("x", "Middle", 5, 5, 0, false)];
+        // 手动排序: nothing placed by hand comes first, then folders.json's order.
+        sort_entries(&mut v, Order { field: PageSort::Manual, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
+        // 标题: the rows' names order them among the loose document.
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["top:b", "x", "top:a"], "Alpha, Middle, Zulu");
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["top:a", "x", "top:b"]);
+        // 最近修改时间, no row carrying one yet: all three tie, folders.json's order.
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
+        // 最近修改时间, with times in them: each row sorts among the others by the time it carries.
+        for (id, t) in [("top:b", 30), ("top:a", 9)] { v.iter_mut().find(|e| e.id == id).unwrap().meta.modified = t; }
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["top:b", "top:a", "x"], "30, 9, 5");
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"], "5, 9, 30");
     }
 
     /// An entry with a real parent (the `page` helper puts everyone in `p`).
@@ -1713,6 +1761,8 @@ mod sort_tests {
         let mut fp = FolderPage::default();
         fp.sort = PageSort::Title;
         fp.sort_dir = SortDir::Desc;
+        // These read the orders themselves, so they leave 文件夹优先 off whatever the default is.
+        fp.folders_first = false;
         fp.set_override("a", Some(SortSpec { field: PageSort::Created, dir: SortDir::Asc }));
         fp.set_override("b", Some(SortSpec { field: PageSort::Kind, dir: SortDir::Desc }));
         (entries, fp)

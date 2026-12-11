@@ -18,6 +18,8 @@ mod curl;
 pub mod engine;
 mod fake;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub mod proxy;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod ureq_http;
 mod github;
 mod tar;
@@ -53,6 +55,9 @@ pub enum Error {
     Upgrade,
     /// The folder on this device could not be read or written.
     Local(String),
+    /// An end-to-end encrypted folder this device can't open (no keys here yet, or no longer on the
+    /// device list): unlock it (pair, or the recovery key). Not a sign-in problem; nothing to retry.
+    Locked(String),
     Other(String),
 }
 
@@ -60,6 +65,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Error::Offline(m) => write!(f, "offline: {m}"),
+            Error::Locked(m) => write!(f, "end-to-end encrypted, locked here: {m}"),
             Error::Auth(m) => write!(f, "not signed in or not allowed: {m}"),
             Error::NotFound(m) => write!(f, "not found: {m}"),
             Error::Rejected => write!(f, "the branch moved: pull first"),
@@ -110,7 +116,16 @@ pub trait Http {
         sent(n);
         Ok(r)
     }
+    /// [`send_counted`](Self::send_counted), given up as soon as `stop` is set (the person paused):
+    /// where the client can, in the middle of the body going out or coming in.
+    fn send_until(&self, req: Request, sent: &dyn Fn(u64), stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Response> {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) { return Err(Error::Offline(PAUSED.into())) }
+        self.send_counted(req, sent)
+    }
 }
+
+/// The error of a request given up because the person paused ([`Http::send_until`]).
+pub const PAUSED: &str = "paused";
 
 /// A file a commit changed (compare `from...to`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +170,9 @@ pub trait SyncRemote {
     fn blobs(&self, shas: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> {
         shas.iter().map(|s| Ok((s.clone(), self.blob(s)?))).collect()
     }
+    /// The batch a first download will ask [`blobs`](Self::blobs) for next, told as soon as the
+    /// one before it has come: a remote that can fetches it while that one is being written.
+    fn prefetch(&self, _shas: &[Sha]) {}
     /// A blob handed to `part` in pieces (a large file chunk by chunk, never whole in
     /// memory), checked against its id before the last piece returns.
     fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> { part(&self.blob(sha)?) }

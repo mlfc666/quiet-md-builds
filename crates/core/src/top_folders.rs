@@ -117,14 +117,21 @@ static WEB_LISTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// open and close; the app follows the list (the site's demo keeps its one fixed library).
 pub fn set_web_listed() { WEB_LISTED.store(true, std::sync::atomic::Ordering::Relaxed) }
 pub fn web_listed() -> bool { WEB_LISTED.load(std::sync::atomic::Ordering::Relaxed) }
+/// The web build in an agent's panel: the top-level folders its server mirrors.
+#[cfg(target_family = "wasm")]
+static WEB_LIST: std::sync::Mutex<Option<Vec<TopFolderEntry>>> = std::sync::Mutex::new(None);
 
 impl TopFolders {
+    /// The web build's top-level folders, in place of its one library in memory (an agent's panel).
+    #[cfg(target_family = "wasm")]
+    pub fn set_web(list: Vec<TopFolderEntry>) { *WEB_LIST.lock().unwrap() = Some(list); }
+
     /// `folders.json`: beside the other things this computer keeps, or where
     /// `QUIET_MD_FOLDERS` says (test runs with several top-level folders, which must not
     /// touch this computer's list).
     pub fn list_file() -> PathBuf {
         if let Some(f) = std::env::var_os("QUIET_MD_FOLDERS") { return PathBuf::from(f); }
-        dirs::data_local_dir().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md").join("folders.json")
+        crate::app_dirs::data_local().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md").join("folders.json")
     }
 
     /// Where builds before the rename kept the list (`roots.json`): read once
@@ -132,7 +139,7 @@ impl TopFolders {
     /// read it; it is also the way back). Drop the reading after 0.1.16.
     fn old_list_file() -> Option<PathBuf> {
         if std::env::var_os("QUIET_MD_FOLDERS").is_some() { return None; }
-        Some(dirs::data_local_dir().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md").join("roots.json"))
+        Some(crate::app_dirs::data_local().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md").join("roots.json"))
     }
 
     /// The list in `path`, if it is there and reads.
@@ -153,9 +160,11 @@ impl TopFolders {
             let path = PathBuf::from(home);
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
         }
+        #[cfg(target_family = "wasm")]
+        if let Some(v) = WEB_LIST.lock().unwrap().clone() { return (v, true); }
         // The web client: the cloud libraries open in this browser, listed by the page. iOS
         // likewise: a phone holds only cloud folders it has opened, so nothing is made for it.
-        if web_listed() || cfg!(target_os = "ios") { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
+        if web_listed() || cfg!(mobile) { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
         if cfg!(target_family = "wasm") {
             let path = Store::default_dir();
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
@@ -390,7 +399,9 @@ impl TopFolders {
         let same = |a: &Path, b: &Path| a.file_name().map(|n| n.to_string_lossy().to_lowercase()) == b.file_name().map(|n| n.to_string_lossy().to_lowercase()) && canonical(a) == canonical(b);
         if crate::vfs::symlink_metadata(&to).is_ok() && !same(&r.path, &to) { return Err(RenameError::Taken(name)); }
         store.flush_view_state().map_err(|e| RenameError::Other(e.to_string()))?;
-        crate::vfs::rename(&r.path, &to).map_err(|e| match e.kind() {
+        // Unnoted on the web: the sync worker moves its copy itself (`cloud::web::moved`); noted, the
+        // old place would go to it as removed.
+        crate::vfs::unjournaled(|| crate::vfs::rename(&r.path, &to)).map_err(|e| match e.kind() {
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => RenameError::Denied,
             std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty => RenameError::Taken(name.clone()),
             _ => RenameError::Other(e.to_string()),
@@ -402,6 +413,16 @@ impl TopFolders {
         if was_default && std::env::var_os("QUIET_MD_HOME").is_none() { let _ = Store::remember_dir(to.clone()); }
         let _ = self.save();
         Ok(to)
+    }
+
+    /// Top-level folder `key`'s folder is at `to` now, moved by someone else (the web's sync worker
+    /// following a library renamed elsewhere): the key stays, as for [`TopFolders::rename`].
+    pub fn moved_elsewhere(&mut self, key: &str, to: &Path) {
+        let Some(r) = self.folders.iter_mut().find(|r| r.key == key) else { return };
+        if r.path == to { return }
+        r.path = to.to_path_buf();
+        if let Some(s) = r.store.as_mut() { s.moved_to(to.to_path_buf()); }
+        let _ = self.save();
     }
 
     /// Whether top-level folder `key` may be renamed from the sidebar: open, not the folder a
@@ -418,8 +439,10 @@ impl TopFolders {
     /// it is where the run's library lives (a preview's is the real one), and renaming it would
     /// move that.
     fn can_rename_beside(&self, key: &str, started_on: Option<&Path>) -> bool {
-        if cfg!(target_family = "wasm") { return false; }
         let Some(r) = self.folder(key).filter(|r| r.store.is_some()) else { return false };
+        // On the web, a cloud library's folder (its name the library's, followed everywhere); not
+        // a folder only in this browser (its key is its name) or the demo's.
+        if cfg!(target_family = "wasm") { return web_listed() && r.path.starts_with("/Cloud") && r.path.parent() == Some(Path::new("/Cloud")); }
         if started_on.is_some_and(|h| canonical(h) == canonical(&r.path)) { return false; }
         let system = [dirs::home_dir(), dirs::desktop_dir(), dirs::document_dir(), dirs::download_dir(), dirs::picture_dir(), dirs::audio_dir(), dirs::video_dir(), dirs::public_dir()];
         r.path.parent().is_some() && !system.into_iter().flatten().any(|d| canonical(&d) == canonical(&r.path))
@@ -466,7 +489,7 @@ impl TopFolders {
 
     /// Where the app keeps the files opened on their own while no top-level folder is open (`loose`):
     /// a library of its own beside `folders.json`, in the app's data folder.
-    pub fn loose_dir() -> PathBuf { dirs::data_local_dir().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md").join(LOOSE_KEY) }
+    pub fn loose_dir() -> PathBuf { crate::app_dirs::data_local().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md").join(LOOSE_KEY) }
 
     /// The app's own library for files opened on their own (`loose`), opened (made) the first
     /// time; a test run's or a tool's (`fixed`) is a temporary one of its own.
@@ -874,7 +897,7 @@ mod tests {
         // Taken over once: the next launch neither restores nor loses anything.
         let mut tops = TopFolders::open(vec![TopFolderEntry { key: key.clone(), path: a.clone(), bookmark: None, added: 0 }], true);
         assert_eq!(tops.list().len(), 2);
-        if let Some(d) = dirs::data_local_dir() { let _ = crate::vfs::remove_dir_all(under(&d, "quiet-md/recovery").join(&key)); }
+        if let Some(d) = crate::app_dirs::data_local() { let _ = crate::vfs::remove_dir_all(under(&d, "quiet-md/recovery").join(&key)); }
     }
 
     /// A list written before the rename (`roots.json`, its `roots`) still reads.
@@ -1090,7 +1113,7 @@ mod tests {
     }
 
     /// The same page open for editing through both: a save through one that finds the
-    /// file changed by the other refuses to write over it (DocxXML pages).
+    /// file changed by the other merges the two, never writing over it (DocxXML pages).
     #[test]
     fn a_page_edited_through_both_is_never_written_over() {
         let (mut tops, o, ko, ki) = nested();
@@ -1102,11 +1125,13 @@ mod tests {
         a.blocks.push(crate::model::Block::new(crate::model::BlockKind::Text, RichText::plain("from o")));
         b.blocks.push(crate::model::Block::new(crate::model::BlockKind::Text, RichText::plain("from i")));
         tops.store(&ko).unwrap().save_editor(&po, &a).unwrap();
-        assert!(tops.store(&ki).unwrap().save_editor(&pi, &b).is_err());
+        tops.store(&ki).unwrap().save_editor(&pi, &b).unwrap();
         let text = crate::vfs::read_to_string(under(&o, "inner/shared.xml")).unwrap();
-        assert!(text.contains("from o") && !text.contains("from i"));
-        // A clean editor through I takes in O's save.
-        assert!(tops.store(&ki).unwrap().refresh_external(&pi).unwrap().is_some());
+        assert!(text.contains("from o") && text.contains("from i"), "{text}");
+        let merged = tops.store(&ki).unwrap().take_outside_merge(&pi).unwrap();
+        assert_eq!(merged.conflicts, 0);
+        // A clean editor through O takes in the merge.
+        assert!(tops.store(&ko).unwrap().refresh_external(&po).unwrap().is_some());
     }
 
     #[test]

@@ -24,6 +24,21 @@ const ctx = () => ({ waitUntil() {}, passThroughOnException() {}, props: {} }) a
 const signInAs = (env: any, token: string) => api.fetch(new Request("https://api.test/v1/auth/google", { method: "POST", headers: { "Quiet-Protocol": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id_token: token, platform: "cli" }) }), env, ctx());
 
 describe("security review", () => {
+  it("has none of a self-hosted server's ways in on Quiet's own service", async () => {
+    const st = (await (await call(null, "GET", "/v1/status")).json()) as any;
+    expect(st.mode).toBeUndefined();
+    expect(st.server).toBeUndefined();
+    // Pairing with a key, making a code or a new key: not here, whatever is sent.
+    const pair = await call(null, "POST", "/v1/auth/pair", { secret: "qk_test_key_for_the_tests_only_000000", device_id: "d", device_name: "Mac", platform: "macos" });
+    expect(pair.status).toBe(401);
+    const token = await signIn("not-self@example.com");
+    for (const path of ["/v1/pair", "/v1/selfhost/key"]) expect((await call(token, "POST", path)).status).toBe(404);
+    // No pages, no cross-origin answers.
+    for (const path of ["/", "/pair"]) expect((await SELF.fetch(`https://api.test${path}`)).headers.get("Content-Type") ?? "").not.toContain("text/html");
+    const pre = await SELF.fetch("https://api.test/v1/status", { method: "OPTIONS", headers: { Origin: "https://app.quiet.md", "Access-Control-Request-Method": "GET" } });
+    expect(pre.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
   it("takes the test sign-in only in staging and dev, never in prod or an environment without a name", async () => {
     for (const ENVIRONMENT of ["prod", "", "production", "Staging"]) {
       const r = await signInAs({ ...E, ENVIRONMENT, DEV_AUTH: undefined, TEST_AUTH_SECRET: SECRET, GOOGLE_CLIENT_IDS: "x" }, `test:${SECRET}:t@example.com`);
@@ -178,7 +193,7 @@ describe("closed beta", () => {
     expect(r.headers.get("Location")).toBe("/?error=closed_beta");
     const html = await (await web.fetch(new Request(`${WEB}/?error=closed_beta`), env)).text();
     expect(html).toContain("Quiet sync is in a closed beta");
-    expect(html).toContain("this Google account isn&#39;t on the list yet.");
+    expect(html).toContain("this account isn&#39;t on the list yet.");
     expect(html).toContain('href="/auth/google"');
   });
 });
@@ -214,6 +229,35 @@ describe("sessions per device", () => {
     expect((await call(mac, "DELETE", `/v1/sessions/${other.id}`)).status).toBe(404);
     expect((await call(mac, "DELETE", "/v1/sessions/not-an-id")).status).toBe(404);
     m.ws.close();
+  });
+
+  it("signs out the device removed from end-to-end encryption, by its id on the device list", async () => {
+    const email = "remove-device@example.com";
+    const as = async (device_id: string) => ((await (await call(null, "POST", "/v1/auth/google", { id_token: `dev:${email}`, device_id, device_name: device_id, platform: "macos" })).json()) as any).token as string;
+    const mac = await as("mac-0001-aaaa"), pc = await as("pc-0002-bbbb"), pc2 = await as("pc-0002-bbbb"), other = await as("pc-0002-bbbbbb");
+    // Let in again after a removal, it is on the list as `<id>-<suffix>`: its sessions end all the same.
+    const r = await call(mac, "DELETE", "/v1/sessions?device=pc-0002-bbbb-1a2b3c4d");
+    expect(await r.json()).toEqual({ revoked: 2, current: false });
+    for (const t of [pc, pc2]) expect((await call(t, "GET", "/v1/me")).status).toBe(401);
+    for (const t of [mac, other]) expect((await call(t, "GET", "/v1/me")).status).toBe(200);
+    expect(await (await call(mac, "DELETE", "/v1/sessions?device=pc-0002-bbbb")).json()).toEqual({ revoked: 0, current: false });
+    expect((await call(mac, "DELETE", "/v1/sessions?device=mac-0001-aaaa")).status).toBe(400);
+    expect((await call(mac, "DELETE", "/v1/sessions?device=%27%20OR%201")).status).toBe(400);
+  });
+
+  it("moves a device's last use on as it syncs, not once an hour", async () => {
+    const cli = await signIn("last-seen@example.com");
+    const lib = await newLibrary(cli);
+    const user = "(SELECT id FROM users WHERE email = 'last-seen@example.com')";
+    const seen = async () => (await E.DB.prepare(`SELECT last_seen FROM sessions WHERE user_id = ${user}`).first<any>()).last_seen as number;
+    // Two minutes since it was last seen: the next request (a sync's) says so.
+    await E.DB.prepare(`UPDATE sessions SET last_seen = last_seen - 120000 WHERE user_id = ${user}`).run();
+    expect(Date.now() - await seen()).toBeGreaterThan(110_000);
+    expect((await call(cli, "GET", `/v1/libraries/${lib}/head`)).status).toBe(200);
+    await eventually(seen, (t) => Date.now() - t < 30_000);
+    // And the device list shows it.
+    const listed = ((await (await call(cli, "GET", "/v1/sessions")).json() as any).sessions as any[])[0].last_seen as number;
+    expect(Date.now() - listed).toBeLessThan(30_000);
   });
 
   it("doesn't let another account end a session it knows the id of", async () => {

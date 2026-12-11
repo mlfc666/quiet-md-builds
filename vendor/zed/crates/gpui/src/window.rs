@@ -4564,6 +4564,23 @@ impl Window {
         });
     }
 
+    /// The cursor style the last drawn frame asks for at `position` (`None`: the default arrow),
+    /// as if the mouse were there and nothing had captured it. Lets scripted checks read the
+    /// pointer an offscreen window would show anywhere on it without moving the mouse.
+    pub fn cursor_style_at(&self, position: Point<Pixels>) -> Option<CursorStyle> {
+        let hit = self.rendered_frame.hit_test(position);
+        let hovered = &hit.ids[..hit.hover_hitbox_count.min(hit.ids.len())];
+        self.rendered_frame
+            .cursor_styles
+            .iter()
+            .rev()
+            .fold_while(None, |style, request| match request.hitbox_id {
+                None => Done(Some(request.style)),
+                Some(id) => Continue(style.or_else(|| hovered.contains(&id).then_some(request.style))),
+            })
+            .into_inner()
+    }
+
     /// Updates the cursor style for the entire window at the platform level. A cursor
     /// style using this method will have precedence over any cursor style set using
     /// `set_cursor_style`. This method should only be called during the paint
@@ -7207,6 +7224,25 @@ impl Window {
     /// quiet.md: whether the system input method may compose in this window (`PlatformWindow::set_ime_active`).
     pub fn set_ime_active(&self, active: bool) {
         self.platform_window.set_ime_active(active);
+    }
+
+    /// quiet.md: the system's edit menu at `position`, or moved there when it already shows the
+    /// same `items` (`PlatformWindow::show_edit_menu`). `pick` runs with the item chosen, `None`
+    /// when it was closed without one. `false` where there is no system menu: draw one instead.
+    pub fn show_edit_menu(&self, position: Point<Pixels>, items: Vec<crate::EditMenuItem>, pick: impl Fn(Option<usize>, &mut Window, &mut App) + 'static, cx: &App) -> bool {
+        let handle = self.handle;
+        let async_cx = cx.to_async();
+        let pick = Rc::new(pick);
+        self.platform_window.show_edit_menu(position, items, Box::new(move |i| {
+            let pick = pick.clone();
+            // later, from GPUI's own loop: UIKit calls this from its menu's touch handling
+            async_cx.spawn(async move |cx| { cx.update_window(handle, |_, window, cx| pick(i, window, cx)).ok(); }).detach();
+        }))
+    }
+
+    /// quiet.md: puts away the system edit menu `show_edit_menu` showed.
+    pub fn hide_edit_menu(&self) {
+        self.platform_window.hide_edit_menu();
     }
 
     /// Updates the IME panel position suggestions for languages like japanese, chinese.

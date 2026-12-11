@@ -5,7 +5,7 @@
 ## 结论
 
 - **现在能如实说**：直接打开 Obsidian 库原地编辑；没改的文件不写，没改的块逐字节保留；wikilink、图片嵌入、标注、脚注、公式、front matter 保存后都还在；改名会更新 `[[…]]`。
-- **还不能说**「Obsidian compatible」：改过的块里，若干常用写法会被转义或改写（下表「⚠ 改义」）；合并校验失败时整篇按标准形式重写；属性、标签、笔记嵌入、Canvas、Bases 都不支持。
+- **还不能说**「Obsidian compatible」：改过的块里，若干常用写法会被转义或改写（下表「⚠ 改义」）；合并校验失败时整篇按标准形式重写；属性、标签、笔记嵌入、Canvas 都不支持；Bases 只能按它的视图看，视图不写回（见下）。
 
 ## 风险排序（修复顺序）
 
@@ -14,8 +14,8 @@
 3. ~~粘贴图片进隐藏的 `.assets/`~~：2026-12-02 已修（#513）。库里的 Obsidian 库保存 Markdown 时，用到的库内图片和附件复制到 `attachmentFolderPath`，粘贴的图片命名为 `Pasted image <时间>`，链接按 `useMarkdownLinks`、`newLinkFormat` 写。剩：「导入 Markdown」新建的文件第一次写入时仍链到 `.assets/`，下次改到图片那一块才搬。
 4. ~~新建默认 `.xml`~~：2026-12-02 已修。Obsidian 库和 `.md` 占多数的文件夹里，⌘N 和快速笔记默认建 `.md`（设置里把快捷新建固定为「文档」时除外）。新库在 `.quiet/` 里写一份 `.gitignore`（只写一次），排除本机文件。`.quiet/` 本身仍然会出现在同步盘里。
 5. 笔记 / PDF 嵌入不渲染、块 ID 链接不跳转（用户定：不做新功能）；改名更新 `![[…]]` 已修。
-6. 没有属性界面，不认 `aliases` / `tags`，没有标签索引。
-7. `.canvas`、`.base` 被忽略；`==高亮==`、`%%注释%%` 显示成原文。
+6. 属性栏已有（2026-12-05）；还不认 `aliases` / `tags`，没有标签索引（front-matter.md 第二期）。
+7. `.canvas` 被忽略，`.base` 打开成它所选文件夹的表格；`==高亮==`、`%%注释%%` 显示成原文。
 
 ## 使用方式
 
@@ -24,7 +24,7 @@
 | 直接打开库 | 添加顶层文件夹（`top_folders.rs`） | 原地编辑 `.md`；库里新增 `.quiet/`（自带 `.gitignore`）。插图先放进 `.assets/`，保存时复制到 Obsidian 的附件文件夹，文件里链接的是那份副本 |
 | 复制导入 | 从其他应用导入 → Obsidian（`src/import_sources.rs`，`ImportKind::Folder`） | 复制进 Quiet 的库，原库不动 |
 
-库里能看到的文件：`.md` / `.markdown` / `.mdown`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas`、`.base` 不显示（缺失，见下）。
+库里能看到的文件：`.md` / `.markdown` / `.mdown` / `.mdx`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas` 不显示（缺失，见下）；`.base` 显示，打开是表格（部分，见下）。
 
 ## 语法矩阵
 
@@ -34,17 +34,19 @@
 
 | 特性 | 状态 | 显示 | 改这一块时 | 代码 | 测试 |
 |---|---|---|---|---|---|
-| YAML front matter | 保留 | 不显示，不能编辑（属性面板由同步线做，见共享笔记 properties-api.md） | 不变（永远原样写回） | `markdown::front_matter`、`store.rs serialize_with_copies` | `front_matter_needs_a_closing_line`、`saving_keeps_untouched_lines` |
+| YAML front matter | 支持 | 标题下的属性栏：六种类型、源码模式，看不懂的 YAML 只读显示（docs/design/front-matter.md） | 只重写改动的那个属性的几行，其余逐字节不变 | `markdown::front_matter`、`store.rs serialize_with_copies` | `front_matter_needs_a_closing_line`、`saving_keeps_untouched_lines` |
 | front matter 里的 `created` / `updated` 等 | 只读 | 作为文档创建/修改时间 | — | `markdown::front_matter_times` | `front_matter_says_when_a_page_was_made_and_changed` |
 | `tags:` / `aliases:` | 缺失 | 不参与标签、不参与 `[[别名]]` 解析 | — | — | — |
 | CRLF、BOM | 往返 | — | 不变 | `preserve`、`serialize_with_copies` | `saving_keeps_untouched_lines`（CRLF） |
 | 整篇回退 | 部分修复 | — | 拼接结果读不回时，先换严格空行、再换完整转义；只有标准形式本身读得回才整篇重写，否则保留没动的行 | `markdown::write_file_with` | `markdown::tests::untouched_lines_outlive_what_the_writer_cannot_say` |
+| 段落之间的换行 | 往返 | 文件的每一行读成一个段落；空行只是分隔 | Obsidian 库里（`strictLineBreaks` 关，默认）新写的段落之间只隔一个换行，和 Obsidian 里一行一行写的一样；文件原有的空行保留（改了两边的段落也保留）；空段落写成一行 `&nbsp;`；两行连起来会读成别的（表格开头）时仍隔空行（#463） | `Writer::lines`、`Writer::soft`、`preserve` | `markdown::tests::paragraphs_in_an_obsidian_vault_are_lines` |
 | 末尾没有换行 | 往返 | — | 不变（改了最后一块也不补换行） | `preserve` | `compat_obsidian` |
 | 新建笔记的格式 | 有 | ⌘N、快速笔记在 Obsidian 库和 `.md` 占多数的文件夹里建 `.md`；快捷新建固定为「文档」时照设置；「新建」菜单不变 | — | `markdown::markdown_by_default`、`folders.rs` `quick_markdown`、`settings::quick_new_markdown_in` | `markdown::tests::new_documents_are_markdown_where_markdown_lives` |
 | Quiet 写进库的东西 | — | `.quiet/`（每设备元数据、`history/` 最多 200 MiB、`trash/`、`local/`）；第一次插图建 `.assets/`；删除进 `.quiet/trash/` 而不是 Obsidian 的 `.trash/`；改标题即改文件名 | — | workspaces.md:126 | 待补（Store 级） |
 | 内嵌 base64 图片 | 等价改写 | 抽到 `.assets/b64-*` | 下次保存时那一块改写为文件引用 | `data_images::absorb` | — |
 | `.obsidian/` | 不碰 | 扫描跳过 | — | `markdown::INTERNAL_FOLDERS`、扫描跳过点开头 | 待补（Store 级） |
-| `.canvas` / `.base` | 缺失 | 不显示；`[[Board.canvas]]` 读成链接，`![[Tasks.base]]` 显示为原文 | 不变 | — | `compat_obsidian` |
+| `.canvas` | 缺失 | 不显示；`[[Board.canvas]]` 读成链接 | 不变 | — | `compat_obsidian` |
+| `.base` | 部分 | 侧栏显示，打开是它所选文件夹的表格，筛选、排序、列照 `.base`（见下「Obsidian Bases」）；`![[Tasks.base]]` 显示为原文 | 不变（`.base` 只读，单元格改的是各页属性） | — | `obsidian_base`、`tools/harness/obsidian_base.py` |
 
 ### 链接与嵌入
 
@@ -91,7 +93,7 @@
 | 脚注 `[^1]` + `[^1]: …` | 往返 | 引用是上标，定义是普通段落 | 不变 | `paste::footnote_ref` / `footnote_def` | `footnotes_are_written_back_as_they_are` |
 | 行内脚注 `^[…]` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 注释块 `%%⏎…⏎%%` | 保留 | **显示为可见文字** | 不变 | — | `compat_obsidian` |
-| HTML 块 `<div>`、`<details>`、`<!-- -->` | 保留 | 每行显示成一个原文段落 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
+| HTML 块 `<div>`、`<details>`、`<!-- -->`、`<script>`；MDX 的 JSX 组件和 `import`/`export` 行 | 保留 | 一个 HTML（`import`/`export` 为 JavaScript）代码块，显示原文、可编辑 | 原样写回，不加围栏（`Code { raw }`）；改得不再像 HTML 才加围栏 | `paste::html_block_len`、`Writer::block` | `markdown::html_blocks::*` |
 | 块 ID 独占一行 `^list-id` | 保留 | 原文段落 | 不变 | — | `compat_obsidian` |
 
 ### 行内
@@ -109,10 +111,10 @@
 | 块 ID `段落 ^abc123` | 保留 | 原文 | 不变 | — | `compat_obsidian` |
 | 行内注释 `%%…%%` | 保留 | 显示为可见文字 | 不变 | — | `compat_obsidian` |
 | Dataview 行内字段 `Key:: 值`、`` `= 表达式` `` | 保留 | 原文 / 行内代码 | 不变 | — | `compat_obsidian` |
-| 行内 HTML `<mark>` `<sup>` `<sub>` `<span style>` | 保留 | 原文标签 | 不变；作者自己写的 `\<b>` 转义也保留 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
+| 行内 HTML `<mark>` `<sup>` `<sub>` `<kbd>` `<span style>` | 保留 | 原文标签 | 不变；新写的文件也不转义（`<u>`、`<br>` 除外）；作者自己写的 `\<b>` 转义也保留 | `escape_in`、`least_escaped` | `markdown::html_blocks::tags_among_words_are_not_escaped_and_typed_ones_stay_words`、`markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 自动链接 `<https://…>` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 裸网址 `https://…`、`www.…` | 往返 | 链接 | 不变 | `paste::md_inline`、`markdown::inline` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 引用式链接 `[a][r]` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
+| 引用式链接 `[a][r]`、`[a][]`、`[r]` 和定义 `[r]: url "title"` | 往返 | 链接；定义行不显示；独占一行的 `![alt][r]` 是图片 | 不变：编辑过的行仍写成 `[a][r]`；定义行周围的块变了也保留（挪到文末） | `paste::ref_link_at`、`markdown::as_written`、`markdown::preserve` | `markdown::tests::reference_links`、`compat_obsidian` |
 | 反斜杠转义 `\*`、行首 `1\.`、`\#` | 往返 | 显示去掉反斜杠 | 不变：行首像块标记的文字（`# ` `> ` `- ` `+ ` `1. ` `1) ` `---`）写出时转义，文件里原有的转义保留 | `markdown::hold_start`、`least_escaped` | `markdown::tests::words_that_open_like_a_block_stay_words` |
 | 硬换行：行尾两空格 / `\` | 部分 | 两行读成两段（与 Obsidian 默认显示一致） | 行尾 `\`：不变；行尾两空格：被去掉（Obsidian 默认显示相同） | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | `:smile:` | 保留 | 原文（Obsidian 本身也不渲染） | 不变 | — | `compat_obsidian` |
@@ -141,5 +143,5 @@
 
 | 日期 | 变化 | 影响 |
 |---|---|---|
-| — | Obsidian Bases（`.base`，YAML 定义的数据库视图） | 不显示；`![[x.base]]` 原文保留。和数据表的关系待评估；#498「Import Obsidian bases」 |
+| — | Obsidian Bases（`.base`，YAML 定义的数据库视图） | 部分（#498）：`.base` 在侧栏显示，打开是它所选文件夹的文件夹表（`file.inFolder` / `file.folder ==` 从库根算，库根是最近的含 `.obsidian` 的上级；没写就是 `.base` 所在文件夹），铺满窗格（`table::obsidian_base::views_for`）。`table` / `cards` 视图都映射成表格视图（名字照原样），`order` 是列顺序（其余列隐藏），`sort` 映射成排序，`groupBy` 映射成分组，`and`/`or` 里的 `==` `!=` `>` `>=` `<` `<=`、`.contains()`、`.isEmpty()`、`file.hasTag()` 映射成筛选；公式、`limit`、其他视图类型和映射不了的条件跳过，打开时用一条提示说「.base 里有 N 项没有用上」，不猜。`.base` 只读：在这里改了筛选、排序、列都不保存，下次打开仍以文件为准；单元格照常能改，写回各页的属性；新建、改名、删除行和文件夹表一样由文档库来做。它和同一文件夹的文件夹表各用各的视图，一边改了单元格，另一边立刻重读。`![[x.base]]` 嵌入仍是原文 |
 | — | JSON Canvas（`.canvas`，开放格式） | 不显示。可评估映射到画板（Excalidraw）只读预览或导入 |

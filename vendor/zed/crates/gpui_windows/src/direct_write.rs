@@ -33,7 +33,8 @@ struct FontInfo {
     font_collection: IDWriteFontCollection1,
 }
 
-pub(crate) struct DirectWriteTextSystem {
+/// quiet.md: public for the app's tests that shape with DirectWrite (src/emoji_style.rs).
+pub struct DirectWriteTextSystem {
     components: DirectWriteComponents,
     state: RwLock<DirectWriteState>,
 }
@@ -70,7 +71,7 @@ struct DirectWriteState {
 }
 
 impl DirectWriteTextSystem {
-    pub(crate) fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         Self::with_text_locale(None)
     }
 
@@ -407,6 +408,17 @@ impl DirectWriteState {
             let res = maybe!({
                 let font_face_ref = unsafe { font.GetFontFaceReference(index).log_err()? };
                 let font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
+                // quiet.md: synthetic bold for bold text in a family whose heaviest face is well
+                // short of it (霞鹜文楷 stops at Medium; 小赖, 朱雀仿宋 have only a Regular), as
+                // the macOS side does (gpui_apple `embolden`) and Word and browsers do.
+                let font_face = unsafe {
+                    let sims = font_face.GetSimulations();
+                    if weight.0 >= font_face.GetWeight().0 as f32 + 150. && (sims.0 & DWRITE_FONT_SIMULATIONS_BOLD.0) == 0 {
+                        font_face_ref.CreateFontFaceWithSimulations(DWRITE_FONT_SIMULATIONS(sims.0 | DWRITE_FONT_SIMULATIONS_BOLD.0)).log_err().unwrap_or(font_face)
+                    } else {
+                        font_face
+                    }
+                };
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
                 let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
@@ -1255,13 +1267,6 @@ fn units_are_rtl(units: &[u16]) -> bool {
         .is_some_and(is_rtl_char)
 }
 
-/// Right edge of an RTL run. `baseline` is that edge when DirectWrite reports
-/// it there; a baseline on the left still puts the run in `left..left+width`.
-fn rtl_run_right(baseline: f32, left: f32, run_width: f32) -> f32 {
-    let fallback = left + run_width;
-    if baseline + 0.5 >= fallback { baseline } else { fallback }
-}
-
 #[derive(Debug)]
 struct ClusterAnalyzer<'t> {
     utf16_idx: usize,
@@ -1514,14 +1519,16 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             } else {
                 glyph_advances.iter().sum()
             };
-            let run_left = if rtl_run {
-                let right = if context.rtl_paragraph {
-                    rtl_run_right(baselineoriginx, context.width, run_width)
-                } else {
-                    context.width + run_width
-                };
-                right - run_width
-            } else if context.rtl_paragraph {
+            // DirectWrite draws the runs in reading order, each from its origin:
+            // an odd level's is its right edge, an even level's its left. Placed
+            // one after another instead, the words of a line split into runs (a
+            // fallback face, a size nudged per run) came out in reading order
+            // from the left (#597). Left-to-right text outside any embedding
+            // keeps the running pen (tabs are measured there).
+            let odd = glyphrun.bidiLevel % 2 == 1;
+            let run_left = if odd {
+                baselineoriginx - run_width
+            } else if rtl_run || context.rtl_paragraph || glyphrun.bidiLevel > 0 {
                 baselineoriginx
             } else {
                 context.width
@@ -1567,10 +1574,8 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             if rtl_run {
                 glyphs.reverse();
             }
-            context.width = if context.rtl_paragraph {
+            context.width = if rtl_run || context.rtl_paragraph || glyphrun.bidiLevel > 0 {
                 context.width.max(run_left + run_width)
-            } else if rtl_run {
-                context.width + run_width
             } else {
                 pen
             };
@@ -1740,10 +1745,14 @@ fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<F
     let family_name = get_name(localized_family_name, locale).log_err()?;
     let weight = unsafe { font_face.GetWeight() };
     let style = unsafe { font_face.GetStyle() };
+    // quiet.md: a face DirectWrite emboldened (bold text in a family with no bold face) is
+    // bold, so the face found for it is emboldened too (`make_font_from_font_collection`).
+    let bold = unsafe { font_face.GetSimulations().0 & DWRITE_FONT_SIMULATIONS_BOLD.0 != 0 };
+    let weight = font_weight_from_dwrite(weight);
     Some(Font {
         family: family_name.into(),
         features: FontFeatures::default(),
-        weight: font_weight_from_dwrite(weight),
+        weight: if bold { FontWeight(weight.0.max(FontWeight::BOLD.0)) } else { weight },
         style: font_style_from_dwrite(style),
         fallbacks: None,
     })
@@ -2057,7 +2066,7 @@ fn is_line_separator(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{rtl_run_right, units_are_rtl, DirectWriteTextSystem};
+    use super::{units_are_rtl, DirectWriteTextSystem};
     use crate::direct_write::ClusterAnalyzer;
     use anyhow::Result;
     use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
@@ -2070,10 +2079,51 @@ mod tests {
         assert!(units_are_rtl(&arabic));
         assert!(!units_are_rtl(&"Hello".encode_utf16().collect::<Vec<_>>()));
         assert!(!units_are_rtl(&"0.2.0".encode_utf16().collect::<Vec<_>>()));
-        // A baseline stuck on the left still yields the run's right edge.
-        assert_eq!(rtl_run_right(0., 0., 30.), 30.);
-        assert_eq!(rtl_run_right(30., 0., 30.), 30.);
-        assert_eq!(rtl_run_right(10., 40., 30.), 70.);
+    }
+
+    /// quiet.md (#597): the words of a right-to-left title keep their order,
+    /// whether a line is one run or several (a fallback face per word, a size
+    /// nudged per run): the first word read sits on the right.
+    #[test]
+    fn rtl_words_keep_their_order() -> Result<()> {
+        use gpui::FontRun;
+        let ts = DirectWriteTextSystem::new()?;
+        // Mean x of the glyphs of each word, by its byte range.
+        let xs = |family: &str, text: &str, cuts: &[usize], words: &[&str]| -> Result<Vec<f32>> {
+            let font_id = ts.font_id(&Font { family: family.to_string().into(), ..Default::default() })?;
+            let mut ends: Vec<usize> = cuts.to_vec();
+            ends.push(text.len());
+            let mut at = 0;
+            let runs: Vec<FontRun> = ends.iter().map(|&e| { let r = FontRun { len: e - at, font_id }; at = e; r }).collect();
+            let layout = ts.layout_line(text, px(14.), &runs);
+            Ok(words.iter().map(|w| {
+                let start = text.find(w).unwrap();
+                let xs: Vec<f32> = layout.runs.iter().flat_map(|r| r.glyphs.iter())
+                    .filter(|g| (start..start + w.len()).contains(&g.index)).map(|g| g.position.x.as_f32()).collect();
+                xs.iter().sum::<f32>() / xs.len().max(1) as f32
+            }).collect())
+        };
+        let cuts_at_spaces = |t: &str| -> Vec<usize> { t.char_indices().filter(|(_, c)| *c == ' ').flat_map(|(i, _)| [i, i + 1]).collect() };
+        // (text, words from left to right on screen)
+        let cases: [(&str, [&str; 2]); 5] = [
+            ("الاولى الثانية", ["الثانية", "الاولى"]),
+            ("שלום עולם", ["עולם", "שלום"]),
+            ("笔记 الاولى الثانية", ["笔记", "الثانية"]),
+            ("笔记 الاولى الثانية", ["الثانية", "الاولى"]),
+            ("الاولى 笔记", ["笔记", "الاولى"]),
+        ];
+        let mut bad = vec![];
+        for family in ["Segoe UI", "Microsoft YaHei UI", "Consolas"] {
+            for (text, words) in cases {
+                for cuts in [vec![], cuts_at_spaces(text)] {
+                    let x = xs(family, text, &cuts, &words)?;
+                    eprintln!("{family} {text:?} cuts {cuts:?}: {:?} {x:?}", words);
+                    if x[0] >= x[1] { bad.push(format!("{family} {text:?} cuts {cuts:?}: {words:?} at {x:?}")); }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        Ok(())
     }
 
     /// quiet.md (#529): on an English Windows Han falls back to a Simplified
@@ -2137,9 +2187,7 @@ mod tests {
                     "a\tb\tc",
                     "é\t𐐀\tz",
                     "a \tb  ",
-                    "אב",
-                    "aאבb",
-                    "a\tאב\tb",
+                    // (right-to-left words lie in visual order: rtl_words_keep_their_order)
                 ] {
                     let mut native_metrics = DWRITE_TEXT_METRICS::default();
                     unsafe {

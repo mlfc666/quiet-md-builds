@@ -20,7 +20,8 @@ pub fn used(_: &str, _: &mut App) {}
 #[cfg(target_os = "macos")]
 pub fn open_last(cx: &mut App) {
     let Some(mut store) = cx.try_global::<crate::shared_store::SharedStore>().cloned() else { return };
-    let entries: Vec<_> = store.list().into_iter().filter(|e| e.meta.folder.is_none()).collect();
+    let all = store.list();
+    let entries: Vec<_> = all.iter().filter(|e| e.meta.folder.is_none()).collect();
     let id = cx.try_global::<LastDocument>().and_then(|s| s.0.clone()).filter(|id| entries.iter().any(|e| &e.id == id))
         .or_else(|| entries.iter().max_by_key(|e| e.meta.opened).map(|e| e.id.clone()));
     let Some(id) = id else { return };
@@ -55,7 +56,8 @@ pub enum Frame {
     Main,
     /// 快速笔记 / 快捷新建: `quick_note_size`.
     Quick,
-    /// A document in a window of its own: sized after a main window, writes nothing down.
+    /// A document in a window of its own: sized after the main window it was opened from; its own
+    /// size is written down too (#572).
     Document,
 }
 
@@ -137,6 +139,8 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         }),
         window_min_size: Some(size(px(480.), px(480.))),
         app_owns_titlebar_drag: true,
+        // Smooth in Low Power Mode too: see `main_window_options` (#655).
+        low_power_frame_interval: None,
         focus: !crate::devtools::scripted(),
         ..Default::default()
     }, cx), |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
@@ -217,7 +221,7 @@ pub fn hotkey_error(id: u32) -> Option<String> { HOTKEY_ERROR.lock().unwrap()[id
 /// Whether 快速笔记's went through.
 pub fn register(cx: &mut App) -> bool {
     // A phone or tablet has no system-wide shortcuts: nothing to register, nothing to report.
-    if cfg!(target_os = "ios") { return false }
+    if cfg!(mobile) { return false }
     let r = set_hotkey(&crate::shortcuts::global_key(), cx);
     if let Err(e) = &r { eprintln!("全局快捷键注册失败：{e}"); }
     if let Err(e) = set_last_hotkey(&crate::shortcuts::last_key(), cx) { eprintln!("全局快捷键注册失败：{e}"); }
@@ -227,17 +231,23 @@ pub fn register(cx: &mut App) -> bool {
 
 /// Window sizes seen this session (quick note and main), saved on quit.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Sizes { quick: Option<[f32; 2]>, main: Option<[f32; 2]>, main_pos: Option<([f32; 2], Option<String>)> }
+struct Sizes { quick: Option<[f32; 2]>, document: Option<[f32; 2]>, main: Option<[f32; 2]>, main_pos: Option<([f32; 2], Option<String>)>, main_maximized: Option<bool> }
 impl Global for Sizes {}
 pub fn remember(window: &Window, frame: Frame, cx: &mut App) {
-    if frame == Frame::Document { return }
-    if let WindowBounds::Windowed(bounds) = window.window_bounds() {
-        // The display's UUID: a `DisplayId` is only meaningful inside one
-        // run, so it cannot be the thing we write down.
-        let display = if frame == Frame::Main { window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.to_string()) } else { None };
-        let sizes = cx.try_global::<Sizes>().cloned().unwrap_or_default();
-        cx.set_global(remembered(sizes, frame, bounds, display));
-    }
+    // Windows and Linux reopen a window that was maximized maximized, the frame it restores to
+    // written down as a windowed one's (a full screen one is left as it was before).
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) if cfg!(not(target_os = "macos")) => (b, true),
+        _ => return,
+    };
+    // The display's UUID: a `DisplayId` is only meaningful inside one
+    // run, so it cannot be the thing we write down.
+    let display = if frame == Frame::Main { window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.to_string()) } else { None };
+    let sizes = cx.try_global::<Sizes>().cloned().unwrap_or_default();
+    let mut sizes = remembered(sizes, frame, bounds, display);
+    if frame == Frame::Main { sizes.main_maximized = Some(maximized) }
+    cx.set_global(sizes);
 }
 /// `sizes` with a window's new frame written down as its `frame` says.
 fn remembered(mut sizes: Sizes, frame: Frame, bounds: gpui::Bounds<Pixels>, display: Option<String>) -> Sizes {
@@ -247,7 +257,7 @@ fn remembered(mut sizes: Sizes, frame: Frame, bounds: gpui::Bounds<Pixels>, disp
     match frame {
         Frame::Quick => sizes.quick = Some(s),
         Frame::Main => { sizes.main = Some(s); sizes.main_pos = Some(([f32::from(bounds.origin.x), f32::from(bounds.origin.y)], display)); }
-        Frame::Document => {}
+        Frame::Document => sizes.document = Some(s),
     }
     sizes
 }
@@ -255,8 +265,10 @@ pub fn persist(cx: &mut App) {
     let (Some(sizes), Some(store)) = (cx.try_global::<Sizes>().cloned(), cx.try_global::<crate::shared_store::SharedStore>()) else { return };
     let mut settings = store.settings();
     if sizes.quick.is_some() { settings.quick_note_size = sizes.quick }
+    if sizes.document.is_some() { settings.document_window_size = sizes.document }
     if sizes.main.is_some() { settings.window_size = sizes.main }
     if let Some((o, d)) = sizes.main_pos { settings.window_origin = Some(o); settings.window_display = d; }
+    if let Some(m) = sizes.main_maximized { settings.window_maximized = m }
     if let Err(e) = store.save_settings(&settings) { eprintln!("无法保存窗口尺寸：{e}"); }
 }
 
@@ -285,6 +297,11 @@ pub fn main_window_bounds(cx: &App) -> (Option<DisplayId>, gpui::Bounds<Pixels>)
     bounds.origin.x = clamp(bounds.origin.x, usable.origin.x, usable.right() - bounds.size.width);
     bounds.origin.y = clamp(bounds.origin.y, usable.origin.y, usable.bottom() - bounds.size.height);
     (Some(display.id()), bounds)
+}
+
+/// Whether the main window closed maximized (Windows, Linux), so it opens so again.
+pub fn main_window_maximized(cx: &App) -> bool {
+    cfg!(not(target_os = "macos")) && cx.try_global::<crate::shared_store::SharedStore>().is_some_and(|s| s.settings().window_maximized)
 }
 
 /// The main window's size: last used, or 1280 × 800 (also before there is a library, or when
@@ -379,9 +396,9 @@ mod tests {
     #[test]
     fn only_its_own_kind_of_window_writes_a_size_down() {
         let at = |x: f32, w: f32| gpui::Bounds { origin: point(px(x), px(40.)), size: size(px(w), px(700.)) };
-        let start = Sizes { quick: Some([640., 800.]), main: Some(MAIN), main_pos: Some(([10., 20.], Some("d".into()))) };
-        // a document's window resized or moved: neither the quick note's size nor the main window's frame
-        assert_eq!(remembered(start.clone(), Frame::Document, at(300., 900.), None), start);
+        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], Some("d".into()))), main_maximized: None };
+        // a document's window resized or moved: its own size, neither the quick note's nor the main window's frame (#572)
+        assert_eq!(remembered(start.clone(), Frame::Document, at(300., 900.), None), Sizes { document: Some([900., 700.]), ..start.clone() });
         let quick = remembered(start.clone(), Frame::Quick, at(300., 900.), None);
         assert_eq!((quick.quick, quick.main, quick.main_pos.clone()), (Some([900., 700.]), start.main, start.main_pos.clone()));
         let main = remembered(start.clone(), Frame::Main, at(300., 1000.), Some("e".into()));
@@ -390,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_size_no_window_can_have_is_neither_kept_nor_used() {
-        let start = Sizes { quick: Some([640., 800.]), main: Some(MAIN), main_pos: Some(([10., 20.], None)) };
+        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], None)), main_maximized: None };
         // a frame from a window not placed yet, or minimized, leaves the last good one
         for w in [0., 1., 160., f32::NAN, f32::INFINITY] {
             let b = gpui::Bounds { origin: point(px(-32000.), px(-32000.)), size: size(px(w), px(w)) };

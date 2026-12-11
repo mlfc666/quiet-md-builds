@@ -5,6 +5,7 @@
 use super::{PageSort, SortDir};
 use crate::app::Workspace;
 use crate::design::{Align, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, hang};
+use crate::design::Pointer;
 use crate::settings::tr;
 use crate::theme::Theme;
 use crate::ui::{TipExt, TitleBarExt};
@@ -15,7 +16,7 @@ pub(crate) const TB_MORE: &str = "tb-more";
 
 impl Workspace {
     fn main_w(&self, window: &Window) -> f32 {
-        f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }
+        self.pane_w(window)
     }
 
     /// Folder `folder`'s header; in 批量管理 the whole row is its toolbar. Its "…" and "+" are its
@@ -32,7 +33,8 @@ impl Workspace {
         let search = icon_btn("tb-search", "search").has_popup()
             .tip(tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
             .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)));
-        let display = icon_btn("page-view", if self.folder_page.grid { "view-grid" } else { "view-list" }).relative().has_popup().selected(view_open).child(self.folder_page.track("page-view"))
+        let shown = self.page_view(folder, &self.level_entries(Some(folder)), cx).unwrap_or(crate::masonry::PageView::Masonry);
+        let display = icon_btn("page-view", shown.icon()).relative().has_popup().selected(view_open).child(self.folder_page.track("page-view"))
             .when(!view_open, |d| d.tip(tr("显示", "View"), None))
             .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.folder_page.view_menu = !view_open; w.folder_page.sort_sub = false; cx.notify(); }))
             .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| { w.folder_page.view_menu = !view_open; w.folder_page.sort_sub = false; cx.notify(); })));
@@ -70,7 +72,7 @@ impl Workspace {
         let all = n > 0 && ids.iter().all(|id| self.batch.as_ref().is_some_and(|s| s.contains(id)));
         let compact = main < 640.;
         let left = div().flex().items_center().min_w_0()
-            .child(div().id("page-batch-all").no_drag().flex_none().ml(px(4.)).size(px(16.)).flex().items_center().justify_center().cursor_default().group("page-batch-all")
+            .child(div().id("page-batch-all").no_drag().flex_none().ml(px(4.)).size(px(16.)).flex().items_center().justify_center().cursor_control().group("page-batch-all")
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                 .tip(crate::settings::text("全选"), None)
                 .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
@@ -121,20 +123,96 @@ impl Workspace {
         menu
     }
 
+    /// The sidebar header's 排序 menu, hung off the button's measured bounds (`hang`), when open:
+    /// the order of 我的文档 — the top-level folders' rows and the loose documents at the root.
+    /// The same order the folder pages' 显示 menu sets (`sort_rows`), so both lists always agree.
+    pub(crate) fn root_sort_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.sort_menu?;
+        // What is in the menu below: the label, the six orders, and behind a separator the two
+        // directions and 文件夹优先 when the order has any (手动排序 has none).
+        let directional = self.folder_page.sort.directional();
+        let menu_h = 2. * crate::design::menu::PAD + crate::design::menu::LABEL_H + 6. * crate::design::menu::ROW_H
+            + if directional { 2. * crate::design::menu::SEP_H + 3. * crate::design::menu::ROW_H } else { 0. };
+        let (pos, corner) = hang(b, Align::End, Some(menu_h));
+        let mut menu = Popover::new("sidebar-sort-menu").menu().w(px(crate::design::menu_w::SM))
+            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.sort_menu = None; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.sort_menu = None; cx.notify(); }))
+            .child(MenuLabel::new(tr("排序", "Sort by")));
+        for (index, order) in [PageSort::Manual, PageSort::Visited, PageSort::Modified, PageSort::Created, PageSort::Title, PageSort::Kind].into_iter().enumerate() {
+            menu = menu.child(MenuItem::new(SharedString::from(format!("root-order-{index}"))).label(crate::settings::label(order.label()))
+                .checked(self.folder_page.sort == order)
+                .on_click(cx.listener(move |w, _, _, cx| { w.sort_menu = None; w.sort_by(order, cx) })));
+        }
+        if directional {
+            menu = menu.child(MenuSeparator::new());
+            for (index, dir) in [SortDir::Asc, SortDir::Desc].into_iter().enumerate() {
+                menu = menu.child(MenuItem::new(SharedString::from(format!("root-dir-{index}"))).label(dir.label()).checked(self.folder_page.sort_dir == dir)
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.sort_menu = None;
+                        w.folder_page.sort_dir = dir;
+                        w.save_page_view();
+                        w.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        w.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        cx.notify();
+                    })));
+            }
+            // 文件夹优先: folders above files, each group in the order chosen (Windows' way).
+            menu = menu.child(MenuSeparator::new())
+                .child(MenuItem::new("root-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.folder_page.folders_first)
+                    .on_click(cx.listener(|w, _, _, cx| {
+                        w.sort_menu = None;
+                        w.folder_page.folders_first = !w.folder_page.folders_first;
+                        w.save_page_view();
+                        cx.notify();
+                    })));
+        }
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(menu)).with_priority(2).into_any_element())
+    }
+
     /// 显示 (Finder's and Notion's view options): 视图 and 排序 in one menu.
-    /// `phone`: a phone's page, whose view is its own (`FolderPage::phone_list`).
+    /// `phone`: a phone's page, whose view is its own (`FolderPage::phone_list`): 宫格 or 列表, no 瀑布流.
     pub(crate) fn view_menu(&self, phone: bool, cx: &mut Context<Self>) -> Popover {
+        use crate::masonry::PageView;
         let shut = self.sort_sub_shut(crate::folder_page::view_sort_sub(), cx);
-        let shown = if phone { !self.folder_page.phone_list } else { self.folder_page.grid };
-        let view = |id: &'static str, ic: &'static str, label: &'static str, grid: bool| MenuItem::new(id).icon(ic).label(label).checked(shown == grid)
-            .on_click(cx.listener(move |w, _, _, cx| { if phone { w.folder_page.phone_list = !grid } else { w.folder_page.grid = grid } w.save_page_view(); w.folder_page.view_menu = false; cx.notify(); }));
-        let menu = Popover::new("view-menu").menu().w(px(crate::design::menu_w::SM))
+        let folder = self.folder_current.clone().unwrap_or_default();
+        let current = if phone { if self.folder_page.phone_list { PageView::List } else { PageView::Grid } }
+            else { self.page_view(&folder, &self.level_entries(Some(&folder)), cx).unwrap_or(PageView::Masonry) };
+        // 瀑布流's settings change the page behind the open menu; picking another view closes it
+        let view = |id: &'static str, label: &'static str, v: PageView| {
+            let f = folder.clone();
+            MenuItem::new(id).icon(v.icon()).label(label).checked(current == v)
+                .on_click(cx.listener(move |w, _, _, cx| {
+                    if phone { w.folder_page.phone_list = v == PageView::List; w.save_page_view(); } else { w.set_page_view(&f, v); }
+                    if v != PageView::Masonry { w.folder_page.view_menu = false; }
+                    cx.notify();
+                }))
+        };
+        let masonry = current == PageView::Masonry;
+        let menu = Popover::new("view-menu").menu().w(px(if masonry { crate::design::menu_w::LG } else { crate::design::menu_w::SM }))
             .on_mouse_down_out(cx.listener(|w, ev: &MouseDownEvent, _, cx| { if crate::folder_page::in_sort_sub(ev.position) { return } w.folder_page.view_menu = false; cx.notify(); }))
             .on_mouse_move(shut)
             .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.folder_page.view_menu = false; cx.notify(); }))
             .child(MenuLabel::new(tr("视图", "View")))
-            .child(view("tb-grid", "view-grid", tr("宫格", "Grid"), true))
-            .child(view("tb-list", "view-list", tr("列表", "List"), false))
+            .child(view("tb-grid", tr("宫格", "Grid"), PageView::Grid))
+            .child(view("tb-list", tr("列表", "List"), PageView::List))
+            .when(!phone, |m| m.child(view("tb-masonry", tr("图片瀑布流", "Masonry"), PageView::Masonry)))
+            .when(!phone, |m| m.child(view("tb-table", tr("表格", "Table"), PageView::Table)))
+            .when(masonry, |m| m.child(MenuSeparator::new()).children(self.masonry_menu_rows(&folder, cx)))
+            // 列表: which time columns show beside 标题 (#536: none, a list of titles alone).
+            .when(!phone && current == PageView::List, |m| {
+                let mut m = m.child(MenuSeparator::new()).child(MenuLabel::new(tr("列", "Columns")));
+                for c in crate::folder_page::COLS {
+                    m = m.child(MenuItem::new(SharedString::from(format!("tb-col-{}", c.label()))).label(crate::settings::label(c.label()))
+                        .checked(!self.folder_page.hidden_cols.contains(&c))
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            let hidden = &mut w.folder_page.hidden_cols;
+                            if let Some(i) = hidden.iter().position(|h| *h == c) { hidden.remove(i); } else { hidden.push(c); }
+                            w.save_page_view();
+                            cx.notify();
+                        })));
+                }
+                m
+            })
             .child(MenuSeparator::new())
             .child(MenuLabel::new(tr("排序", "Sort by")));
         self.sort_rows(menu, cx)

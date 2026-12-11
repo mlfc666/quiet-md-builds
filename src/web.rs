@@ -87,10 +87,19 @@ fn register_lazy(root: &std::path::Path, base: &str) {
         fdl_core::vfs::add_lazy(&root.join(rel), url);
     }
     fdl_core::vfs::set_fetcher(|path, url| wasm_bindgen_futures::spawn_local(async move {
-        match fetch(&url).await {
-            Ok(bytes) => { fdl_core::vfs::seed(&path, bytes); ARRIVED.store(true, std::sync::atomic::Ordering::Relaxed); }
-            Err(e) => log::warn!("{e}"),
+        let mut result = fetch(&url).await;
+        if result.is_err() {
+            // one retry for a passing network failure; the entry stays loading meanwhile, so repaints share it
+            let (send, wait) = futures::channel::oneshot::channel();
+            let wake = wasm_bindgen::closure::Closure::once_into_js(move || { let _ = send.send(()); });
+            if let Some(window) = web_sys::window()
+                && window.set_timeout_with_callback_and_timeout_and_arguments_0(wake.unchecked_ref(), 350).is_ok() {
+                let _ = wait.await;
+                result = fetch(&url).await;
+            }
         }
+        if let Err(e) = &result { log::warn!("{e}"); }
+        if fdl_core::vfs::finish_lazy(&path, &url, result.ok()) { ARRIVED.store(true, std::sync::atomic::Ordering::Relaxed); }
     }));
 }
 
@@ -151,8 +160,15 @@ fn snap_tick(cx: &mut App) {
     let _ = js_sys::Reflect::set(&w, &"quietSnapWanted".into(), &o);
     cx.refresh_windows();
 }
-/// Set when a lazy file arrived: the windows redraw to show it.
+/// Set when a lazy fetch settled: the windows redraw the picture, or its missing state.
 static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the page embeds the app without a window frame (an agent's side panel sets
+/// `window.QUIET_MD_EMBED`): no traffic lights to leave room for.
+pub fn embedded() -> bool {
+    thread_local! { static EMBED: bool = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_MD_EMBED".into()).ok()).is_some_and(|v| v.is_truthy()); }
+    EMBED.with(|e| *e)
+}
 
 fn status(text: &str) {
     if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) { el.set_text_content(Some(text)); }
@@ -175,6 +191,19 @@ pub fn main() {
     // The web client's page has its skeleton (web/boot.js) and says nothing over it.
     if crate::cloud::web_client() { return cloud_main() }
     status("Loading…");
+    // In an agent's panel: the user's own library, from the local server (web_panel.rs).
+    if let Some((origin, token)) = crate::web_panel::config() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let (library, fonts) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+            match library {
+                Ok(n) => log::info!("{n} files mirrored"),
+                Err(e) => { status(&e); log::error!("{e}"); return }
+            }
+            status("");
+            run(fonts.into_iter().flatten().map(Cow::Owned).collect());
+        });
+        return;
+    }
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
@@ -306,7 +335,9 @@ pub fn show_file(path: &std::path::Path, save: Option<&str>) {
     let mime = shown_as(path);
     let save = save.is_some() || mime.is_none();
     let now = fdl_core::vfs::read(path).ok();
-    let tab = if now.is_none() && !save { w.open_with_url_and_target("", "_blank").ok().flatten() } else { None };
+    // one tab per file: opening it again brings that tab back with the file as it is now
+    let target = format!("quiet-file-{:016x}", path.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
+    let tab = if now.is_none() && !save { w.open_with_url_and_target("", &target).ok().flatten() } else { None };
     let path = path.to_path_buf();
     wasm_bindgen_futures::spawn_local(async move {
         let bytes = match now {
@@ -329,9 +360,12 @@ pub fn show_file(path: &std::path::Path, save: Option<&str>) {
             let _ = a.set_attribute("href", &url);
             let _ = a.set_attribute("download", &name);
             if let Ok(click) = js_sys::Reflect::get(&a, &"click".into()) && let Ok(f) = click.dyn_into::<js_sys::Function>() { let _ = f.call0(&a); }
-        } else if let Some(t) = tab.or_else(|| w.open_with_url_and_target("", "_blank").ok().flatten()) {
-            // a page of this site titled with the file's name, the file filling it: the tab
-            // showed the blob link's random name
+        } else if let Some(t) = tab.or_else(|| w.open_with_url_and_target("", &target).ok().flatten()) {
+            // At a path of this site ending in the file's name, kept by the service worker
+            // (web/sw.js, /view/): the tab, the PDF viewer's title and its 下载 take the name.
+            // The blob link (below, where there is no service worker) left the viewer the
+            // link's random name, a UUID.
+            if let Some(at) = kept_for_view(&w, &blob, &name, mime.unwrap_or_default()).await { let _ = t.location().set_href(&at); let _ = web_sys::Url::revoke_object_url(&url); return }
             let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
             if let Some(root) = t.document().and_then(|d| d.document_element()) {
                 root.set_inner_html(&format!("<head><meta charset=\"utf-8\"><title>{}</title><style>html,body{{margin:0;height:100%;overflow:hidden}}iframe{{border:0;width:100%;height:100%;display:block}}</style></head><body><iframe src=\"{}\" title=\"{}\"></iframe></body>", esc(&name), esc(&url), esc(&name)));
@@ -342,6 +376,25 @@ pub fn show_file(path: &std::path::Path, save: Option<&str>) {
         let revoke = wasm_bindgen::closure::Closure::once_into_js(move || { let _ = web_sys::Url::revoke_object_url(&url); });
         let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), if save { 60_000 } else { 1_800_000 });
     });
+}
+
+/// `blob` put where the service worker serves it (web/sw.js, `/view/<when>-<n>/<name>`), if one
+/// runs this page: the address to open, ending in `name`.
+async fn kept_for_view(w: &web_sys::Window, blob: &web_sys::Blob, name: &str, mime: &str) -> Option<String> {
+    use wasm_bindgen_futures::JsFuture;
+    w.navigator().service_worker().controller()?;
+    let caches = w.caches().ok()?;
+    let cache: web_sys::Cache = JsFuture::from(caches.open("quiet-view")).await.ok()?.dyn_into().ok()?;
+    let enc = String::from(js_sys::encode_uri_component(name));
+    let at = format!("/view/{}-{}/{enc}", js_sys::Date::now() as u64, (js_sys::Math::random() * 1e9) as u64);
+    let headers = web_sys::Headers::new().ok()?;
+    headers.set("Content-Type", mime).ok()?;
+    headers.set("Content-Disposition", &format!("inline; filename*=UTF-8''{enc}")).ok()?;
+    let init = web_sys::ResponseInit::new();
+    init.set_headers(&headers);
+    let r = web_sys::Response::new_with_opt_blob_and_init(Some(blob), &init).ok()?;
+    JsFuture::from(cache.put_with_str(&at, &r)).await.ok()?;
+    Some(at)
 }
 
 /// Fonts for the text system and, kept for good and shared, for the SVG renderer: it finds no
@@ -365,11 +418,11 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         add_fonts(fonts, cx);
         cx.set_http_client(http);
         init_app(cx);
-        start(true, false, fdl_core::top_folders::TopFolders::load, local_files::Incoming::default(), cx);
+        start(true, false, false, || (fdl_core::top_folders::TopFolders::load(), None), local_files::Incoming::default(), cx);
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
-            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
+            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) | crate::web_panel::CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
             save_tick();
             if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::web_state::tick); }
         }).detach();

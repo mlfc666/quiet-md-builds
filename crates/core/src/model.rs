@@ -49,6 +49,9 @@ pub struct Marks {
     /// Inline object (equation, button, mention, ...). Each object is one
     /// U+FFFC in the text.
     pub inline: Option<Inline>,
+    /// 评论: the ids of the threads (`Document::comments`) this text is the
+    /// anchor of, sorted, no repeats (`<span comment-ids>`).
+    pub comments: Vec<String>,
 }
 
 /// An inline object. `xml` is its element exactly as read or as
@@ -393,6 +396,7 @@ fn typing_marks(m: &Marks) -> Marks {
         link: None,
         code: false,
         inline: None,
+        comments: vec![],
         ..m.clone()
     }
 }
@@ -447,6 +451,9 @@ pub struct Table {
     /// A full rows × columns grid; slots hidden under a merged cell hold
     /// [`TableCell::covered`] (DocxXML simply omits them).
     pub rows: Vec<Vec<TableCell>>,
+    /// Columns set not to wrap (自动换行 off): their text keeps to one line, cut with an ellipsis.
+    /// Empty when every column wraps, else one per column (`repair` keeps it so).
+    pub nowrap: Vec<bool>,
 }
 
 impl Table {
@@ -455,6 +462,22 @@ impl Table {
 
     pub fn ncols(&self) -> usize {
         self.col_widths.len()
+    }
+
+    /// Column `c` keeps its text to one line.
+    pub fn nowrap(&self, c: usize) -> bool {
+        self.nowrap.get(c) == Some(&true)
+    }
+
+    /// Sets 自动换行 for columns `cols`.
+    pub fn set_nowrap(&mut self, cols: impl IntoIterator<Item = usize>, nowrap: bool) {
+        self.nowrap.resize(self.ncols(), false);
+        for c in cols { if let Some(x) = self.nowrap.get_mut(c) { *x = nowrap; } }
+        self.tidy_nowrap();
+    }
+
+    fn tidy_nowrap(&mut self) {
+        if self.nowrap.contains(&true) { self.nowrap.resize(self.ncols(), false) } else { self.nowrap.clear() }
     }
 
     /// A table nobody has sized: every column still at `DEFAULT_WIDTH`. It fills the text column
@@ -540,6 +563,7 @@ impl Table {
             }
         }
         self.header_rows = self.header_rows.min(nrows);
+        self.tidy_nowrap();
     }
 
     /// Visible cells as `(top, left, rowspan, colspan, cell)`.
@@ -597,6 +621,7 @@ impl Table {
         });
         let cells = cells.collect();
         self.col_widths.insert(at, Self::DEFAULT_WIDTH);
+        if !self.nowrap.is_empty() { self.nowrap.insert(at.min(self.nowrap.len()), false); }
         self.put_cells(nrows, cells);
     }
 
@@ -630,6 +655,7 @@ impl Table {
         });
         let cells = cells.collect();
         self.col_widths.drain(a..b);
+        if !self.nowrap.is_empty() { self.nowrap.drain(a.min(self.nowrap.len())..b.min(self.nowrap.len())); }
         self.put_cells(nrows, cells);
     }
 
@@ -645,6 +671,7 @@ impl Table {
     pub fn move_cols(&mut self, range: std::ops::Range<usize>, to: usize) {
         let order = reordered(self.col_widths.len(), range, to);
         self.col_widths = order.iter().map(|&i| self.col_widths[i]).collect();
+        if !self.nowrap.is_empty() { self.nowrap.resize(order.len(), false); self.nowrap = order.iter().map(|&i| self.nowrap[i]).collect(); }
         for row in &mut self.rows {
             *row = permute(std::mem::take(row), &order);
         }
@@ -763,7 +790,10 @@ pub enum BlockKind {
     Todo { done: bool },
     /// `show_code`: a Mermaid block shows its source instead of the diagram
     /// (`view="code"`; the diagram is the default, see src/mermaid.rs).
-    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool },
+    /// `raw`: an HTML block of a Markdown file (`<div>`, `<details>`, a JSX `<Note>`,
+    /// MDX's `import` / `export` lines), its source shown here and written back as it
+    /// is, without a fence (DocxXML `md-raw="true"`).
+    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool, raw: bool },
     Quote,
     Callout {
         emoji: String,
@@ -931,6 +961,9 @@ pub struct Block {
     /// Collapsed (`folded="true"`): hides children, and for a heading its
     /// section too.
     pub folded: bool,
+    /// 评论 on the whole block, for blocks without text a comment could mark
+    /// (an image, a code block, a board …): thread ids, sorted (`comment-ids`).
+    pub comments: Vec<String>,
 }
 
 impl Block {
@@ -943,6 +976,7 @@ impl Block {
             bg: None,
             children: vec![],
             folded: false,
+            comments: vec![],
         }
     }
 
@@ -985,6 +1019,13 @@ pub struct Document {
     pub icon: Option<String>,
     pub cover: Option<Cover>,
     pub blocks: Vec<Block>,
+    /// 属性: the front matter's YAML, its lines between the `---`s (`props`).
+    /// None: the page has no say — a Markdown file keeps what it has on disk;
+    /// `Some("")`: none.
+    pub props: Option<String>,
+    /// 评论: the discussion threads, oldest first (`comments.rs`). Their anchors
+    /// are in the text (`Marks::comments`, `Block::comments`).
+    pub comments: Vec<crate::comments::Thread>,
 }
 
 /// 封面: a local image plus `offset_ratio_x/y` (0 = centred).
@@ -1002,6 +1043,8 @@ impl Default for Document {
             icon: None,
             cover: None,
             blocks: vec![Block::text("")],
+            props: None,
+            comments: vec![],
         }
     }
 }
@@ -1047,6 +1090,26 @@ impl Document {
     }
 
     /// Plain text of the whole document (for search and snippets).
+    /// Its tags: its 属性's `tags`, then the `#标签` in its text (code and
+    /// links aside), each once (`props::tags`, `props::body_tags`).
+    pub fn tags(&self) -> Vec<String> {
+        let mut out = self.props.as_deref().map(crate::props::tags).unwrap_or_default();
+        fn walk(blocks: &[Block], out: &mut Vec<String>) {
+            for b in blocks {
+                if !matches!(b.kind, BlockKind::Code { .. }) && b.text.text.contains('#') {
+                    for (r, m) in b.text.spans() { if !m.code && m.link.is_none() { crate::props::body_tags(&b.text.text[r], out) } }
+                }
+                walk(&b.children, out);
+                if let BlockKind::Table(t) = &b.kind { for c in t.rows.iter().flatten() { walk(&c.blocks, out) } }
+            }
+        }
+        walk(&self.blocks, &mut out);
+        out
+    }
+
+    /// The other names `[[…]]` finds it by (`props::aliases`).
+    pub fn aliases(&self) -> Vec<String> { self.props.as_deref().map(crate::props::aliases).unwrap_or_default() }
+
     pub fn plain_text(&self) -> String {
         let mut out = String::new();
         fn walk(blocks: &[Block], out: &mut String) {
@@ -1078,6 +1141,20 @@ impl Document {
         }
         walk(&self.blocks, &mut out);
         out
+    }
+
+    /// `for_each_block`, able to change them.
+    pub fn for_each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
+        fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
+            for b in blocks {
+                f(b);
+                walk(&mut b.children, f);
+                if let BlockKind::Table(t) = &mut b.kind {
+                    t.rows.iter_mut().flatten().for_each(|cell| walk(&mut cell.blocks, f));
+                }
+            }
+        }
+        walk(&mut self.blocks, &mut f);
     }
 
     /// Visit every block in document order, including table cells.
@@ -1242,11 +1319,30 @@ mod tests {
         assert_eq!(t.widths_in(700.), vec![100., 160., 100.], "a sized table keeps its widths");
     }
 
+    /// 自动换行 follows its column through inserts, deletes and moves, and an all-wrapping table keeps none.
+    #[test]
+    fn nowrap_follows_its_column() {
+        let mut t = grid(2, 3);
+        t.set_nowrap([1], true);
+        assert_eq!(t.nowrap, vec![false, true, false]);
+        t.insert_col(0);
+        assert!(t.nowrap(2) && !t.nowrap(1));
+        t.move_cols(2..3, 0);
+        assert!(t.nowrap(0));
+        assert_eq!(t.nowrap.len(), 4);
+        t.delete_cols(0..1);
+        assert!(t.nowrap.is_empty(), "every column wraps: nothing kept");
+        t.set_nowrap(0..9, true);
+        assert_eq!(t.nowrap, vec![true; 3]);
+        t.set_nowrap(0..3, false);
+        assert!(t.nowrap.is_empty());
+    }
+
     fn grid(nr: usize, nc: usize) -> Table {
         let rows = (0..nr)
             .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
             .collect();
-        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows }
+        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] }
     }
 
     fn text(t: &Table, r: usize, c: usize) -> String {

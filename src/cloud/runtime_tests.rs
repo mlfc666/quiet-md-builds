@@ -41,7 +41,7 @@ fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     let other = Home::at(&temp("other"), "https://api.fake.test");
     local::sign_in(&other, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let elsewhere = temp("elsewhere");
-    let run = Run { home: &other, http: cloud.clone(), token: other.token().unwrap(), user: other.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, app: "t".into() };
+    let run = Run { home: &other, http: cloud.clone(), token: other.token().unwrap(), user: other.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, stop: None, app: "t".into() };
     let theirs = Link { path: elsewhere.clone(), ..link.clone() };
     local::sync_folder(&run, &theirs, &|| false, &|_, _, _, _| {}).unwrap();
     assert_eq!(std::fs::read_to_string(elsewhere.join("a.md")).unwrap(), "one");
@@ -68,4 +68,137 @@ fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     let _ = w.tx.send(Cmd::Now);
     assert!(until(&rx, 20, |_, s| *s == SyncState::Attention(fdl_core::remote::cloud::status::Reason::SignIn)));
     drop(w);
+}
+
+/// The service, with the account's folders failing the first `fail` times they are asked for.
+struct NoFolders { cloud: Arc<FakeCloud>, fail: std::sync::Mutex<u32> }
+
+impl Http for NoFolders {
+    fn send(&self, req: fdl_core::remote::Request) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        if req.method == "GET" && req.url.ends_with("/v1/libraries") {
+            let mut n = self.fail.lock().unwrap();
+            if *n > 0 { *n -= 1; return Err(Error::Offline("dropped".into())) }
+        }
+        self.cloud.send(req)
+    }
+}
+
+/// Just signed in on a second computer: the account's other folders show even when the first look
+/// at the account doesn't bring them (asked again within seconds, not at the next look ten
+/// minutes on); and a look asked with an earlier session never shows its folders.
+#[test]
+fn the_accounts_folders_show_after_signing_in_even_when_the_first_look_misses_them() {
+    let cloud = Arc::new(FakeCloud::new());
+    // A folder of the account's, from the first computer.
+    let first = Home::at(&temp("first"), "https://api.fake.test");
+    local::sign_in(&first, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let root = temp("notes");
+    std::fs::write(root.join("a.md"), "one").unwrap();
+    let lib = local::turn_on(&first, &first.api(cloud.clone(), "macos"), "k", &root, "Notes", None).unwrap().library;
+    // The second signs in; its first look at the account loses the folders on the way.
+    let home = Home::at(&temp("second"), "https://api.fake.test");
+    let http = Arc::new(NoFolders { cloud: cloud.clone(), fail: std::sync::Mutex::new(2) });
+    local::sign_in(&home, http.clone(), "fake:a@example.com", "macos").unwrap();
+    let (mut rt, rx) = Runtime::with(home.clone(), http);
+    rt.token = home.token();
+    let take = |rt: &mut Runtime| loop {
+        if let Event::Account { token, usage, sign_ins, libraries, sessions, deleted, export } = rx.recv_timeout(Duration::from_secs(10)).expect("an answer") {
+            rt.took_account(token.as_deref(), usage, sign_ins, libraries, sessions, deleted, export);
+            return
+        }
+    };
+    rt.refresh_account(true);
+    take(&mut rt);
+    assert!(rt.libraries.is_empty());
+    // Asked again by itself, sooner each time than the ten minutes before.
+    let start = Instant::now();
+    while rt.libraries.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20), "the folders never came");
+        std::thread::sleep(Duration::from_millis(200));
+        if rt.account_retry.is_some_and(|(at, _)| Instant::now() >= at) { rt.retry_account(); take(&mut rt) }
+    }
+    assert_eq!(rt.libraries.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), [lib.as_str()]);
+    assert!(rt.account_retry.is_none());
+    // An answer asked with a session that is no longer this one's (signed out and in as someone else) is dropped.
+    rt.token = Some("qs_someoneelse".into());
+    rt.took_account(home.token().as_deref(), None, None, Some(vec![]), None, None, None);
+    assert_eq!(rt.libraries.len(), 1);
+}
+
+/// The service, each request a little late: a run is still going when the folder's threads stop.
+struct Slow(Arc<FakeCloud>);
+
+impl Http for Slow {
+    fn send(&self, req: fdl_core::remote::Request) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        std::thread::sleep(Duration::from_millis(150));
+        self.0.send(req)
+    }
+}
+
+/// A folder's threads stopped in the middle of a run (the folder renamed or merged, the app
+/// quitting) leave it on: only the person pauses a folder. It was left paused for good.
+#[test]
+fn a_folder_stopped_in_the_middle_of_a_run_is_not_paused() {
+    let cloud = Arc::new(FakeCloud::new());
+    let home = Home::at(&temp("home"), "https://api.fake.test");
+    local::sign_in(&home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    // The account's folder, from another computer; it comes down here, slowly.
+    let first = Home::at(&temp("first"), "https://api.fake.test");
+    local::sign_in(&first, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let theirs = temp("theirs");
+    for i in 0..400 { std::fs::write(theirs.join(format!("{i}.md")), format!("page {i}")).unwrap(); }
+    let lib = local::turn_on(&first, &first.api(cloud.clone(), "macos"), "f", &theirs, "Notes", None).unwrap();
+    let run = Run { home: &first, http: cloud.clone(), token: first.token().unwrap(), user: first.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, stop: None, app: "t".into() };
+    local::sync_folder(&run, &lib, &|| false, &|_, _, _, _| {}).unwrap();
+    let root = temp("folder");
+    let link = local::turn_on(&home, &home.api(cloud.clone(), "macos"), "k", &root, "Notes", Some(&lib.library)).unwrap();
+    let (tx, rx) = channel();
+    let http: Arc<dyn Http + Send + Sync> = Arc::new(Slow(cloud.clone()));
+    let ctx = Ctx { home: home.clone(), http, token: home.token().unwrap(), user: home.load().user.unwrap().id, device: Device { id: "d".into(), name: "Mac".into() }, events: tx };
+    let w = Worker::start(ctx, link);
+    let start = Instant::now();
+    while !w.busy.load(Ordering::SeqCst) { assert!(start.elapsed() < Duration::from_secs(10), "never started"); std::thread::sleep(Duration::from_millis(20)) }
+    std::thread::sleep(Duration::from_millis(400));
+    drop(w);
+    // The run gives up at its next request.
+    std::thread::sleep(Duration::from_secs(2));
+    drop(rx);
+    assert!(!home.load().link("k").unwrap().paused);
+}
+
+/// Quiet's own save goes up at once, not after the watcher's quiet spell, and the watcher's
+/// report of that same write doesn't sync it again; `watched` says when another device is there.
+#[test]
+fn a_save_in_quiet_is_pushed_at_once() {
+    let cloud = Arc::new(FakeCloud::new());
+    let home = Home::at(&temp("home"), "https://api.fake.test");
+    local::sign_in(&home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let root = temp("folder");
+    std::fs::write(root.join("a.md"), "one").unwrap();
+    let api = home.api(cloud.clone(), "macos");
+    local::turn_on(&home, &api, "k", &root, "Notes", None).unwrap();
+    let (rt, rx) = Runtime::with(home.clone(), cloud.clone());
+    let mut rt = rt;
+    rt.token = home.token();
+    rt.device = Some(Device { id: "d".into(), name: "Mac".into() });
+    rt.reconcile();
+    assert!(until(&rx, 20, synced), "synced at start");
+    std::thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+    let file = root.join("b.md");
+    std::fs::write(&file, "two").unwrap();
+    let t = Instant::now();
+    rt.saved(&file);
+    assert!(until(&rx, 5, synced));
+    assert!(t.elapsed() < QUIET, "pushed in {:?}", t.elapsed());
+    assert!(cloud.requests().iter().any(|(_, p)| p.ends_with("/commit")));
+    // The watcher's report of it comes and goes: nothing more is synced.
+    let n = cloud.requests().len();
+    std::thread::sleep(QUIET + Duration::from_millis(1000));
+    assert_eq!(cloud.requests().len(), n, "{:?}", &cloud.requests()[n..]);
+    // Sooner saves only while another device is there, and only for what is synced.
+    assert!(!rt.watched(&file));
+    rt.workers["k"].others.store(true, Ordering::SeqCst);
+    assert!(rt.watched(&file) && !rt.watched(&root.join(".quiet/x.json")) && !rt.watched(&temp("elsewhere").join("c.md")));
+    rt.stop_all();
 }

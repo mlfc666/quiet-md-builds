@@ -10,11 +10,18 @@ use super::base::{element, under};
 use super::{color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The veil over the window under a dialog (`black/10`; shadcn blurs what is under it as well,
 /// which GPUI cannot), filling its parent, the dialog centred. It takes the pointer: nothing under it
 /// lights up or answers a click (#472: the header's 搜索 under the search dialog opened it again).
-pub fn scrim() -> Div { div().absolute().inset_0().bg(color::overlay()).flex().items_center().justify_center().occlude() }
+/// A phone's keyboard up, the dialog is centred in what is left above it: its buttons stay in sight
+/// (用恢复码找回's 找回 sat under the keyboard).
+pub fn scrim() -> Div { div().absolute().inset_0().bg(color::overlay()).flex().items_center().justify_center().occlude().pb(px(f32::from_bits(KEYBOARD.load(Ordering::Relaxed)))) }
+
+/// The keyboard's height over the window's bottom edge (0 without one), as the window last laid out.
+static KEYBOARD: AtomicU32 = AtomicU32::new(0);
+pub fn set_keyboard(h: f32) { KEYBOARD.store(h.max(0.).to_bits(), Ordering::Relaxed) }
 
 /// The dialog card (`DialogContent`: `popover`, `rounded-xl`, p-6, gap-6 between header, body and
 /// footer, `sm:max-w-md`) on the popover's edge over a deeper drop. Title (text-sm, `leading-none`)
@@ -69,8 +76,10 @@ fn close_button(on_close: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>) -> im
         .on_click(move |e, window, cx| on_close(e, window, cx))
 }
 impl RenderOnce for Dialog {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let g = geo();
+        // shadcn's `max-w-[calc(100%-2rem)]`: never wider than the window less 16 a side (a phone's is narrower than the card)
+        let room = (f32::from(window.viewport_size().width) - 32.).max(0.);
         let Dialog { base, title, description, footer, children, close, escape, enter, alert } = self;
         let close = close.filter(|_| !alert);
         // DialogTitle text-sm `leading-none`; AlertDialogTitle text-lg (its line, 28); a long one (a
@@ -80,7 +89,7 @@ impl RenderOnce for Dialog {
             .when_some(title, |d, t| d.child(div().text_size(px(title_size)).line_height(px(title_line)).text_color(color::foreground()).child(crate::ui::ui_para(t))))
             .when_some(description, |d, t| d.child(div().text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::muted_foreground()).child(crate::ui::ui_para(t)))));
         let d = under(base, |d| {
-            d.occlude().w(px(if alert { 512. } else { 448. })).bg(color::popover()).rounded(px(g.dialog_r)).shadow(shadow::dialog()).p(px(g.dialog_pad)).flex().flex_col().gap(px(g.dialog_gap))
+            d.occlude().w(px(if alert { 512. } else { 448. })).max_w(px(room)).bg(color::popover()).rounded(px(g.dialog_r)).shadow(shadow::dialog()).p(px(g.dialog_pad)).flex().flex_col().gap(px(g.dialog_gap))
                 .font_family(crate::theme::ui_family()).text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())
                 .children(header).children(children).children(footer)
                 .when_some(close, |d, f| d.relative().child(close_button(f)))

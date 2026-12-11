@@ -11,6 +11,10 @@ pub fn html_to_blocks(html: &str) -> Vec<Block> {
     };
     let root = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
     let mut out = vec![];
+    // The size most of the text is in: big text against it reads as a heading (#607).
+    let mut sizes = Sizes::default();
+    sized_text(&root, None, &mut sizes);
+    BODY.with(|b| b.set((sizes.most(), sizes.chars())));
     container(&root, &Ctx::default(), &mut out);
     // Markdown typed into another app's rich text still converts (inline).
     if !has_class(&dom.document, "lark-doc") {
@@ -103,6 +107,62 @@ const BLOCK: &[&str] = &[
 struct Ctx {
     marks: Marks,
     align: Option<Align>,
+    /// The font size in px the elements around set, if any.
+    font: Option<f32>,
+}
+
+/// Unstyled text is the browser's 16px.
+const DEFAULT_PX: f32 = 16.;
+
+thread_local! {
+    /// The size most of the pasted text is in (`html_to_blocks`).
+    static BODY: std::cell::Cell<(f32, usize)> = const { std::cell::Cell::new((DEFAULT_PX, 0)) };
+}
+
+/// Characters of text by font size (in quarter px).
+#[derive(Default)]
+struct Sizes(std::collections::HashMap<u32, usize>);
+
+impl Sizes {
+    fn add(&mut self, px: Option<f32>, chars: usize) {
+        if chars > 0 { *self.0.entry((px.unwrap_or(DEFAULT_PX) * 4.).round() as u32).or_default() += chars; }
+    }
+    fn most(&self) -> f32 {
+        self.0.iter().max_by_key(|(k, n)| (**n, std::cmp::Reverse(**k))).map_or(DEFAULT_PX, |(k, _)| *k as f32 / 4.)
+    }
+    fn chars(&self) -> usize { self.0.values().sum() }
+}
+
+/// The visible text under `n` by the size it is drawn in.
+fn sized_text(n: &Handle, font: Option<f32>, out: &mut Sizes) {
+    match &n.data {
+        NodeData::Text { contents } => out.add(font, contents.borrow().chars().filter(|c| !c.is_whitespace()).count()),
+        NodeData::Element { .. } => {
+            let t = tag(n).unwrap_or_default();
+            let st = style(n);
+            if SKIP.contains(&t.as_str()) || hidden(&st) { return; }
+            let font = font_size(&st, font).or(font).or_else(|| tag_size(&t));
+            for c in n.children.borrow().iter() { sized_text(c, font, out); }
+        }
+        _ => n.children.borrow().iter().for_each(|c| sized_text(c, font, out)),
+    }
+}
+
+/// What a heading tag draws in without a style (the browser's sheet).
+fn tag_size(t: &str) -> Option<f32> {
+    Some(DEFAULT_PX * match t { "h1" => 2., "h2" => 1.5, "h3" => 1.17, "small" => 0.83, _ => return None })
+}
+
+/// A paragraph in big text, against the size most of the paste is in: 1.75× a heading 1,
+/// 1.4× a 2, 1.2× a 3 (pasted alone, against 16px). Long ones stay text (a lead paragraph, a page all in big type).
+fn heading_for_size(n: &Handle, font: Option<f32>) -> Option<u8> {
+    let mut s = Sizes::default();
+    sized_text(n, font, &mut s);
+    if s.chars() == 0 || s.chars() > 120 { return None; }
+    // Alone in the paste, it is measured against unstyled text.
+    let (body, all) = BODY.with(|b| b.get());
+    let r = s.most() / if s.chars() >= all { DEFAULT_PX } else { body };
+    if r >= 1.75 { Some(1) } else if r >= 1.4 { Some(2) } else if r >= 1.2 { Some(3) } else { None }
 }
 
 fn tag(n: &Handle) -> Option<String> {
@@ -126,6 +186,27 @@ fn find(n: &Handle, name: &str) -> Option<Handle> {
     n.children.borrow().iter().find_map(|c| find(c, name))
 }
 
+/// Whether all the text in `n` (white space aside) is inside a `<code>`.
+fn all_in_code(n: &Handle) -> bool {
+    let mut code = false;
+    fn walk(n: &Handle, code: &mut bool) -> bool {
+        n.children.borrow().iter().all(|c| match &c.data {
+            NodeData::Text { contents } => contents.borrow().trim().is_empty(),
+            NodeData::Element { .. } if tag(c).as_deref() == Some("code") => { *code = true; true }
+            NodeData::Element { .. } => walk(c, code),
+            _ => true,
+        })
+    }
+    walk(n, &mut code) && code
+}
+
+/// The box a code editor puts its copy in: `white-space: pre` in a monospace face.
+fn editor_code(st: &[(String, String)]) -> bool {
+    let get = |k: &str| st.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let mono = get("font-family").is_some_and(|f| ["monospace", "menlo", "consolas", "monaco", "courier", "sf mono", "jetbrains mono", "fira code"].iter().any(|m| f.contains(m)));
+    get("white-space") == Some("pre") && mono
+}
+
 /// Declarations of the inline `style` attribute, lowercased.
 fn style(n: &Handle) -> Vec<(String, String)> {
     attr(n, "style")
@@ -138,12 +219,24 @@ fn style(n: &Handle) -> Vec<(String, String)> {
         .collect()
 }
 
-fn font_px(st: &[(String, String)]) -> Option<f32> {
-    let v = &st.iter().find(|(k, _)| k == "font-size")?.1;
-    if let Some(n) = v.strip_suffix("px") {
-        return n.trim().parse().ok();
-    }
-    v.strip_suffix("pt").and_then(|n| n.trim().parse::<f32>().ok()).map(|pt| pt * 4. / 3.)
+/// `font-size` in px: px, pt, em / % of the size around, rem, the keywords.
+fn font_size(st: &[(String, String)], parent: Option<f32>) -> Option<f32> {
+    let v = st.iter().find(|(k, _)| k == "font-size")?.1.trim_end_matches("!important").trim();
+    let num = |s: &str| s.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n > 0.);
+    let around = parent.unwrap_or(DEFAULT_PX);
+    let px = if let Some(n) = v.strip_suffix("px") { num(n)? }
+        else if let Some(n) = v.strip_suffix("pt") { num(n)? * 4. / 3. }
+        else if let Some(n) = v.strip_suffix("rem") { num(n)? * DEFAULT_PX }
+        else if let Some(n) = v.strip_suffix("em") { num(n)? * around }
+        else if let Some(n) = v.strip_suffix('%') { num(n)? / 100. * around }
+        else {
+            DEFAULT_PX * match v {
+                "xx-small" => 0.6, "x-small" => 0.75, "small" => 0.89, "medium" => 1., "large" => 1.2,
+                "x-large" => 1.5, "xx-large" => 2., "xxx-large" => 3., "smaller" => around / DEFAULT_PX * 0.83, "larger" => around / DEFAULT_PX * 1.2,
+                _ => return None,
+            }
+        };
+    Some(px.clamp(1., 400.))
 }
 
 fn hidden(st: &[(String, String)]) -> bool {
@@ -180,6 +273,7 @@ fn align_of(n: &Handle, st: &[(String, String)]) -> Option<Align> {
 /// `ctx` with the marks an inline element and its style add.
 fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
     let mut c = ctx.clone();
+    c.font = font_size(st, ctx.font).or(ctx.font);
     let m = &mut c.marks;
     match t {
         "b" | "strong" => m.bold = true,
@@ -208,14 +302,15 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
                 m.underline |= v.contains("underline");
                 m.strike |= v.contains("line-through");
             }
-            // Only colors of the palette survive.
+            // The palette's colours by name, others as they are (#607); the greys and
+            // blacks a page sets its text in, and white or dark grounds, are the page's.
             "color" => {
-                if let Some(n) = parse_color(v).and_then(palette_text) {
+                if let Some(n) = parse_color(v).and_then(|c| palette_text(c).or_else(|| custom_text(c))) {
                     m.text_color = n;
                 }
             }
             "background-color" | "background" => {
-                if let Some(n) = parse_color(v).and_then(palette_bg) {
+                if let Some(n) = parse_color(v).and_then(|c| palette_bg(c).or_else(|| custom_bg(c))) {
                     m.bg_color = n;
                 }
             }
@@ -257,6 +352,28 @@ fn palette_text(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
         .map(|(n, _)| n.map(|n| ColorName(n.into())))
 }
 
+/// Saturation and lightness (0–1) of a colour laid over white.
+fn sat_light(c: (u8, u8, u8, f32)) -> ((u8, u8, u8), f32, f32) {
+    let over = |x: u8| (x as f32 * c.3 + 255. * (1. - c.3)).round() as u8;
+    let (r, g, b) = (over(c.0), over(c.1), over(c.2));
+    let (mx, mn) = (r.max(g).max(b) as f32 / 255., r.min(g).min(b) as f32 / 255.);
+    let l = (mx + mn) / 2.;
+    let s = if mx == mn { 0. } else { (mx - mn) / (1. - (2. * l - 1.).abs()) };
+    ((r, g, b), s, l)
+}
+
+/// A text colour outside the palette, kept when it is a colour and readable on the page.
+fn custom_text(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
+    let ((r, g, b), s, l) = sat_light(c);
+    (c.3 >= 0.5 && s >= 0.25 && l <= 0.8).then(|| Some(ColorName(crate::palette::custom_name(r, g, b))))
+}
+
+/// A highlight outside the palette, kept when it is a colour and not a dark ground.
+fn custom_bg(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
+    let ((r, g, b), s, l) = sat_light(c);
+    (s >= 0.2 && (0.3..0.97).contains(&l)).then(|| Some(ColorName(crate::palette::custom_name(r, g, b))))
+}
+
 fn palette_bg(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
     if c.3 == 0. {
         return Some(None);
@@ -271,6 +388,53 @@ fn palette_bg(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
 pub fn link_ok(h: &str) -> bool {
     let l = h.to_ascii_lowercase();
     ["http://", "https://", "mailto:", "ftp://"].iter().any(|p| l.starts_with(p))
+}
+
+/// Schemes a link never opens: they run script, show local or browser-internal pages, or reach the
+/// system's own handlers that have been used to run code from a link (Follina's `ms-msdt:`,
+/// `search-ms:`, `ms-officecmd:`, Windows' `shell:`).
+pub const REFUSED_SCHEMES: [&str; 18] = ["javascript", "vbscript", "livescript", "data", "blob", "about", "jar", "view-source", "chrome", "chrome-extension",
+    "ms-msdt", "search-ms", "search", "ms-officecmd", "ms-cxh", "ms-cxh-full", "shell", "res"];
+
+/// A URL scheme as RFC 3986 spells one: a letter, then letters, digits, `+`, `-` or `.`.
+pub fn scheme_of(s: &str) -> Option<&str> {
+    let (scheme, _) = s.split_once(':')?;
+    let mut c = scheme.chars();
+    (c.next().is_some_and(|c| c.is_ascii_alphabetic()) && c.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))).then_some(scheme)
+}
+
+/// `C:\…` or `C:/…`: a Windows drive.
+pub fn windows_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// A link to a file or folder on this computer by its full path (#581): `file://…`, `/…` (not
+/// `//…`), `~/…`, `C:\…`, `\\server\share`.
+pub fn path_link(s: &str) -> bool {
+    let s = s.trim();
+    !s.chars().any(char::is_control) && (s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) && s.len() > 7
+        || s == "~" || s.starts_with("~/") || s.starts_with('/') && !s.starts_with("//") || windows_drive(s) || s.starts_with("\\\\"))
+}
+
+/// Another app's link (#603, `whatsapp://send?phone=…`, `obsidian://open?…`, `tel:…`): its scheme,
+/// lowercased. Not a web address (`localhost:8080`, `example.com:443`), a Windows drive, a file
+/// link or a web page's scheme; nor one with spaces in it.
+pub fn app_link(s: &str) -> Option<String> {
+    let s = s.trim();
+    let scheme = scheme_of(s)?;
+    let rest = &s[scheme.len() + 1..];
+    let lower = scheme.to_ascii_lowercase();
+    if scheme.len() < 2 || scheme.contains('.') || ["localhost", "file", "http", "https", "mailto"].contains(&lower.as_str()) { return None }
+    // `host:8080/…`: a port, not a scheme
+    if rest.split('/').next().is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) { return None }
+    (!rest.is_empty() && !rest.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(lower)
+}
+
+/// A link out of Quiet that is not a web page and may be kept in a page: a file or folder on this
+/// computer, or another app's link that isn't refused (`REFUSED_SCHEMES`).
+pub fn outside_link(s: &str) -> bool {
+    path_link(s) || app_link(s).is_some_and(|scheme| !REFUSED_SCHEMES.contains(&scheme.as_str()))
 }
 
 /// Relative Markdown file references, including fragments on the current page.
@@ -300,6 +464,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
             if let Some(a) = align_of(n, &st) {
                 bctx.align = Some(a);
             }
+            bctx.font = font_size(&st, ctx.font).or(ctx.font);
             match t.as_str() {
                 "br" => {
                     trim_end_spaces(para);
@@ -357,7 +522,9 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
                     }
                 }
-                "pre" if code_lang(n).is_some() || find(n, "code").is_some() => {
+                // Code only when it says so (#619): a language, or all its text in `<code>`; a word
+                // marked as code in a preformatted note doesn't make the note code.
+                "pre" if code_lang(n).is_some() || all_in_code(n) => {
                     flush(para, ctx, out);
                     out.push(code(n));
                 }
@@ -372,6 +539,12 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         b.align = bctx.align.unwrap_or_default();
                         out.push(b);
                     }
+                }
+                // A code editor's copy (VS Code, Cursor): one box in a monospace face keeping its
+                // white space, a line in each `<div>`.
+                "div" if editor_code(&st) => {
+                    flush(para, ctx, out);
+                    out.push(code(n));
                 }
                 "table" => {
                     flush(para, ctx, out);
@@ -405,11 +578,12 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     let before = out.len();
                     container(n, &bctx, out);
-                    // Big text (a styled title) reads as a heading 1.
-                    if font_px(&st).is_some_and(|px| px >= 20.) {
+                    // Big text (a styled title) reads as a heading, by how big (#607).
+                    // One paragraph only: a box holding a title and its byline isn't all title.
+                    if out.len() == before + 1 && let Some(level) = heading_for_size(n, ctx.font) {
                         for b in &mut out[before..] {
                             if matches!(b.kind, BlockKind::Text) && b.children.is_empty() {
-                                b.kind = BlockKind::Heading { level: 1, seq_auto: false };
+                                b.kind = BlockKind::Heading { level, seq_auto: false };
                             }
                         }
                     }
@@ -519,6 +693,14 @@ fn item(li: &Handle, ctx: &Ctx, ordered: bool, seq: Option<u32>) -> Block {
     };
     let mut kids = vec![];
     container(li, ctx, &mut kids);
+    // An item that is a heading (Feishu's numbered heading, `<li><h3>…</h3></li>`, #594): the
+    // heading itself, numbered in an ordered list, not an empty item over it.
+    if let Some(BlockKind::Heading { level, .. }) = kids.first().map(|b| b.kind.clone()) && !matches!(kind, BlockKind::Todo { .. }) {
+        let mut h = kids.remove(0);
+        h.kind = BlockKind::Heading { level, seq_auto: ordered };
+        h.children.extend(kids);
+        return h;
+    }
     let text = match kids.first() {
         Some(b) if matches!(b.kind, BlockKind::Text) && b.children.is_empty() => kids.remove(0).text,
         _ => RichText::default(),
@@ -585,7 +767,7 @@ fn code(pre: &Handle) -> Block {
     let text = text.replace("\r\n", "\n");
     let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
     let lang = code_lang(pre).map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
-    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(text))
+    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(text))
 }
 
 /// Language from `language-x` / `lang-x` / `highlight-source-x` classes or a
@@ -623,22 +805,73 @@ fn code_lang(pre: &Handle) -> Option<String> {
     None
 }
 
+/// Where a lazy-loading page (公众号, 知乎, most blogs) keeps a picture's address until it scrolls
+/// into view, `src` being a placeholder meanwhile (#607: the pictures below the fold came in broken).
+const LAZY_SRC: [&str; 8] = ["data-src", "data-original", "data-actualsrc", "data-original-src", "data-lazy-src", "data-lazyload", "data-url", "data-echo"];
+
+/// A web address as written in a page: protocol-relative ones are https.
+fn web_url(s: &str) -> Option<String> {
+    let s = s.trim();
+    let s = match s.strip_prefix("//") { Some(r) => format!("https://{r}"), None => s.to_string() };
+    let l = s.to_ascii_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://")).then_some(s)
+}
+
+/// The picture an `<img>` shows once loaded: its lazy address first, then `src` unless that's a
+/// placeholder (an inline SVG or GIF, or nothing), then the largest of `srcset`.
+fn image_src(n: &Handle) -> Option<String> {
+    if let Some(u) = LAZY_SRC.iter().find_map(|k| attr(n, k).and_then(|v| web_url(&v))) { return Some(u) }
+    let src = attr(n, "src").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let placeholder = src.as_deref().is_none_or(|s| { let l = s.to_ascii_lowercase(); l.starts_with("data:image/svg") || l.starts_with("data:image/gif") });
+    let set = || attr(n, "srcset").or_else(|| attr(n, "data-srcset")).and_then(|v| {
+        // "a.jpg 1x, b.jpg 2x" / "a.jpg 400w, b.jpg 800w": the last is the largest.
+        v.split(',').filter_map(|c| c.split_whitespace().next().and_then(web_url)).next_back()
+    });
+    match src {
+        Some(_) if placeholder => set().or(src),
+        Some(s) => Some(web_url(&s).unwrap_or(s)),
+        None => set(),
+    }
+}
+
+thread_local! {
+    /// `html_to_blocks_in`'s file: its folder, which a picture's relative address is from.
+    static PAGE_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `html_to_blocks` of an HTML file in `dir` (`html_page`): a picture's relative address is a file
+/// there, and its `alt` its caption.
+pub fn html_to_blocks_in(html: &str, dir: Option<&std::path::Path>) -> Vec<Block> {
+    PAGE_DIR.with(|d| *d.borrow_mut() = Some(dir.map(std::path::Path::to_path_buf).unwrap_or_default()));
+    let out = html_to_blocks(html);
+    PAGE_DIR.with(|d| *d.borrow_mut() = None);
+    out
+}
+
 fn image(n: &Handle) -> Option<Block> {
-    let src = attr(n, "src")?.trim().to_string();
+    let src = image_src(n)?;
     let l = src.to_ascii_lowercase();
+    let page = PAGE_DIR.with(|d| d.borrow().clone());
     let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
         src
-    } else {
-        let p = src.strip_prefix("file://")?;
+    } else if let Some(p) = src.strip_prefix("file://") {
         percent_decode(p)
+    } else {
+        // (an HTML file's own: beside it)
+        let dir = page.as_ref().filter(|d| !d.as_os_str().is_empty() && !src.contains(':') && !src.starts_with('/'))?;
+        dir.join(percent_decode(src.split(['?', '#']).next().unwrap_or(&src))).to_string_lossy().into_owned()
     };
+    let caption = page.and_then(|_| attr(n, "alt")).map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption, crop: None },
         RichText::default(),
     );
     b.align = Align::Center;
     Some(b)
 }
+
+/// `%XX` escapes decoded (a `data:` URI's payload written out).
+pub fn percent_decode_str(s: &str) -> String { percent_decode(s) }
 
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -779,7 +1012,7 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
     }
     let head = trs.iter().take_while(|(_, h)| *h).count();
     let header_rows = if head > 0 { head } else { usize::from(all_th.first().copied().unwrap_or(false)) };
-    let mut t = Table { col_widths: col_widths(n, &trs, ncols), header_rows, header_col: false, caption: None, rows };
+    let mut t = Table { col_widths: col_widths(n, &trs, ncols), header_rows, header_col: false, caption: None, rows, nowrap: vec![] };
     t.repair();
     Some(Block::new(BlockKind::Table(t), RichText::default()))
 }
@@ -792,7 +1025,143 @@ pub fn markdown_to_blocks(text: &str, off: Off) -> Vec<Block> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let _file = FileRules::set(off.file);
+    let _refs = Refs::set(defs_with_outer(&lines));
     md_blocks(&lines, off, None)
+}
+
+thread_local! { static REFS: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(Default::default()); }
+/// The link reference definitions (`[label]: url "title"`) of the text being
+/// read, which `[text][label]`, `[text][]` and `[label]` link to (#598).
+/// Restores the previous ones when dropped.
+struct Refs(std::collections::HashMap<String, String>);
+impl Refs {
+    fn set(defs: std::collections::HashMap<String, String>) -> Self { Refs(REFS.with(|r| r.replace(defs))) }
+}
+impl Drop for Refs { fn drop(&mut self) { REFS.with(|r| *r.borrow_mut() = std::mem::take(&mut self.0)) } }
+
+/// `lines`' own definitions, and those of `with_refs` around the read for labels it lacks.
+fn defs_with_outer(lines: &[&str]) -> std::collections::HashMap<String, String> {
+    let mut defs = link_defs(lines);
+    REFS.with(|r| for (k, v) in r.borrow().iter() { defs.entry(k.clone()).or_insert_with(|| v.clone()); });
+    defs
+}
+
+/// `f` with `defs` in force: a piece of a file read alone (one edited block) links as it does in
+/// the whole file.
+pub fn with_refs<T>(defs: &std::collections::HashMap<String, String>, f: impl FnOnce() -> T) -> T {
+    let _refs = Refs::set(defs.clone());
+    f()
+}
+
+/// The reference links in `s` (one block as written), each as written, its text and its
+/// address, by the definitions in force (`with_refs`).
+pub fn ref_links(s: &str) -> Vec<(String, String, String)> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if rest.starts_with('`') { i = code_span_end(s.as_bytes(), i).max(i + 1); continue }
+        if rest.starts_with('[') && !escaped(s.as_bytes(), i) {
+            if let Some((_, _, used)) = link_at(rest) { i += used; continue }
+            if let Some((text, url, used)) = ref_link_at(rest) { out.push((rest[..used].to_string(), text.to_string(), url)); i += used; continue }
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    out
+}
+
+/// The definition lines of `lines` outside fenced code: each label (as
+/// `ref_label` matches it) and address. The first of a label holds (CommonMark).
+pub fn link_defs(lines: &[&str]) -> std::collections::HashMap<String, String> {
+    let mut defs = std::collections::HashMap::new();
+    for l in unfenced(lines) {
+        if let Some((label, url)) = link_def(l) { defs.entry(label).or_insert_with(|| url.to_string()); }
+    }
+    defs
+}
+
+/// The lines of `lines` outside fenced code.
+pub fn unfenced<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
+    let mut fenced: Option<(char, usize)> = None;
+    lines.iter().copied().filter(move |l| match (fenced, fence(l)) {
+        (None, Some((c, n, _))) => { fenced = Some((c, n)); false }
+        (Some((c, n)), Some((c2, n2, rest))) if c == c2 && n2 >= n && rest.is_empty() => { fenced = None; false }
+        (Some(_), _) => false,
+        _ => true,
+    })
+}
+
+/// A link label as references match it: case and runs of spaces don't count (CommonMark).
+pub fn ref_label(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The label in brackets `s` starts with (`[label]`): its words and the bytes used. No
+/// bracket inside unless escaped, not empty, not a footnote's `[^id]` (CommonMark, GFM).
+fn ref_label_at(s: &str) -> Option<(&str, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'[') { return None }
+    let mut k = 1;
+    while k < b.len() {
+        match b[k] {
+            b'\\' => k += 1,
+            b'[' => return None,
+            b']' => break,
+            _ => {}
+        }
+        k += 1;
+    }
+    let label = s.get(1..k).filter(|_| k < b.len())?;
+    (!label.trim().is_empty() && !label.starts_with('^') && label.len() < 1000).then_some((label, k + 1))
+}
+
+/// `[label]: url "title"` (up to three spaces in, the address maybe in `<…>`, a title in
+/// `"…"`, `'…'` or `(…)`): the label as `ref_label` matches it, and the address. Only an
+/// address a link may have, as `link_at` takes it.
+pub fn link_def(line: &str) -> Option<(String, &str)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 { return None }
+    let (label, n) = ref_label_at(t)?;
+    let rest = t[n..].strip_prefix(':')?.trim_start();
+    let (url, after) = match rest.strip_prefix('<') {
+        Some(r) => { let e = r.find('>')?; (&r[..e], &r[e + 1..]) }
+        None => { let e = rest.find(char::is_whitespace).unwrap_or(rest.len()); (&rest[..e], &rest[e..]) }
+    };
+    let title = after.trim();
+    let titled = title.is_empty() || (after.starts_with(char::is_whitespace) && title.len() >= 2
+        && [('"', '"'), ('\'', '\''), ('(', ')')].iter().any(|&(a, b)| title.starts_with(a) && title.ends_with(b)));
+    (titled && !url.is_empty() && (link_ok(url) || relative_link(url) || url.starts_with("www.") || outside_link(url))).then(|| (ref_label(label), url))
+}
+
+/// A reference link at the start of `s` to a definition of the text being read:
+/// `[text][label]`, `[text][]` or `[label]`. Its text, address and the bytes used.
+fn ref_link_at(s: &str) -> Option<(&str, String, usize)> {
+    if REFS.with(|r| r.borrow().is_empty()) { return None }
+    let find = |label: &str| REFS.with(|r| r.borrow().get(&ref_label(label)).cloned());
+    // `[text][label]`: the text may hold brackets in pairs, as a link's does.
+    let b = s.as_bytes();
+    let (mut depth, mut k, mut close) = (0, 0, None);
+    while k < b.len() {
+        let c = b[k];
+        k += 1;
+        match c {
+            b'[' | b']' if escaped(b, k - 1) => {}
+            b'`' if !escaped(b, k - 1) => k = code_span_end(b, k - 1),
+            b'[' => depth += 1,
+            b']' => { depth -= 1; if depth == 0 { close = Some(k - 1); break } }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let text = &s[1..close];
+    let after = &s[close + 1..];
+    if let Some((label, n)) = ref_label_at(after) {
+        return find(label).map(|url| (text, url, close + 1 + n));
+    }
+    // `[text][]` and `[label]`: the text is the label (and holds no bracket).
+    let (label, n) = ref_label_at(s).filter(|(_, n)| *n == close + 1)?;
+    let n = if after.starts_with("[]") { n + 2 } else { n };
+    find(label).map(|url| (label, url, n))
 }
 
 thread_local! { static FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -812,6 +1181,7 @@ pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let mut spans = vec![];
     let _file = FileRules::set(off.file);
+    let _refs = Refs::set(defs_with_outer(&lines));
     let blocks = md_blocks(&lines, off, Some(&mut spans));
     (blocks, spans)
 }
@@ -1067,14 +1437,23 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += 1;
             continue;
         }
+        // A link's definition shows nothing (`ref_link_at`).
+        if let Some((label, _)) = link_def(line) && REFS.with(|r| r.borrow().contains_key(&label)) {
+            last_list = false;
+            i += 1;
+            continue;
+        }
         if let Some((b, n)) = display_math(&lines[i..]) {
             out.push(b);
             i += n;
             last_list = false;
             continue;
         }
-        // Fenced code (closed or running to the end).
-        if let Some((fc, n, info)) = fence(line).filter(|_| !off.code_divider) {
+        // Fenced code: closed, or in a file running to the end. Pasted text
+        // needs its closing fence (#619): a stray ``` line in copied prose
+        // would turn everything after it into code.
+        let closes = |fc: char, n: usize| lines[i + 1..].iter().any(|l| fence(l).is_some_and(|(c2, n2, rest)| c2 == fc && n2 >= n && rest.is_empty()));
+        if let Some((fc, n, info)) = fence(line).filter(|&(fc, n, _)| !off.code_divider && (off.file || closes(fc, n))) {
             let mut code = vec![];
             let mut j = i + 1;
             while j < lines.len() {
@@ -1092,8 +1471,20 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
             let word = info.split_whitespace().next().unwrap_or("");
             let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
-            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code.join("\n"))));
+            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(code.join("\n"))));
             i = j + 1;
+            last_list = false;
+            continue;
+        }
+        // An HTML block (`<div align="center">`, `<details>`, a comment), or MDX's JSX
+        // (`<Note>`) and `import` / `export` lines: its lines as they are, written back so.
+        // (a picture alone on its line stays the picture it is read as below)
+        let para = i > 0 && !lines[i - 1].trim().is_empty() && !lines[i - 1].trim_start().starts_with('#');
+        if off.file && let Some(n) = html_block_len(&lines[i..], para).filter(|&n| !(n == 1 && html_image_line(body).is_some())) {
+            let lang = if esm_line(body) { "JavaScript" } else { "HTML" };
+            let text = lines[i..i + n].join("\n");
+            out.push(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: false, show_code: false, raw: true }, RichText::plain(text)));
+            i += n;
             last_list = false;
             continue;
         }
@@ -1204,7 +1595,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)) {
+        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body)) {
             let caption = (off.alt && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
                 BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
@@ -1221,6 +1612,144 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         i += 1;
     }
     out
+}
+
+/// How an HTML block a line opens ends: at the first line holding this (CommonMark's kinds 1–5),
+/// or before a blank line (kinds 6 and 7, MDX's JSX and `import` / `export` lines).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HtmlEnd { At(&'static str), Blank }
+
+/// CommonMark's block-level tags (kind 6).
+const HTML_BLOCK_TAGS: &[&str] = &["address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd",
+    "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4",
+    "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup",
+    "option", "p", "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul"];
+
+/// The HTML block `line` opens, if it does (CommonMark 4.6, and MDX's JSX components and
+/// `import` / `export` lines); `para`: the line goes on from a paragraph, which only kinds 1–6
+/// interrupt.
+fn html_block_start(line: &str, para: bool) -> Option<HtmlEnd> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 { return None }
+    let lower = t.get(..t.len().min(12)).map(str::to_ascii_lowercase).unwrap_or_default();
+    // (MDX: what a line at the left edge imports or exports, whole)
+    if line.len() == t.len() && esm_line(t) { return Some(HtmlEnd::Blank) }
+    if !t.starts_with('<') { return None }
+    let after = |n: usize| t[n..].chars().next().is_none_or(|c| c.is_whitespace() || c == '>');
+    for (open, close) in [("<script", "</script>"), ("<pre", "</pre>"), ("<style", "</style>"), ("<textarea", "</textarea>")] {
+        if lower.starts_with(open) && after(open.len()) { return Some(HtmlEnd::At(close)) }
+    }
+    if t.starts_with("<!--") { return Some(HtmlEnd::At("-->")) }
+    if t.starts_with("<?") { return Some(HtmlEnd::At("?>")) }
+    if t.starts_with("<![CDATA[") { return Some(HtmlEnd::At("]]>")) }
+    if t.starts_with("<!") && t[2..].starts_with(|c: char| c.is_ascii_alphabetic()) { return Some(HtmlEnd::At(">")) }
+    let name_at = if t.starts_with("</") { 2 } else { 1 };
+    let name: String = t[name_at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace()) || rest.starts_with('>') || rest.starts_with("/>");
+    if !name.is_empty() && HTML_BLOCK_TAGS.contains(&name.to_ascii_lowercase().as_str()) && ends(&t[name_at + name.len()..]) { return Some(HtmlEnd::Blank) }
+    // A JSX component (`<Note>`, `<CardGroup cols={2}>`, `</Tabs>`) or fragment (`<>`), as MDX reads one.
+    if t[name_at..].starts_with(|c: char| c.is_ascii_uppercase()) || t.starts_with("<>") || t.starts_with("</>") { return Some(HtmlEnd::Blank) }
+    // Kind 7: any other whole tag alone on its line, but not going on from a paragraph.
+    let n = inline_html(t).filter(|_| !para && !t.starts_with("<!"))?;
+    let raw = ["script", "style", "pre", "textarea"].contains(&name.to_ascii_lowercase().as_str());
+    (t[n..].trim().is_empty() && !raw).then_some(HtmlEnd::Blank)
+}
+
+/// MDX's ESM: `import … from '…'` / `import '…'`, `export const …`, `export default …`.
+fn esm_line(t: &str) -> bool {
+    static ESM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(
+        r#"^(?:import\s+(?:[\w$*{},\s]+?\s+from\s+)?(?:'[^'
+]+'|"[^"
+]+")\s*;?\s*$|export\s+(?:default|const|let|var|function|class|async)|export\s*[{*])"#).unwrap());
+    ESM.is_match(t)
+}
+
+/// How many of `lines` the HTML block the first opens takes, if it opens one; `para` as for
+/// `html_block_start`.
+fn html_block_len(lines: &[&str], para: bool) -> Option<usize> {
+    match html_block_start(lines.first()?, para)? {
+        HtmlEnd::At(end) => {
+            let found = lines.iter().position(|l| l.to_ascii_lowercase().contains(end));
+            Some(found.map_or(lines.len(), |k| k + 1))
+        }
+        HtmlEnd::Blank => Some(lines.iter().position(|l| l.trim().is_empty()).unwrap_or(lines.len())),
+    }
+}
+
+/// `text` (a code block's) reads back from a Markdown file as one HTML block holding all of
+/// it, as `Code { raw }` writes it: the reader takes it so again.
+pub fn reads_as_html_block(text: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    !text.trim().is_empty() && html_block_len(&lines, false) == Some(lines.len()) && !(lines.len() == 1 && html_image_line(text.trim()).is_some())
+}
+
+/// A line of a paragraph that would open an HTML block (or be a picture) when read: its first
+/// `<` is escaped, or an `import` / `export` line's first letter written as a character reference.
+pub fn hold_html_start(line: &str) -> Option<String> {
+    let t = line.trim_start_matches(' ');
+    let lead = line.len() - t.len();
+    if html_block_start(line, false).is_none() && html_image_line(t.trim_end()).is_none() { return None }
+    if t.starts_with('<') { return Some(format!("{}\\{t}", &line[..lead])) }
+    let c = t.chars().next()?;
+    Some(format!("{}&#{};{}", &line[..lead], c as u32, &t[c.len_utf8()..]))
+}
+
+/// The raw HTML `s` starts with, as it may sit among words (CommonMark 6.6): an open tag
+/// with its attributes, a closing tag or a comment. Its length.
+pub fn inline_html(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'<') { return None }
+    if let Some(r) = s.strip_prefix("<!--") { return r.find("-->").map(|k| 4 + k + 3).filter(|_| !r.starts_with('>') && !r.starts_with("->")) }
+    let name = |k: usize| -> usize {
+        if !b.get(k).is_some_and(u8::is_ascii_alphabetic) { return 0 }
+        b[k..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'-').count()
+    };
+    if s.starts_with("</") {
+        let n = name(2);
+        if n == 0 { return None }
+        let mut k = 2 + n;
+        while b.get(k).is_some_and(u8::is_ascii_whitespace) { k += 1 }
+        return (b.get(k) == Some(&b'>')).then_some(k + 1);
+    }
+    let n = name(1);
+    if n == 0 { return None }
+    let mut k = 1 + n;
+    loop {
+        let ws = b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+        let at = k + ws;
+        match b.get(at) {
+            Some(b'>') => return Some(at + 1),
+            Some(b'/') if b.get(at + 1) == Some(&b'>') => return Some(at + 2),
+            Some(c) if ws > 0 && (c.is_ascii_alphabetic() || *c == b'_' || *c == b':') => {
+                k = at + b[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-')).count();
+                // `= value`, unquoted or in quotes.
+                let ws2 = b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                if b.get(k + ws2) == Some(&b'=') {
+                    k += ws2 + 1;
+                    k += b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                    match b.get(k) {
+                        Some(&q @ (b'"' | b'\'')) => k += 1 + b[k + 1..].iter().position(|&c| c == q)? + 1,
+                        Some(_) => {
+                            let v = b[k..].iter().take_while(|c| !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`')).count();
+                            if v == 0 { return None }
+                            k += v;
+                        }
+                        None => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `![alt][label]` (or `![alt][]`, `![alt]`) filling the whole line, to a definition of the
+/// text being read: its alt, src and width, as `image_line`'s.
+fn ref_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
+    let r = s.strip_prefix('!')?;
+    let (alt, src, _) = ref_link_at(r).filter(|l| l.2 == r.len())?;
+    let (alt, width) = alt_width(alt);
+    Some((md_inline(alt).text, src, width))
 }
 
 /// `![alt](src "title")` filling the whole line: its alt and src.
@@ -1384,9 +1913,71 @@ fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
         })
         .collect();
     let col_widths = pipe_table_widths(&rows, ncols);
-    let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows };
+    let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows, nowrap: vec![] };
     t.repair();
     Some((Block::new(BlockKind::Table(t), RichText::default()), n))
+}
+
+/// What another app's copy pastes as, `html` its HTML read as blocks: those blocks, unless they are
+/// only the picture beside them (a picture copied from a web page pastes as the picture). A
+/// spreadsheet's copy (WPS, Excel, Numbers) also holds a picture of its cells; when its HTML gives
+/// nothing better, the tab-separated text is the table, not the picture (飞书's). `None`: the
+/// picture, or the text, pastes instead.
+pub fn rich_paste(html: Option<Vec<Block>>, text: Option<&str>, has_image: bool) -> Option<Vec<Block>> {
+    let pictures = |b: &[Block]| b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. }));
+    match html {
+        Some(b) if !b.is_empty() && !(has_image && pictures(&b)) => Some(b),
+        _ if has_image => text.and_then(tsv_table).map(|t| vec![t]),
+        _ => None,
+    }
+}
+
+/// Cells copied from a spreadsheet: rows on lines, cells split by tabs, a cell with a line break or
+/// a quote in `"…"` (`""` a quote), as Excel and WPS write them. At least two columns.
+pub fn tsv_table(text: &str) -> Option<Block> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    if !text.contains('\t') {
+        return None;
+    }
+    let (mut rows, mut row, mut cell) = (vec![], vec![], String::new());
+    let mut chars = text.chars().peekable();
+    let mut start = true;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if start => {
+                // A quoted cell, up to its closing quote.
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' if chars.peek() == Some(&'"') => { chars.next(); cell.push('"'); }
+                        '"' => break,
+                        c => cell.push(c),
+                    }
+                }
+                start = false;
+            }
+            '\t' => { row.push(std::mem::take(&mut cell)); start = true; }
+            '\n' => { row.push(std::mem::take(&mut cell)); rows.push(std::mem::take(&mut row)); start = true; }
+            c => { cell.push(c); start = false; }
+        }
+    }
+    row.push(cell);
+    rows.push(row);
+    let ncols = rows.iter().map(Vec::len).max()?;
+    if ncols < 2 {
+        return None;
+    }
+    let rows: Vec<Vec<TableCell>> = rows
+        .into_iter()
+        .map(|r| (0..ncols).map(|c| {
+            let lines = r.get(c).map_or("", String::as_str).split('\n').map(|l| Block::new(BlockKind::Text, RichText::plain(l))).collect();
+            TableCell { blocks: lines, ..TableCell::empty() }
+        }).collect())
+        .collect();
+    let col_widths = pipe_table_widths(&rows, ncols);
+    let mut t = Table { col_widths, header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] };
+    t.repair();
+    Some(Block::new(BlockKind::Table(t), RichText::default()))
 }
 
 /// Initial Markdown widths; saved DocxXML widths and manual resizing stay intact.
@@ -1432,8 +2023,9 @@ pub(crate) fn math_at(prev: Option<char>, rest: &str) -> Option<(usize, usize)> 
         let Some(end) = body.match_indices(delim).map(|(k, _)| k).find(|&k| !escaped(body.as_bytes(), k)) else { continue };
         let inner = &body[..end];
         let after = body[end + delim.len()..].chars().next();
-        // A lone number after `$` is money; operators make it math.
-        let digit = delim == "$" && inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner);
+        // A number after `$` is money only when the words run on to a later `$` (`$5 and $10`,
+        // the second one after a space, as Pandoc reads it); `$2$` and `$0 < p < 2$` are math.
+        let digit = delim == "$" && is_money(inner);
         if digit || inner.trim().is_empty() || inner.starts_with(' ') || !math_boundary(after) || after == Some('$') {
             continue;
         }
@@ -1461,6 +2053,12 @@ pub fn markdown_equation_source(src: &str) -> String {
         }
     }
     out
+}
+
+/// `$`…`$` around `inner` reads as two amounts, not an equation: a number after the first `$`,
+/// no operator, and a space before the second (`$5 and $10`).
+pub fn is_money(inner: &str) -> bool {
+    inner.starts_with(|c: char| c.is_ascii_digit()) && !is_numeric_math(inner) && inner.ends_with(char::is_whitespace)
 }
 
 pub fn is_numeric_math(src: &str) -> bool {
@@ -1565,7 +2163,7 @@ pub fn md_inline(s: &str) -> RichText {
             }
         }
         // Links `[text](url)`.
-        if c == '!' && rest.starts_with("![") && let Some((_, _, used)) = link_at(&rest[1..]) {
+        if c == '!' && rest.starts_with("![") && let Some(used) = link_at(&rest[1..]).map(|l| l.2).or_else(|| ref_link_at(&rest[1..]).map(|l| l.2)) {
             plain.push_str(&rest[..used + 1]);
             i += used + 1;
             continue;
@@ -1582,6 +2180,16 @@ pub fn md_inline(s: &str) -> RichText {
                 t.update_marks(0..len, |m| m.link = Some(url.to_string()));
                 out.append(&t);
                 i += open + used;
+                continue;
+            }
+            if let Some((label, url, used)) = ref_link_at(rest) {
+                flush(&mut plain, &mut out);
+                let mut t = md_inline(label);
+                if t.is_empty() { t = RichText::plain(&url); }
+                let len = t.len();
+                t.update_marks(0..len, |m| m.link = Some(url.clone()));
+                out.append(&t);
+                i += used;
                 continue;
             }
         }
@@ -1837,7 +2445,7 @@ fn link_at(s: &str) -> Option<(&str, &str, usize)> {
     let end = inner.find(')')?;
     let target = inner[..end].trim();
     let url = if let Some(inner) = target.strip_prefix('<').and_then(|s| s.split_once('>')) { inner.0 } else { target.split_whitespace().next().unwrap_or("").trim_matches(['<', '>']) };
-    if url.is_empty() || !(link_ok(url) || relative_link(url) || url.starts_with("www.")) {
+    if url.is_empty() || !(link_ok(url) || relative_link(url) || url.starts_with("www.") || outside_link(url)) {
         return None;
     }
     Some((&s[1..close], url, close + 1 + 1 + end + 1))
@@ -1871,6 +2479,71 @@ fn cjk_link_at(s: &str) -> Option<(&str, &str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::html_to_blocks;
+
+    fn table_of(b: &[super::Block]) -> Option<&super::Table> {
+        match b { [one] => match &one.kind { super::BlockKind::Table(t) => Some(t), _ => None }, _ => None }
+    }
+
+    fn cell_text(t: &super::Table, r: usize, c: usize) -> String {
+        t.rows[r][c].blocks.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn wps_sheet_page_is_a_table() {
+        // WPS 表格's HTML Format: the whole page, Office conditional comments and styles in the head,
+        // the fragment markers inside the row.
+        let page = "<html xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\" xmlns=\"http://www.w3.org/TR/REC-html40\">\r\n<head>\r\n<meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">\r\n<meta name=ProgId content=Excel.Sheet>\r\n<meta name=Generator content=\"WPS Office ET\">\r\n<!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Sheet1</x:Name></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->\r\n<style>\r\n<!--\r\n@page {margin:1in 0.75in;}\r\ntd {mso-number-format:General;}\r\n.et2 {font-weight:700;}\r\n-->\r\n</style>\r\n</head>\r\n<body link=\"blue\" vlink=\"purple\">\r\n<table width=\"144\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style='width:108pt;border-collapse:collapse;table-layout:fixed;'>\r\n<col width=\"72\" span=\"2\" style='width:54pt;'/>\r\n<tr height=\"19\" style='height:14.25pt;'>\r\n<!--StartFragment-->\r\n<td class=\"et2\" height=\"19\" width=\"72\" style='height:14.25pt;width:54pt;' x:str>能力</td>\r\n<td class=\"et2\" width=\"72\" style='width:54pt;' x:str>常用中间件</td>\r\n</tr>\r\n<tr height=\"19\" style='height:14.25pt;'>\r\n<td height=\"19\" style='height:14.25pt;' x:str>CI/CD</td>\r\n<td x:num>12</td>\r\n<!--EndFragment-->\r\n</tr>\r\n</table>\r\n</body>\r\n</html>";
+        let b = html_to_blocks(page);
+        let t = table_of(&b).unwrap_or_else(|| panic!("{b:?}"));
+        assert_eq!((t.rows.len(), t.rows[0].len()), (2, 2));
+        assert_eq!((cell_text(t, 0, 1), cell_text(t, 1, 1)), ("常用中间件".into(), "12".into()));
+    }
+
+    /// #607: copied from a lazy-loading page, the pictures not yet scrolled to carry a placeholder in
+    /// `src` and the picture in a data- attribute (公众号 `data-src`, 知乎 `data-actualsrc` /
+    /// `data-original`), or only a `srcset`.
+    #[test]
+    fn lazy_pictures_paste_their_real_address() {
+        let srcs = |html: &str| html_to_blocks(html).into_iter().filter_map(|b| match b.kind { super::BlockKind::Image { src, .. } => Some(src), _ => None }).collect::<Vec<_>>();
+        let page = concat!(
+            r#"<p>a</p><img src="https://mmbiz.qpic.cn/1.png" data-src="https://mmbiz.qpic.cn/1.png">"#,
+            r#"<img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E" data-src="https://mmbiz.qpic.cn/2.png?wx_fmt=png">"#,
+            r#"<img src="data:image/svg+xml;utf8,&lt;svg/&gt;" data-actualsrc="https://pic1.zhimg.com/3.jpg" data-original="https://pic1.zhimg.com/3_r.jpg">"#,
+            r#"<img data-original="//pic2.zhimg.com/4.jpg">"#,
+            r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://x.y/5-400.jpg 400w, https://x.y/5-800.jpg 800w">"#,
+            r#"<img src="//cdn.x.y/6.png"><img src="data:image/png;base64,iVBORw0KGgo=">"#,
+        );
+        assert_eq!(srcs(page), [
+            "https://mmbiz.qpic.cn/1.png", "https://mmbiz.qpic.cn/2.png?wx_fmt=png", "https://pic1.zhimg.com/3_r.jpg",
+            "https://pic2.zhimg.com/4.jpg", "https://x.y/5-800.jpg", "https://cdn.x.y/6.png", "data:image/png;base64,iVBORw0KGgo=",
+        ]);
+    }
+
+    #[test]
+    fn sheet_with_its_picture_pastes_as_a_table() {
+        let html = Some(html_to_blocks("<table><tr><td>a</td><td>b</td></tr></table>"));
+        let b = super::rich_paste(html, Some("a\tb\n"), true).expect("the table");
+        assert!(table_of(&b).is_some(), "{b:?}");
+        // No HTML (or none of use): the tab-separated text, not the picture.
+        let tsv = "能力\t常用中间件\r\nCI/CD\t\"Jenkins\nGitLab \"\"CI\"\"\"\r\n";
+        for html in [None, Some(vec![]), Some(html_to_blocks("<img src=\"cells.png\">"))] {
+            let b = super::rich_paste(html, Some(tsv), true).expect("the table");
+            let t = table_of(&b).unwrap();
+            assert_eq!((t.rows.len(), t.rows[0].len(), t.header_rows), (2, 2, 0));
+            assert_eq!(cell_text(t, 1, 1), "Jenkins\nGitLab \"CI\"");
+        }
+    }
+
+    #[test]
+    fn a_picture_alone_pastes_as_the_picture() {
+        // A screenshot (its text a file name), a picture copied from a web page (HTML of the image).
+        assert!(super::rich_paste(None, None, true).is_none());
+        assert!(super::rich_paste(None, Some("Screenshot 2026-12-08.png"), true).is_none());
+        assert!(super::rich_paste(Some(html_to_blocks("<img src=\"https://x.y/a.png\">")), Some("https://x.y/a.png"), true).is_none());
+        // Tab-separated text without a picture stays text, as before.
+        assert!(super::rich_paste(None, Some("a\tb"), false).is_none());
+        assert!(super::tsv_table("one column\nonly").is_none());
+    }
 
     #[test]
     fn divider_as_before() {
@@ -1918,6 +2591,15 @@ mod tests {
              <div class=\"callout-block\" style=\"background-color:rgb(255,245,235);border-color:rgb(254,212,164);\"><div>c</div></div></div></div>");
         assert!(x.contains("<checkbox done=\"true\">t</checkbox>"), "{x}");
         assert!(x.contains("<callout emoji=\"🌰\" background-color=\"light-orange\" border-color=\"orange\">"), "{x}");
+    }
+
+    #[test]
+    fn feishu_numbered_heading_is_one_heading() {
+        // Feishu's H3 with 标题自动编号 is a heading in a list item (#594): one numbered heading, not
+        // an empty item and the heading on a line of its own; the list's items around it stay items.
+        let x = xml("<ol><li><h3>一H3标题加序号</h3></li><li><div>有序列表</div></li><li><h3>二H3标题加序号</h3></li></ol><ul><li><h2>要点</h2></li></ul>");
+        assert!(x.contains("<h3 seq=\"auto\">一H3标题加序号</h3>\n<ol>\n  <li>有序列表</li>\n</ol>\n<h3 seq=\"auto\">二H3标题加序号</h3>"), "{x}");
+        assert!(x.contains("<h2>要点</h2>") && !x.contains("<li></li>"), "{x}");
     }
 
     #[test]
@@ -2056,9 +2738,21 @@ mod tests {
 
     #[test]
     fn math_delimiters_and_latex_line_breaks() {
-        let t = super::md_inline("Total: $x / 2$; tax($7$) not math, matrix $a \\\\ b$ is.");
+        let t = super::md_inline("Total: $x / 2$; costs $5 and $10 not math, matrix $a \\\\ b$ is.");
         let equations: Vec<_> = t.spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect();
         assert_eq!(equations, vec!["x / 2", "a \\\\ b"]);
+    }
+
+    /// Reported from a chat answer pasted in: a number alone, or one starting an inequality, is
+    /// math between `$`s (as Pandoc reads it); only words running on to a later `$` are money.
+    #[test]
+    fn numbers_between_dollars_are_math() {
+        let eqs = |s: &str| super::md_inline(s).spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect::<Vec<_>>();
+        assert_eq!(eqs("收敛半径为 $2$。在 $x = 2$ 处"), vec!["2", "x = 2"]);
+        assert_eq!(eqs("取交集得 $0 < p < 2$。当 $p = 0$ 时"), vec!["0 < p < 2", "p = 0"]);
+        assert_eq!(eqs("tax($7$)"), vec!["7"]);
+        assert!(eqs("costs $5 and $10").is_empty());
+        assert!(eqs("from $5 to $10, or $20/$30").is_empty());
     }
 
     #[test]
@@ -2202,6 +2896,24 @@ mod tests {
     }
 
     #[test]
+    fn colours_and_sizes_survive() {
+        // #607: the palette's colours by name, others as they are; the page's greys go.
+        let x = xml("<p><span style=\"color: rgb(216, 57, 49)\">红</span><span style=\"color:#FF00AA\">品红</span>\
+            <span style=\"color:#333\">灰</span><span style=\"background-color: rgb(255, 200, 0)\">黄底</span>\
+            <span style=\"background-color: #fafafa\">白底</span></p>");
+        assert!(x.contains("<span text-color=\"red\">红</span><span text-color=\"#ff00aa\">品红</span>灰<span background-color=\"#ffc800\">黄底</span>白底"), "{x}");
+        // Big text against the size most of the paste is in.
+        let body = "正文的字。".repeat(30);
+        let x = xml(&format!("<p style=\"font-size: 32px\">大标题</p><p><span style=\"font-size: 1.5em\">小节</span></p>\
+            <section style=\"font-size: 15px\"><p><span style=\"font-size: 19px\">小小节</span></p><p>{body}</p><p>{body}</p></section>"));
+        assert!(x.contains("<h1>大标题</h1>") && x.contains("<h2>小节</h2>") && x.contains("<h3>小小节</h3>"), "{x}");
+        // A page set all in big type stays text; a big line pasted alone is a heading.
+        let x = xml(&format!("<div style=\"font-size: 21px\"><p>{body}</p><p>短的一段</p></div>"));
+        assert!(!x.contains("<h"), "{x}");
+        assert!(xml("<p style=\"font-size: 28px\">标题</p>").contains("<h1>标题</h1>"));
+    }
+
+    #[test]
     fn browser_fragment() {
         // Chrome's fragment of a web page: inline styles, no semantic marks.
         let x = xml("<h2 style=\"color: rgb(31, 35, 40); font-family: -apple-system;\">安装</h2>\
@@ -2220,5 +2932,49 @@ mod tests {
         let x = xml("<table><tr><th>a</th><th>b</th></tr><tr><td colspan=2>c</td></tr></table>");
         assert!(x.contains("<table"), "{x}");
         assert!(x.contains("colspan=\"2\""), "{x}");
+    }
+}
+
+/// #619: pasted text becomes a code block only when it is plainly code.
+#[cfg(test)]
+mod code_paste_tests {
+    use crate::model::BlockKind;
+    fn kinds(b: &[crate::model::Block]) -> Vec<bool> {
+        b.iter().map(|b| matches!(b.kind, BlockKind::Code { .. })).collect()
+    }
+
+    #[test]
+    fn prose_stays_text() {
+        let md = |s| kinds(&super::markdown_to_blocks(s, super::Off::default()));
+        // A stray fence in copied prose, closed nowhere.
+        assert_eq!(md("说明如下：\n```\n这是正文\n还是正文"), [false, false, false, false]);
+        assert_eq!(md("~~~\n分隔线下面的正文"), [false, false]);
+        // Indented lines, a tab, full-width spaces: paragraphs.
+        assert_eq!(md("    四个空格开头的段落\n第二段"), [false, false]);
+        assert_eq!(md("\t制表符开头\n\u{3000}\u{3000}首行缩进"), [false, false]);
+        let html = |s| kinds(&super::html_to_blocks(s));
+        // A preformatted note with a word marked as code in it.
+        assert_eq!(html("<pre>看 <code>foo</code> 这个词\n第二行</pre>"), [false, false]);
+        assert_eq!(html("<pre>普通文字\n第二行</pre>"), [false, false]);
+        assert_eq!(html("<p><code>inline</code> 正文</p>"), [false]);
+        // White space kept, but not in a monospace face (a chat app's message).
+        assert_eq!(html("<div style=\"white-space: pre\">一\n二</div>"), [false]);
+    }
+
+    #[test]
+    fn code_still_pastes_as_code() {
+        let md = |s| kinds(&super::markdown_to_blocks(s, super::Off::default()));
+        assert_eq!(md("前面\n```rust\nfn main() {}\n```\n后面"), [false, true, false]);
+        let html = |s| kinds(&super::html_to_blocks(s));
+        assert_eq!(html("<pre><code>let x = 1;\nlet y = 2;</code></pre>"), [true]);
+        assert_eq!(html("<pre data-lang=\"python\">print(1)</pre>"), [true]);
+        // VS Code's copy.
+        let vscode = "<div style=\"color: #3b3b3b;background-color: #ffffff;font-family: Menlo, Monaco, 'Courier New', monospace;font-weight: normal;font-size: 12px;line-height: 18px;white-space: pre;\"><div><span style=\"color: #0000ff;\">fn</span><span> main() {</span></div><div><span>    run();</span></div><div><span>}</span></div></div>";
+        let b = super::html_to_blocks(vscode);
+        assert_eq!(kinds(&b), [true]);
+        assert_eq!(b[0].text.text, "fn main() {\n    run();\n}");
+        // An unclosed fence in a whole file still runs to the end.
+        let file = super::markdown_to_blocks("```\ncode", super::Off { file: true, ..Default::default() });
+        assert_eq!(kinds(&file), [true]);
     }
 }

@@ -12,9 +12,19 @@ use fdl_core::shown::Survey;
 use gpui::{prelude::FluentBuilder, *};
 use std::path::PathBuf;
 
+/// Whether this system can show a file where it lives: not the browser (files in memory), not
+/// Android (the app's files are its own; no file manager sees them).
+pub(crate) fn can_reveal() -> bool { !cfg!(any(target_family = "wasm", target_os = "android")) }
+
 /// "在访达中显示", in the system's words.
 pub(crate) fn show_in_files() -> &'static str {
     if cfg!(target_os = "ios") { tr("在“文件”中打开", "Open in Files") } else if cfg!(target_os = "macos") { tr("在访达中显示", "Show in Finder") } else if cfg!(target_os = "windows") { tr("在文件资源管理器中显示", "Show in File Explorer") } else { tr("在文件管理器中显示", "Show in File Manager") }
+}
+
+/// The dialog for a library that couldn't be made at `at` (#660).
+pub(crate) fn library_failed(at: PathBuf, err: &anyhow::Error) -> crate::app::Confirm {
+    let denied = err.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
+    crate::app::Confirm::LibraryFailed { at, why: crate::settings::diagnostic(&format!("{err:#}")), denied }
 }
 
 /// Folders to open: the system open panel, or a scripted answer.
@@ -44,6 +54,31 @@ impl Workspace {
         .detach();
     }
 
+    /// #660's 选择其他位置…: the library goes in the folder picked (in a `Quiet Notes` of its own there
+    /// unless that folder is empty or a library already), gets the guides and is used from now on
+    /// (`remember_dir`). Refused there too, the dialog says so again.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn pick_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = crate::devtools::take_pick();
+        let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("在这里创建文档库", "Create Library Here").into()), extensions: None }));
+        let chinese = crate::settings::prefs().lang() == crate::settings::Lang::Zh;
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
+            let Some(dir) = picked.and_then(|d| d.into_iter().next()) else { return };
+            let empty = std::fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false);
+            let lib = if empty || crate::store::Store::is_library(&dir) || dir.file_name().is_some_and(|n| n == crate::store::DEFAULT_NAME) { dir } else { dir.join(crate::store::DEFAULT_NAME) };
+            let at = lib.clone();
+            let made = cx.background_spawn(async move { crate::guides::initialize(&at, chinese).and_then(|_| crate::store::Store::remember_dir(at)) }).await;
+            let _ = this.update_in(cx, |w, window, cx| match made {
+                Ok(()) => w.add_folders(&[lib], window, cx),
+                Err(err) => { w.confirm = Some(library_failed(lib, &err)); cx.notify(); }
+            });
+        })
+        .detach();
+    }
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn pick_library(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
     /// The web's 新建文件夹: its name asked for in the confirmation dialog (↩ makes it, Esc cancels).
     fn new_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| crate::input::TextField::new(tr("文件夹名称", "Folder name"), cx));
@@ -68,8 +103,8 @@ impl Workspace {
     pub(crate) fn add_folder_label() -> &'static str { if cfg!(target_family = "wasm") { tr("新建文件夹…", "New Folder…") } else { tr("添加文件夹…", "Add folder…") } }
 
     /// Add `dirs` as top-level folders; the sidebar shows the last one. A folder
-    /// added for the first time is looked at first, off the main thread: a code
-    /// project or a very big one is added only once the user says so (`Confirm::AddFolder`).
+    /// added for the first time is looked at first, off the main thread: a very
+    /// big one is added only once the user says so (`Confirm::AddFolder`).
     pub(crate) fn add_folders(&mut self, dirs: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         // A disk's top, the home folder or a system folder is refused before it is looked through (it would be asked about as a very big one).
         let mut refused = None;
@@ -205,7 +240,7 @@ impl Workspace {
     }
 
     /// The rows again after top-level folders came or went outside this window.
-    fn folders_relisted(&mut self, entries: Vec<crate::store::Entry>, cx: &mut Context<Self>) {
+    fn folders_relisted(&mut self, entries: crate::shared_store::Rows, cx: &mut Context<Self>) {
         self.entries.set(entries);
         self.trash = self.store.list_trash();
         self.sort();
@@ -227,7 +262,9 @@ impl Workspace {
         self.settle_tree_writes(cx);
         for peer in Self::other_workspaces(cx) { peer.update(cx, |w, cx| w.settle_tree_writes(cx)); }
         match self.store.rename_folder_top(key, name) {
-            Ok(_) => {
+            Ok(path) => {
+                // A synced folder syncs on at its new place (its threads watched the old one).
+                crate::cloud::Cloud::moved(key, &path, cx);
                 self.top_renamed(key, cx);
                 // Every window shows the top-level folder by its new name.
                 let me = window.window_handle().window_id();
@@ -283,7 +320,7 @@ impl Workspace {
         }
     }
 
-    fn top_renamed(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn top_renamed(&mut self, key: &str, cx: &mut Context<Self>) {
         let row = crate::shared_store::top_row(key);
         if let Some(name) = self.store.top_folders().into_iter().find(|r| r.0 == key).map(|r| r.1) && let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == row) {
             e.meta.folder = Some(name.clone());
@@ -300,7 +337,9 @@ impl Workspace {
         let pos = m.pos;
         let open = self.store.top_folders().into_iter().find(|r| r.0 == key);
         let (name, path, missing) = open.map(|r| (r.1, r.2, r.3.is_some())).unwrap_or_default();
-        let (doc, folder, rename, k1, k2, k3, top_row, win) = (m.id.clone(), m.id.clone(), m.id.clone(), key.to_string(), key.to_string(), key.to_string(), m.id.clone(), m.id.clone());
+        let (doc, folder, rename, k1, k2, k3, top_row, win, cm) = (m.id.clone(), m.id.clone(), m.id.clone(), key.to_string(), key.to_string(), key.to_string(), m.id.clone(), m.id.clone(), m.id.clone());
+        let k4 = key.to_string();
+        let k5 = key.to_string();
         // from its page's header "…": 批量管理 over that page, as its header's own button did
         let page = m.from.as_deref() == Some(crate::folder_page::header::TB_MORE);
         let sub = crate::folder_page::row_sort_sub();
@@ -333,14 +372,21 @@ impl Workspace {
                     cx.notify();
                 })))
                 // as a folder's: its page in a window of its own
-                .when(!cfg!(target_family = "wasm"), |m| m.child(row("rr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx)))))
+                .when(!cfg!(any(target_family = "wasm", mobile)), |m| m.child(row("rr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx)))))
+                // 所有评论 in it (comments.md 6)
+                .child(row("rr-comments", "comment", tr("查看评论", "Comments")).on_click(cx.listener(move |w, _, window, cx| w.open_comments_page(Some(cm.clone()), window, cx))))
+                // its pictures and attachments, the documents using them and what nothing uses (#586)
+                .child(row("rr-assets", "image", tr("图片与附件", "Pictures & files")).on_click(cx.listener(move |w, _, window, cx| w.open_assets_page(k5.clone(), window, cx))))
+                // the folder's 版本历史: its changes, who made them, undone or put back (history_folder)
+                .when(crate::history::folder_history_offered(key, cx), |m| m.child(row("rr-history", "restore", tr("版本历史", "Version history"))
+                    .on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.folder_history(&k4, window, cx) }))))
                 // A top-level folder is the folder on disk, not a name for it (#561).
                 .when(self.store.can_rename_folder_top(key), |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).description(tr("改的是磁盘上的文件夹", "Renames the folder on disk")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.start_rename(&rename.clone(), window, cx); }))))
                 // A folder the system names, or a preview's own: in sight, greyed, saying why.
                 .when(self.store.folder_top_keeps_name(key), |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).disabled(true).description(tr("这个文件夹保持原名", "This folder keeps its name"))))
                 // 文件夹级排序: how its top level sorts, as a folder's row has it
                 .child(self.folder_sort_row("rr-sort", crate::settings::text("排序"), m.sub && !missing, sub.clone(), cx))
-                .when(!cfg!(target_family = "wasm"), |m| m.child(row("rr-reveal", "folder", show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&path); cx.notify(); }))))
+                .when(can_reveal(), |m| m.child(row("rr-reveal", "folder", show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&path); cx.notify(); }))))
                 // the top-level folder itself: no path from it to copy
                 .children(crate::copy_path::items(&m.id, false, cx))
                 .child(crate::design::MenuSeparator::new());
@@ -395,7 +441,11 @@ impl Workspace {
 
     /// The main area with no top-level folder open (2.8), centred: what to do first.
     pub(crate) fn empty_main(&self, cx: &mut Context<Self>) -> Div {
-        div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.))
+        // waiting to be let into the account's encrypted folders (a browser above all): say so first, and where
+        let waiting = crate::cloud::ui::e2ee::waiting_note(&crate::cloud::Cloud::status(cx).e2ee).map(|n| div().w(px(440.)).max_w_full().mb(px(32.)).child(n
+            .action(crate::design::Button::outline("empty-e2ee-sync").sized(crate::design::ButtonSize::Sm).label(if crate::cloud::web_client() { tr("让这个浏览器加入", "Let This Browser In") } else { tr("打开同步设置", "Open Sync Settings") })
+                .on_click(cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Sync, cx))))));
+        div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.)).px(px(16.)).children(waiting)
             .child(img(crate::trash::illus_for("illus/empty-list.svg")).size(px(120.)))
             .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
             .child(div().mt(px(20.)).flex().gap(px(8.))
@@ -468,10 +518,10 @@ pub(crate) fn follow_folder_list(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     /// What `Confirm::AddFolder` says, by its Chinese key.
-    const TEXTS: [&str; 5] = ["添加「{}」？", "这个文件夹看起来是代码项目。", "这个文件夹里有 {} 多个文件。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "添加"];
+    const TEXTS: [&str; 4] = ["添加「{}」？", "这个文件夹里有 {} 多个文件。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "添加"];
 
     #[test]
-    fn every_language_asks_before_adding_a_code_folder() {
+    fn every_language_asks_before_adding_a_big_folder() {
         for l in crate::settings::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::settings::Lang::Zh | crate::settings::Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
         }

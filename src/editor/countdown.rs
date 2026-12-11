@@ -14,6 +14,7 @@ use crate::editor_ui::{TipExt, ToastKind, icon};
 use crate::design::{self as design, Button, ButtonSize, Checkbox, Field, FieldSize, MenuItem, Popover, Radio, color, menu as dmenu};
 use gpui::{prelude::FluentBuilder, *};
 use web_time::Instant;
+use crate::design::Pointer;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -335,7 +336,7 @@ impl R<'_> {
                         .justify_center()
                         .border_2()
                         .rounded(px(6.))
-                        .cursor_default()
+                        .cursor_control()
                         .when(active, |d| d.border_color(accent()).bg(crate::theme::raised(gpui::white())))
                         .when(!active, |d| d.border_color(sw).bg(sw).hover(|s| s.border_color(rim_hover()).bg(crate::theme::raised(gpui::white()))))
                         .child(div().size(px(16.)).rounded(px(4.)).bg(sw))
@@ -603,7 +604,7 @@ impl Editor {
                 .border_1()
                 .border_color(if active { accent() } else { Theme::line_border() })
                 .rounded(px(10.))
-                .when(!active, |d| d.cursor_default().hover(|s| s.border_color(rim_hover())))
+                .when(!active, |d| d.cursor_control().hover(|s| s.border_color(rim_hover())))
         };
         let title = |on: bool, label: &'static str| {
             div().flex().items_center().child(Radio::new(on)).child(div().ml(px(8.)).line_height(px(22.)).child(label))
@@ -622,7 +623,7 @@ impl Editor {
                 .relative()
                 .w(px(50.))
                 .overflow_hidden()
-                .cursor_default()
+                .cursor_control()
                 .child(div().w_full().child(self.cd.fields[i].clone()))
                 .child(track(bounds, key))
                 .when(by_date, |d| {
@@ -671,7 +672,7 @@ impl Editor {
             .disabled(!by_date)
             .relative()
             .w(px(278.))
-            .cursor_default()
+            .cursor_control()
             .child(track(bounds, "cd-stamp"))
             .child(
                 div()
@@ -718,7 +719,7 @@ impl Editor {
                     .id("cd-notify")
                     .flex()
                     .items_center()
-                    .cursor_default()
+                    .cursor_control()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|e, _, _, cx| {
@@ -828,7 +829,7 @@ impl Editor {
                     .child(col(self, 2, 60, mm, cx));
                 (panel.into_any_element(), 113., 240.)
             }
-            Drop::Date => (self.cd_calendar(d, cx).into_any_element(), 278., 316.),
+            Drop::Date => (self.cd_calendar(d, cx).into_any_element(), crate::design::calendar::W, crate::design::calendar::H),
         };
         let x = f32::from(a.left()).min(f32::from(vp.width) - w - 8.).max(8.);
         let below = f32::from(a.bottom()) + 4.;
@@ -865,87 +866,11 @@ impl Editor {
 
     fn cd_calendar(&self, d: &Dialog, cx: &mut Context<Self>) -> impl IntoElement {
         let (vy, vm) = d.month;
-        let (ty, tm, td, _, _) = crate::time::civil(crate::time::now_ms() / 1000);
-        let first = crate::time::days_from_civil(vy, vm, 1);
-        let start = first - i64::from(crate::time::weekday(vy, vm, 1));
-        let nav = |key: &'static str, name: &'static str, delta: i32| {
-            Button::ghost(key)
-                .sized(ButtonSize::Xs)
-                .icon(name)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |e, _, _, cx| {
-                        if let Some(d) = &mut e.cd.dialog {
-                            let k = d.month.0 * 12 + i64::from(d.month.1) - 1 + i64::from(delta);
-                            d.month = (k.div_euclid(12), k.rem_euclid(12) as u32 + 1);
-                        }
-                        cx.notify();
-                    }),
-                )
-        };
-        let header = div()
-            .pt(px(15.))
-            .pr(px(15.))
-            .pb(px(10.))
-            .pl(px(23.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_size(px(13.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(crate::localized_format!("{vy}年 {vm}月", "{vy}-{vm:02}")))
-            .child(div().flex().gap(px(4.)).child(nav("cd-prev", "chevron-left", -1)).child(nav("cd-next", "chevron-right", 1)));
-        let mut weeks = div().mb(px(4.)).flex().justify_between();
-        for w in [crate::settings::text("一"), crate::settings::text("二"), crate::settings::text("三"), crate::settings::text("四"), crate::settings::text("五"), crate::settings::text("六"), crate::settings::text("日")] {
-            weeks = weeks.child(div().w(px(32.)).h(px(32.)).flex().items_center().justify_center().text_size(px(12.)).text_color(Theme::text_placeholder()).child(w));
-        }
-        let mut body = div().flex().flex_col().gap(px(4.)).child(weeks);
-        for r in 0..6 {
-            let mut row = div().flex().justify_between();
-            for c in 0..7 {
-                let day = start + r * 7 + c;
-                let (y, m, dd) = from_days(day);
-                let sel = (y, m, dd) == d.date;
-                let today = (y, m, dd) == (ty, tm, td);
-                let inside = (y, m) == (vy, vm);
-                // Day cells: radius 8; the chosen day on the accent, today in
-                // accent semibold, a grey hover.
-                row = row.child(
-                    div()
-                        .id(("cd-day", day as usize))
-                        .size(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.))
-                        .text_size(px(13.))
-                        .cursor_default()
-                        .text_color(if sel {
-                            gpui::white()
-                        } else if today {
-                            accent()
-                        } else if inside {
-                            Theme::text()
-                        } else {
-                            Theme::text_placeholder()
-                        })
-                        .when(sel, |d| d.bg(accent()).font_weight(FontWeight::SEMIBOLD))
-                        .when(today && !sel, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .when(!sel, |d| d.hover(|s| s.bg(Theme::fill_hover())))
-                        .child(dd.to_string())
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |e, _, _, cx| {
-                                if let Some(d) = &mut e.cd.dialog {
-                                    d.date = (y, m, dd);
-                                    d.drop = None;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                );
-            }
-            body = body.child(row);
-        }
-        list_box("cd-calendar").w(px(278.)).child(header).child(div().px(px(15.)).pb(px(16.)).child(body))
+        let ent = cx.entity();
+        let cal = crate::design::Calendar::new("cd-cal", vy, vm).monday_first().selected(Some(d.date))
+            .on_month({ let ent = ent.clone(); move |y, m, _, cx| ent.update(cx, |e, cx| { if let Some(d) = &mut e.cd.dialog { d.month = (y, m) } cx.notify() }) })
+            .on_pick(move |day, _, cx| ent.update(cx, |e, cx| { if let Some(d) = &mut e.cd.dialog { d.date = day; d.month = (day.0, day.1); d.drop = None; } cx.notify() }));
+        list_box("cd-calendar").w(px(crate::design::calendar::W)).child(cal)
     }
 }
 

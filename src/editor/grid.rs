@@ -13,6 +13,7 @@ use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Visual gap between two column boxes.
 const GAP: f32 = 20.;
@@ -170,6 +171,7 @@ impl R<'_> {
         let ratios = ed.grid_ratios(b);
         let sum = ratios.iter().sum::<f32>().max(1e-6);
         let horizontal = env.width >= HORIZONTAL_MIN;
+        { let mut across = ed.grids_across.borrow_mut(); if horizontal { across.insert(b.id); } else { across.remove(&b.id); } }
         let dragging = ed.col_drag.as_ref().is_some_and(|d| d.grid == b.id);
         // Hovering a gap's circle (above the grid) still counts as hovering the grid.
         let focused = !ed.read_only
@@ -185,7 +187,8 @@ impl R<'_> {
             let col_env = Env { root: false, column: true, width, ..env };
             let cid = c.id;
             let first_mt = c.children.first().map(|f| margins(f, col_env).0).unwrap_or(0.);
-            // The column's hover frame: crisp, like in-page containers.
+            // The column's frame while the caret is in the grid (or a column is dragged): crisp, like
+            // in-page containers. Hovering draws none, as no other block does (#658).
             let area = div().absolute().top(px(-4.)).left(px(-4.)).right(px(-4.)).bottom(px(-4.)).rounded(px(5.));
             let mut col = div()
                 .relative()
@@ -193,7 +196,7 @@ impl R<'_> {
                 .flex_col()
                 .min_w_0()
                 .px(px(2.))
-                .child(if focused { area.bg(Theme::block_bg_area()) } else if ed.read_only { area } else { area.group_hover(group.clone(), |s| s.bg(Theme::block_bg_area())) })
+                .child(if focused { area.bg(Theme::block_bg_area()) } else { area })
                 .child(self.blocks(&c.children, col_env, cx))
                 .child(record_bounds(cid, self.bounds.clone()))
                 .when(dragging, |d| {
@@ -310,7 +313,7 @@ impl R<'_> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_default()
+                .cursor_control()
                 .on_hover(cx.listener(set_hover(true)))
                 .on_mouse_down(
                     MouseButton::Left,

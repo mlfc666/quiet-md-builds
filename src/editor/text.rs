@@ -312,6 +312,9 @@ pub struct TextSpec {
     /// kept inside the line box (captions: their field shows the source while
     /// typed in, so a row grown for a formula would jump on leaving it).
     pub caption_math: bool,
+    /// Unwrapped lines too long for the box are cut short of its right edge with an ellipsis
+    /// (a table column whose 自动换行 is off).
+    pub ellipsis: bool,
 }
 
 /// A hard line's rows as byte ranges; what lies between two rows (spaces
@@ -345,6 +348,7 @@ impl TextSpec {
             breaks: None,
             shift: Point::default(),
             caption_math: false,
+            ellipsis: false,
         }
     }
 }
@@ -373,6 +377,11 @@ pub struct RichTextElement {
     pub highlight: Option<Box<dyn Fn(&str) -> Vec<crate::highlight::Span>>>,
     /// 查找和替换 hits as (range, is_current), tinted over the glyphs.
     pub found: Vec<(Range<usize>, bool)>,
+    /// 拼写和语法检查: (range, grammar) underlined with a wavy line, red for a
+    /// misspelling, green for grammar (editor/proof.rs).
+    pub spelling: Vec<(Range<usize>, bool)>,
+    /// 评论 on these runs as (range, the selected thread's): a faint marker under the glyphs.
+    pub comments: Vec<(Range<usize>, bool)>,
     /// Equation numbers shown before this block (`katexEqnNo`).
     pub eq_counter: u32,
     /// The button whose 按钮设置 panel is open (`.editing`), shown with
@@ -767,7 +776,7 @@ fn mark_bg(spec: &TextSpec, m: &Marks) -> Option<Hsla> {
 /// with it too (`folder_page::thumb_runs`), so a note reads in the same colours in its card as open.
 pub fn run_colors(spec: &TextSpec, m: &Marks) -> (Hsla, Option<Hsla>) {
     let (ink, bg) = (span_color(spec, m), mark_bg(spec, m));
-    (if bg.is_some() { crate::theme::on_mark(ink) } else { ink }, bg)
+    (match bg { Some(b) => crate::theme::on_mark(ink, b), None => ink }, bg)
 }
 
 use crate::editor_ui::{cjk_punct_font, is_cjk_punct};
@@ -841,9 +850,12 @@ pub fn build_runs(
 ) -> Vec<TextRun> {
     let mut runs = vec![];
     let chinese_quotes = if text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
+    // `#标签` in the link colour (a click searches for it); in page text, not code or a field
+    let tags: Vec<Range<usize>> = if spec.mono || !spec.doc_font { vec![] } else { fdl_core::props::tag_spans(&text.text).into_iter().map(|(r, _)| r).collect() };
     for (range, m) in text.spans() {
         // Split by the marked (IME) range and syntax highlight boundaries.
         let mut cuts = vec![range.start, range.end];
+        for t in &tags { cuts.push(t.start.clamp(range.start, range.end)); cuts.push(t.end.clamp(range.start, range.end)); }
         if let Some(mr) = marked {
             cuts.push(mr.start.clamp(range.start, range.end));
             cuts.push(mr.end.clamp(range.start, range.end));
@@ -871,6 +883,7 @@ pub fn build_runs(
                 continue;
             }
             let mut color = span_color(spec, m);
+            if !m.code && m.link.is_none() && tags.iter().any(|t| t.start <= a && b <= t.end) { color = Theme::link(); }
             let mut hl_italic = false;
             if let Some(h) = highlight
                 && let Some((_, hc, it)) = h.iter().find(|(r, _, _)| r.start <= a && b <= r.end)
@@ -920,7 +933,7 @@ pub fn build_runs(
                 runs.push(TextRun {
                     len,
                     font,
-                    color: if background_color.is_some() { crate::theme::on_mark(color) } else { color },
+                    color: match background_color { Some(b) => crate::theme::on_mark(color, b), None => color },
                     background_color,
                     underline,
                     // Painted by `RichTextElement::paint`, see `paint_strikes`.
@@ -1243,6 +1256,26 @@ impl Element for RichTextElement {
             Align::Justify if bidi::rtl_line(&line.text) => TextAlign::Right,
             Align::Justify => TextAlign::Left,
         };
+        // 评论 (comments-feishu.md 4, measured on 飞书 2026-12-10): a 2pt line 2pt under the glyphs'
+        // box (its `border-bottom` under `padding-bottom: 2px`), pale at rest; the thread picked or its
+        // card under the pointer, the line full and the box and gap washed. Threads on the same words
+        // draw one line there, as 飞书's one span carrying both ids.
+        let content = px(self.spec.size * 1.3125).min(lh);
+        let top = (lh - content) / 2.;
+        let line_y = (top + content + px(2.)).min(lh - px(1.));
+        let all = merged(self.comments.iter().map(|(r, _)| r.clone()));
+        let on = merged(self.comments.iter().filter(|(_, a)| *a).map(|(r, _)| r.clone()));
+        for range in all.iter().flat_map(|r| without(r.clone(), &on)) {
+            for r in layout.rects_for(range) {
+                window.paint_quad(fill(Bounds::new(point(r.left(), r.top() + line_y), size(r.size.width, px(2.))), Theme::comment_line().opacity(if crate::theme::dark() { 0.7 } else { 0.55 })));
+            }
+        }
+        for range in on {
+            for r in layout.rects_for(range) {
+                window.paint_quad(fill(Bounds::new(point(r.left(), r.top() + top), size(r.size.width, line_y - top)), Theme::comment_bg()));
+                window.paint_quad(fill(Bounds::new(point(r.left(), r.top() + line_y), size(r.size.width, px(2.))), Theme::comment_line()));
+            }
+        }
         // Inline code chips behind the text: a grey chip with a 1pt rim,
         // radius 3, 4.5pt beyond the glyphs.
         if !self.text.is_empty() && !self.spec.mono {
@@ -1264,9 +1297,30 @@ impl Element for RichTextElement {
         let dx = if self.text.is_empty() { px(self.placeholder_dx) } else { px(0.) };
         let sx = prepaint.sx;
         let o = point(bounds.left() + dx - sx, bounds.top());
+        // `ellipsis`: each hard line wider than the box, cut where the "…" starts (laid from the left)
+        let ell = (self.spec.ellipsis && !self.spec.wrap).then(|| {
+            let runs = [TextRun { len: "…".len(), font: font_for(&self.spec, &Marks::default()), color: self.spec.color, background_color: None, underline: None, strikethrough: None }];
+            window.text_system().shape_line("…".into(), px(self.spec.size), &runs, None)
+        });
+        let cut: Vec<Option<Bounds<Pixels>>> = layout.lines.iter().enumerate().map(|(hi, (_, line))| {
+            let ell = ell.as_ref()?;
+            let l = &line.unwrapped_layout;
+            if l.width <= bounds.size.width + px(0.5) { return None }
+            // after the last whole character that leaves room for the "…" (never half a glyph)
+            let room = bounds.size.width - ell.width;
+            let keep = line.text.char_indices().map(|(i, c)| l.x_for_index(i + c.len_utf8())).take_while(|x| *x <= room).last().unwrap_or(px(0.));
+            let top = layout.rows.iter().find(|r| r.hard == hi).map_or(px(0.), |r| r.y);
+            Some(Bounds::new(point(bounds.left(), bounds.top() + top), size(keep, lh)))
+        }).collect();
+        CUT.with(|c| { let mut c = c.borrow_mut(); if cut.iter().any(Option::is_some) { c.insert(self.id); } else { c.remove(&self.id); } });
+        let clipped = |hi: usize, window: &mut Window, f: &mut dyn FnMut(&mut Window)| match cut[hi] {
+            Some(c) => window.with_content_mask(Some(ContentMask { bounds: c }), |w| f(w)),
+            None => f(window),
+        };
+        let align_of = |hi: usize, line: &WrappedLine| if cut[hi].is_some() { TextAlign::Left } else { gpui_align(line) };
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
-            let _ = line.paint_background_rows(o, lh, &tops, gpui_align(line), Some(bounds), window, cx);
+            clipped(hi, window, &mut |window| { let _ = line.paint_background_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
         }
         if let Some(sel) = &self.selection {
             let rects = if self.line_select {
@@ -1330,7 +1384,8 @@ impl Element for RichTextElement {
         }
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
-            let _ = line.paint_rows(o, lh, &tops, gpui_align(line), Some(bounds), window, cx);
+            clipped(hi, window, &mut |window| { let _ = line.paint_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
+            if let (Some(c), Some(e)) = (cut[hi], &ell) { let _ = e.paint(point(c.right(), c.top()), lh, TextAlign::Left, None, window, cx); }
         }
         for eq in prepaint.placed.iter() {
             let o = eq.origin;
@@ -1377,6 +1432,7 @@ impl Element for RichTextElement {
                 window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, box_h)), color));
             }
         }
+        self.paint_spelling(layout, window);
         if self.show_caret
             && !self.block_caret
             && let Some(c) = self.caret
@@ -1400,6 +1456,14 @@ impl Element for RichTextElement {
         }
     }
 }
+
+thread_local! {
+    /// Blocks whose text `ellipsis` cut short when last painted (`was_cut`).
+    static CUT: RefCell<std::collections::HashSet<BlockId>> = RefCell::new(Default::default());
+}
+
+/// Block `id`'s text was cut short with an ellipsis when last painted (a table cell that doesn't wrap).
+pub fn was_cut(id: BlockId) -> bool { CUT.with(|c| c.borrow().contains(&id)) }
 
 impl RichTextElement {
     fn pressed(&self, ix: usize) -> bool { !self.inert && EQ_PRESSED.get() == Some((self.id, ix)) }
@@ -1471,11 +1535,9 @@ impl RichTextElement {
         let ix = eq.geom.ix;
         let v = eq.view;
         let hovered = !deleted && self.hovered(eq, window);
+        // Hovered, only its words take the link's hover colour, as a web link's do (#658: no fill).
         if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(v, Theme::selection()));
-        } else if hovered {
-            let a = if self.pressed(ix) { 0.2 } else { 0.1 };
-            window.paint_quad(fill(v, Theme::primary_500().opacity(a)).corner_radii(px(4.)));
         }
         let o = eq.origin;
         let ib = Bounds::new(point(o.x + px(icon[0]), o.y + px(icon[1])), size(px(icon[2]), px(icon[2])));
@@ -1534,10 +1596,15 @@ impl RichTextElement {
         let id = self.id;
         let hits: Vec<(Hitbox, usize, bool)> =
             placed.iter().map(|e| (e.hitbox.clone(), e.geom.ix, e.hitbox.is_hovered(window))).collect();
-        // Only the links among them (an @文档, a footnote) point; the rest keep the arrow over the text's I-beam (#538).
+        // Links (an @文档, a footnote) point; controls (a 按钮 not disabled, a file or reminder chip) take the control
+        // cursor; a formula keeps the arrow over the text's I-beam (#538).
         for e in placed {
-            let link = matches!(e.geom.body, EqBody::Doc { .. } | EqBody::Note { .. });
-            window.set_cursor_style(if link { CursorStyle::PointingHand } else { CursorStyle::Arrow }, &e.hitbox);
+            let cursor = match &e.geom.body {
+                EqBody::Doc { .. } | EqBody::Note { .. } => CursorStyle::PointingHand,
+                EqBody::Button { disabled: false, .. } | EqBody::File { .. } | EqBody::Reminder { .. } => crate::design::CONTROL_CURSOR,
+                _ => CursorStyle::Arrow,
+            };
+            window.set_cursor_style(cursor, &e.hitbox);
         }
         let hs = hits.clone();
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
@@ -1567,9 +1634,27 @@ impl RichTextElement {
     /// middle stroke of most CJK glyphs, and drops glyphs after a font
     /// fallback switch. Draw it like the browser does instead: through the
     /// middle of the glyph box (done to-dos: 1.6px at 56%, per `.todo-line-through`).
+    /// 拼写和语法检查's wavy lines, just under the baseline of each row the
+    /// range covers.
+    fn paint_spelling(&self, layout: &TextLayout, window: &mut Window) {
+        if self.spelling.is_empty() { return }
+        let fs = self.spec.size;
+        let font_h = fs * 1.18;
+        for (range, grammar) in &self.spelling {
+            let color = if *grammar { Theme::grammar() } else { Theme::spelling() };
+            let style = UnderlineStyle { thickness: px(1.), color: Some(color), wavy: true };
+            for r in layout.rects_for(range.clone()) {
+                if r.size.width < px(1.) { continue }
+                let y = r.top() + (r.size.height - px(font_h)) / 2. + px(fs * 1.02);
+                window.paint_underline(point(r.left(), y), r.size.width, &style);
+            }
+        }
+    }
+
     fn paint_strikes(&self, layout: &TextLayout, window: &mut Window) {
         let font_h = self.spec.size * 1.3;
-        let (thickness, at) = if self.spec.strike_all { (1.6, 0.56) } else { (1., 0.5) };
+        // 飞书's line-through reads at a glance: about a tenth of the size (1.5 at 15), the done to-do's a touch heavier
+        let (thickness, at) = if self.spec.strike_all { (1.6f32.max(self.spec.size / 9.), 0.56) } else { ((self.spec.size / 10.).max(1.2), 0.5) };
         for (range, m) in self.text.spans() {
             if !(m.strike || self.spec.strike_all) || m.inline.is_some() {
                 continue;
@@ -2141,4 +2226,25 @@ mod tests {
         // Shorter text clamps the old offset.
         assert_eq!(hscroll(px(120.), px(120.), w, px(208.)), px(28.));
     }
+}
+
+/// `ranges` sorted and joined where they touch or overlap.
+fn merged(ranges: impl Iterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut v: Vec<Range<usize>> = ranges.filter(|r| r.start < r.end).collect();
+    v.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = vec![];
+    for r in v { match out.last_mut() { Some(l) if r.start <= l.end => l.end = l.end.max(r.end), _ => out.push(r) } }
+    out
+}
+
+/// What of `r` none of the sorted, disjoint `cut` covers.
+fn without(r: Range<usize>, cut: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = vec![];
+    let mut at = r.start;
+    for c in cut.iter().filter(|c| c.end > r.start && c.start < r.end) {
+        if c.start > at { out.push(at..c.start) }
+        at = at.max(c.end);
+    }
+    if at < r.end { out.push(at..r.end) }
+    out
 }

@@ -14,6 +14,7 @@ use crate::editor_theme::Theme;
 use crate::editor_ui::{TipExt, icon, ui_text};
 use crate::design::{Button, ButtonSize, MenuItem, Popover, color};
 use gpui::{prelude::FluentBuilder, *};
+use crate::design::Pointer;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocRef {
@@ -22,8 +23,12 @@ pub struct DocRef {
     pub icon: Option<String>,
     /// A folder rather than a document (the library's `meta.folder`).
     pub folder: bool,
+    /// A file titled by its name (a 数据表, a 画板, Markdown): its glyph (`search::file_glyph`).
+    pub glyph: Option<&'static str>,
     pub modified: u64,
     pub opened: u64,
+    /// Its 属性 aliases: @ finds it by them too.
+    pub aliases: Vec<String>,
 }
 
 /// A document linking here, with the paragraphs that do.
@@ -115,7 +120,10 @@ const ROW: f32 = 4.;
 
 /// Folders and documents share the @ panel and the reference list; a folder
 /// gets the outline folder glyph on a blue tile, drawn in the page glyph's line color.
-fn folder_avatar(size: f32) -> Div {
+fn folder_avatar(size: f32) -> Div { glyph_tile("folder", size) }
+
+/// A glyph on the blue tile: folders, and files titled by their names.
+fn glyph_tile(glyph: &str, size: f32) -> Div {
     div()
         .flex_none()
         .size(px(size))
@@ -124,7 +132,20 @@ fn folder_avatar(size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(crate::ui::icon("folder", size * 0.625, Theme::bg_body()))
+        .child(crate::ui::icon(glyph, size * 0.625, Theme::bg_body()))
+}
+
+/// A document's glyph in the @ panels: its emoji, the folder tile, or the blue page.
+pub(super) fn doc_avatar(d: &DocRef, size: f32) -> AnyElement {
+    if d.folder { return folder_avatar(size).into_any_element() }
+    if let Some(g) = d.glyph { return glyph_tile(g, size).into_any_element() }
+    match &d.icon {
+        Some(e) => div().size(px(size)).flex_none().flex().items_center().justify_center().text_size(px(size * 0.75)).child(e.clone()).into_any_element(),
+        None => div().relative().flex_none().size(px(size))
+            .child(icon("doc-blue", size, Theme::primary_500()).absolute())
+            .child(icon("doc-blue-lines", size, Theme::bg_body()).absolute())
+            .into_any_element(),
+    }
 }
 
 impl Links {
@@ -223,13 +244,16 @@ impl Editor {
     }
 
     /// Matching documents: the most recently opened first, or title matches.
-    fn mention_results(&self) -> Vec<DocRef> {
-        let q = self.mention_query().to_lowercase();
+    fn mention_results(&self) -> Vec<DocRef> { self.doc_matches(&self.mention_query()) }
+
+    /// Documents for an @ query (the panel here and in a comment's box).
+    pub(super) fn doc_matches(&self, q: &str) -> Vec<DocRef> {
+        let q = q.to_lowercase();
         let mut out: Vec<DocRef> = self.links.docs.iter().filter(|d| d.id != self.links.me).cloned().collect();
         if q.is_empty() {
             out.sort_by(|a, b| b.opened.cmp(&a.opened).then(b.modified.cmp(&a.modified)));
         } else {
-            out.retain(|d| { let t = display_title(&d.title); t.to_lowercase().contains(&q) || fdl_core::spell::matches(&t, &q) });
+            out.retain(|d| { let t = display_title(&d.title); t.to_lowercase().contains(&q) || fdl_core::spell::matches(&t, &q) || d.aliases.iter().any(|a| a.to_lowercase().contains(&q)) });
             out.sort_by_key(|e| std::cmp::Reverse(e.modified));
         }
         out.truncate(20);
@@ -306,20 +330,7 @@ impl Editor {
                 .filter(|(r, _)| !r.is_empty())
                 .map(|(r, c)| TextRun { len: r.len(), font: font.clone(), color: c, background_color: None, underline: None, strikethrough: None })
                 .collect();
-            let avatar = if d.folder {
-                folder_avatar(32.).into_any_element()
-            } else {
-                match &d.icon {
-                    Some(e) => div().size(px(32.)).flex_none().flex().items_center().justify_center().text_size(px(24.)).child(e.clone()).into_any_element(),
-                    None => div()
-                        .relative()
-                        .flex_none()
-                        .size(px(32.))
-                        .child(icon("doc-blue", 32., Theme::primary_500()).absolute())
-                        .child(icon("doc-blue-lines", 32., Theme::bg_body()).absolute())
-                        .into_any_element(),
-                }
-            };
+            let avatar = doc_avatar(&d, 32.);
             let pick = d.clone();
             list = list.child(
                 MenuItem::new(("mention", k))
@@ -402,7 +413,7 @@ impl Editor {
                 .px(px(2.))
                 .text_size(px(13.))
                 .line_height(px(20.))
-                .cursor_default()
+                .cursor_control()
                 .text_color(if active { crate::design::color::foreground() } else { Theme::text_caption() })
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(!active, |d| d.hover(|s| s.text_color(Theme::text())))
@@ -496,7 +507,7 @@ impl Editor {
                         .rounded(px(ROW))
                         .flex()
                         .items_center()
-                        .cursor_default()
+                        .cursor_control()
                         .hover(|s| s.bg(Theme::fill_hover_strong()))
                         .active(|s| s.bg(Theme::fill_pressed()))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone()))))
@@ -540,7 +551,7 @@ impl Editor {
                             .rounded(px(ROW))
                             .flex()
                             .items_center()
-                            .cursor_default()
+                            .cursor_control()
                             .hover(|s| s.bg(Theme::fill_hover_strong()))
                             .active(|s| s.bg(Theme::fill_pressed()))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDoc(open.clone()))))
@@ -587,7 +598,7 @@ impl Editor {
                             .pl(px(24.))
                             .pr(px(6.))
                             .rounded(px(ROW))
-                            .cursor_default()
+                            .cursor_control()
                             .hover(|s| s.bg(Theme::fill_hover_strong()))
                             .active(|s| s.bg(Theme::fill_pressed()))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::OpenDocAt(target.clone(), ordinal))))
@@ -610,7 +621,7 @@ impl Editor {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(crate::design::color::foreground())
-                    .cursor_default()
+                    .cursor_control()
                     .on_click(cx.listener(move |e, _, _, cx| {
                         e.links.more[more_ix] = true;
                         cx.notify();

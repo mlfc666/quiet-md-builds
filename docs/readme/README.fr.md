@@ -6,6 +6,10 @@
 </p>
 
 <p align="center">
+  <b>Synchronisez gratuitement avec votre propre compte Cloudflare</b> : sans carte bancaire, et le téléphone comme le web s’y connectent. <a href="../../cloud/selfhost/README.md">Auto-hébergement en un clic →</a>
+</p>
+
+<p align="center">
   <a href="../../README.md">English</a> · <a href="../../README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · Français
 </p>
 
@@ -43,7 +47,7 @@
 
 ## Pourquoi Quiet
 
-**📁 Vos notes sont de simples fichiers.** Pas de compte, pas de cloud, et rien ne part sur le réseau par défaut (hors vérification facultative des mises à jour, comptes d'utilisation anonymes envoyés une fois par jour par l'app et l'outil en ligne de commande `quiet` — seulement des comptes, comme le nombre d'ouvertures de l'app ; à désactiver dans Réglages › Réseau et confidentialité › Statistiques d'utilisation anonymes — et polices que vous déclenchez : la police manuscrite pour le chinois, le japonais et le coréen la première fois qu'un tableau blanc en a besoin, et une police de document téléchargeable quand vous la choisissez). Chaque dossier de la barre latérale est un vrai dossier sur votre disque, et chaque note est un fichier nommé d'après son titre : `.md` pour le Markdown, `.xml` pour les documents enrichis. Synchronisez-les avec iCloud, Git ou l'outil de votre choix. Si vous arrêtez un jour d'utiliser Quiet, vos fichiers restent exactement où ils sont.
+**📁 Vos notes sont de simples fichiers.** Pas de compte, pas de cloud, et rien ne part sur le réseau par défaut (hors vérification facultative des mises à jour, comptes d'utilisation anonymes envoyés une fois par jour par l'app et l'outil en ligne de commande `quiet` — seulement des comptes, comme le nombre d'ouvertures de l'app, envoyés avec la version, le système d'exploitation, l'architecture du processeur et un identifiant aléatoire ; tant que vous n'y touchez pas, ils sont activés ou non comme Rechercher les mises à jour automatiquement ; à désactiver dans Réglages › Réseau et confidentialité › Statistiques d'utilisation anonymes — et polices que vous déclenchez : la police manuscrite pour le chinois, le japonais et le coréen la première fois qu'un tableau blanc en a besoin, et une police de document téléchargeable quand vous la choisissez). Chaque dossier de la barre latérale est un vrai dossier sur votre disque, et chaque note est un fichier nommé d'après son titre : `.md` pour le Markdown, `.xml` pour les documents enrichis. Synchronisez-les avec iCloud, Git ou l'outil de votre choix. Si vous arrêtez un jour d'utiliser Quiet, vos fichiers restent exactement où ils sont.
 
 **⚡ Native, et rapide.** Toute l'interface est dessinée sur le GPU par Rust et [GPUI](https://www.gpui.rs/). Ni Electron, ni WebView. Dans une note d'un million de caractères, la frappe prend environ 5 ms par image, quand un écran à 120 Hz en accorde 8,3.
 
@@ -69,7 +73,7 @@ Les tableaux sont un tableau blanc porté d'Excalidraw : formes, flèches qui re
 
 ### Ranger dans de vrais dossiers
 
-La barre latérale regroupe vos dossiers de premier niveau ; ouvrez-en un, et sa page montre les sous-dossiers en piles de leurs pages, et la vue en liste se trie par n'importe quelle colonne. Ajoutez n'importe quel dossier de votre ordinateur avec **Ajouter un dossier** : il s'utilise sur place. Maintenez une note au-dessus d'un dossier et il s'ouvre tout seul ; les dossiers s'imbriquent, pages et dossiers passent d'un dossier de premier niveau à un autre, et chaque déplacement s'annule. Épinglez des notes en haut de la barre latérale, cherchez dans tous les titres et toutes les lignes depuis l'icône de recherche ou avec `⌘ J`, et faites des rechercher-remplacer dans une note, expressions régulières comprises. Les notes supprimées attendent dans la corbeille le nombre de jours que vous choisissez. Un fichier Markdown ouvert seul se modifie dans sa propre fenêtre, sur place.
+La barre latérale regroupe vos dossiers de premier niveau ; ouvrez-en un, et sa page montre les sous-dossiers en piles de leurs pages, et la vue en liste se trie par n'importe quelle colonne. Ajoutez n'importe quel dossier de votre ordinateur avec **Ajouter un dossier** : il s'utilise sur place. Maintenez une note au-dessus d'un dossier et il s'ouvre tout seul ; les dossiers s'imbriquent, pages et dossiers passent d'un dossier de premier niveau à un autre, et chaque déplacement s'annule. Épinglez des notes en haut de la barre latérale, cherchez dans tous les titres et toutes les lignes depuis l'icône de recherche ou avec `⌘ J`, et faites des rechercher-remplacer dans une note, expressions régulières comprises. Les notes supprimées attendent dans la corbeille le nombre de jours que vous choisissez. Un fichier Markdown ouvert seul s’ouvre dans un nouvel onglet et se modifie sur place.
 
 ### Apporter vos notes
 
@@ -82,6 +86,7 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 - **Votre style** : quatre styles intégrés — Craft, Feishu, Notion et Obsidian —, chacun avec une variante sombre, ou votre propre CSS ([docs/THEMES.md](../../docs/THEMES.md)). Choisissez la police de l'interface et celle des documents.
 - **Vos touches** : appuyez sur `⌘ /` pour voir tous les raccourcis et réaffecter ou effacer n'importe lequel. Sous Windows et Linux, Ctrl remplace ⌘ et Alt remplace ⌥.
 - **Ligne de commande et agents** : l'outil `quiet`, fourni avec l'app, permet à des agents d'IA comme Claude Code ou Codex de lire et modifier votre bibliothèque avec le même moteur que l'app. Réglages › Connecteur d'agent donne une ligne à coller à votre agent, qui s'installe tout seul ; sur macOS, l'outil s'installe en un clic. Détails dans le [README en anglais](../../README.md#work-with-agents).
+- **Quiet dans Codex et Claude** : avec le plugin Quiet (`codex plugin marketplace add s1dashu/quiet-md` ; dans Claude Code, `claude plugin marketplace add s1dashu/quiet-md`), Quiet s'ouvre dans le panneau latéral de la conversation Codex et modifie les mêmes fichiers que l'app de bureau : documents, tables de données et tableaux blancs. Sélectionnez un passage, des lignes d'un tableau ou des formes d'un tableau blanc et cliquez sur « Demander à Codex » pour les citer dans le message, avec leur emplacement. Détails dans [integrations/codex](../../integrations/codex/README.md).
 - **Votre langue** : anglais, chinois simplifié, chinois traditionnel, japonais, coréen, espagnol, français, arabe et turc. L'arabe lie ses lettres et s'écrit de droite à gauche.
 - **Ménage** : le menu ⋯ de chaque dossier dans Réglages › Synchronisation repère les images et fichiers qu'aucune note n'utilise plus et les retire une fois que vous avez confirmé.
 - **Mises à jour** : les nouvelles versions s'installent depuis l'app après vérification de leur signature. Les vérifications automatiques peuvent être désactivées.
@@ -92,7 +97,7 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 - [x] Fichiers Markdown, ouverts et modifiés sur place
 - [x] Tableaux blancs : schémas et croquis à main levée, dans les notes ou à part
 - [x] Ouvrir n'importe quel dossier sur place, côte à côte dans la barre latérale
-- [x] Import depuis Obsidian, Logseq, SiYuan, Typora, iA Writer et tout dossier Markdown
+- [x] Import depuis Obsidian, Logseq, SiYuan (ses bases de données en tables de données), Typora, iA Writer et tout dossier Markdown
 - [x] Modes d'écriture : concentration, machine à écrire et focus sur le paragraphe
 - [x] Thèmes, mode sombre et neuf langues
 - [x] Une CLI `quiet` et une skill pour les agents d'IA
@@ -100,7 +105,7 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 - [ ] Diagrammes Mermaid (en cours)
 - [ ] Mobile : iPhone, iPad et Android (en cours)
 - [ ] Synchronisation entre appareils (en cours)
-- [ ] Propriétés de document
+- [x] Propriétés de document
 - [ ] Capture de pages web
 
 ## Téléchargement
@@ -116,17 +121,30 @@ Importer depuis une autre app… (dans le menu Fichier) cherche sur l'ordinateur
 | Plateforme | Paquet | Prérequis |
 |---|---|---|
 | **macOS** (Apple Silicon) | [quiet-md-macos-arm64.dmg](https://download.quiet.md/latest/quiet-md-macos-arm64.dmg) | macOS 13 ou ultérieur |
-| **Windows** (x64) | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) | Windows 10 version 2004 ou ultérieure |
+| **Windows** (x64) | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) | Windows 10 version 1809 ou ultérieure |
+| **Windows** (x64, portable) | [quiet-md-windows-x64-portable.zip](https://download.quiet.md/latest/quiet-md-windows-x64-portable.zip) | Windows 10 version 1809 ou ultérieure |
 | **Linux** (x86_64, expérimental) | [quiet-md-x86_64.AppImage](https://download.quiet.md/latest/quiet-md-x86_64.AppImage) | glibc 2.35 ou ultérieure (Ubuntu 22.04 et plus récent) |
+| **Linux** (x86_64, expérimental) | [quiet-md_amd64.deb](https://download.quiet.md/latest/quiet-md_amd64.deb) | Debian/Ubuntu x86_64 |
 | **macOS** (Intel) | [quiet-md-macos-x86_64.dmg](https://download.quiet.md/latest/quiet-md-macos-x86_64.dmg) | macOS 13 ou ultérieur |
 
 - **macOS** : ouvrez le `.dmg`, glissez Quiet sur le raccourci Applications à côté, puis ouvrez-la depuis Applications. L'app et l'image disque sont signées et notariées par Apple. Le `.zip` de la page Releases contient la même app ; c'est lui que télécharge la mise à jour intégrée. Vous pouvez aussi l'installer avec Homebrew : `brew install --cask quiet-md` (cela met aussi `quiet` dans votre PATH).
 - **Windows** : lancez l'installateur. Par défaut, l'installation est limitée à l'utilisateur courant, et la désinstallation ne supprime jamais vos notes. Si SmartScreen apparaît au premier lancement, cliquez sur **Plus d'infos → Exécuter quand même**.
+- **Windows portable** : décompressez le ZIP et lancez-le, sans installation. Les réglages, journaux, caches et votre connexion à la synchronisation restent dans un dossier `data` à côté du programme : le dossier entier se transporte sur une clé USB ou vers un autre ordinateur (votre connexion le suit, déconnectez-vous avant de le confier à quelqu'un). Votre bibliothèque reste dans le dossier choisi. Pas de mise à jour automatique : décompressez un ZIP plus récent par-dessus.
 - **Linux** (expérimental) : `chmod +x quiet-md-*.AppImage` puis lancez-le. Sans FUSE, ajoutez `--appimage-extract-and-run`. Les AppImage 0.1.10 et plus récentes prennent en charge la mise à jour depuis l'app. Les versions Linux plus anciennes nécessitent une installation manuelle unique. Les tests interactifs ont jusqu'ici porté sur Omarchy sous Wayland (voir les [notes Linux](../../CONTRIBUTING.md#linux-experimental)).
+- **Linux .deb** (Debian, Ubuntu) : `sudo apt install ./quiet-md_*_amd64.deb` ; l'outil en ligne de commande `quiet` est inclus. Le .deb ne se met pas à jour depuis l'app : installez un .deb plus récent par-dessus, ou prenez l'AppImage pour les mises à jour intégrées.
 
 Vous pouvez aussi télécharger depuis [quiet.md](https://quiet.md/?lang=fr). Chaque version et ses sommes de contrôle SHA-256 sont sur [GitHub Releases](https://github.com/s1dashu/quiet-md/releases).
 
 Au premier lancement, Quiet ouvre directement un dossier **Quiet Notes** dans vos Documents (ou le dossier `Quiet.md` qu'une version précédente y a créé), avec le guide **Getting started** : une visite de dix minutes des principales fonctionnalités. Les notes existantes ne sont jamais écrasées. Ajoutez d'autres dossiers ou importez les notes d'autres apps quand vous voulez, depuis le menu Fichier.
+
+## Synchroniser via votre propre serveur
+
+Vous préférez ne pas utiliser de compte Quiet ? Installez le service de synchronisation de Quiet sur votre propre compte Cloudflare. L'offre gratuite suffit, il n'y a ni compte Quiet ni connexion Google, et vos fichiers ne passent que par votre compte.
+
+1. Dans Quiet sur un ordinateur, ouvrez Réglages › Synchronisation › **Votre propre serveur** › Déployer sur Cloudflare. **Ouvrir Cloudflare** crée un jeton d'API avec les bonnes autorisations déjà remplies. Collez-le et choisissez **Déployer**. Une vingtaine de secondes plus tard, cet ordinateur est connecté.
+2. Pour un téléphone, choisissez **Ajouter un appareil** sur l'ordinateur et scannez le QR code avec l'appareil photo. Sur un autre ordinateur, collez le lien d'Ajouter un appareil dans la même page.
+
+En Chine continentale, `workers.dev` est inaccessible : au déploiement, indiquez un nom d'hôte d'un domaine que vous avez sur Cloudflare. En ligne de commande : `quiet sync deploy --token-stdin < token.txt`, puis `quiet sync pair`. Il existe aussi un bouton [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost), et les détails sont dans [cloud/selfhost](../../cloud/selfhost/README.md).
 
 ## Performances
 
@@ -154,14 +172,23 @@ Merci à toutes les personnes qui ont contribué à construire Quiet. Les issues
 
 [![Contributeurs](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## Communauté
-
-Si vous utilisez WeChat, scannez le code ci-dessous pour rejoindre notre groupe d’utilisateurs. Un serveur Discord arrive bientôt.
-
-<img src="../../docs/images/wechat-group.webp" alt="Groupe d’utilisateurs WeChat" width="200">
-
 ## Dernières mises à jour
 
+- **0.2.9** (11 déc) : correctif de la 0.2.8 : les dossiers dont le passage au chiffrement a été interrompu se synchronisent de nouveau, et ceux qui étaient bloqués repartent seuls ; les graphiques et diagrammes Mermaid au bord d'un cadre ne sont plus coupés ; la ligne de commande affiche le nom des dossiers chiffrés.
+- **0.2.8** (11 déc) : synchronisation gratuite via votre propre compte Cloudflare ; plugins Codex et Claude ; tableaux blancs alignés sur Excalidraw ; synchronisation chiffrée de bout en bout par défaut ; images SVG et largeur d'image en un clic ; modèles ; un .deb pour Linux et une version portable pour Windows.
+  - **Votre propre serveur** : synchronisez ordinateurs, téléphones et web sans compte Quiet, via un serveur dans votre propre compte Cloudflare : gratuit, et prêt en une minute environ avec Déployer sur Cloudflare (ou `quiet sync deploy`) ; les appareils s'ajoutent par code QR ou par lien et se retirent un par un.
+  - **Plugins Codex et Claude** : Quiet s'ouvre dans le panneau latéral de Codex et modifie les mêmes documents, tables de données et tableaux blancs, et « Demander à Codex » cite la sélection avec son emplacement ; le plugin Claude Code apporte les outils quiet et quiet_run (macOS et Linux pour l'instant).
+  - **Tableaux blancs** : export PNG et SVG, fichiers .excalidraw et copier-coller avec excalidraw.com ; pointeur laser, pot de peinture, pipette, dessin en forme, grille, recherche sur le canevas, palette de commandes et bibliothèque locale ; graphiques à partir de tableaux collés, et organigrammes Mermaid convertis en éléments du tableau blanc.
+  - **Chiffrement de bout en bout** : la synchronisation chiffre désormais par défaut, sur votre appareil, le contenu, les noms de fichiers et de dossiers, les versions passées et les noms des appareils (X25519 + ML-KEM-768), sans mot de passe à définir ; un nouvel appareil rejoint avec Autoriser ou un code QR, et vous pouvez exporter un code de récupération. Mettez tous les appareils du compte à jour en 0.2.8 (la 0.2.7 convient aussi).
+  - **Images** : images SVG, largeur de 25 % à 100 % en un clic et largeur par défaut des nouvelles ; plusieurs images à la fois forment une petite galerie ; Images et pièces jointes liste chaque fichier et où il sert, et sort d'un coup ceux qui ne servent plus.
+  - **Modèles** : le dossier Modèles d'un dossier de premier niveau est votre bibliothèque de modèles ; Nouveau › À partir d'un modèle remplit {{date}}, {{title}} et plus, et tout document peut être enregistré comme modèle.
+  - **Tableaux et tables de données** : les fichiers .base d'Obsidian s'ouvrent en tableau et les modifications sont réécrites dans chaque page ; une poignée de recopie copie le contenu ou prolonge une série ; les enregistrements d'une table de données figurent parmi les rétroliens de la note.
+  - **Recherche et dossiers** : `key:value` filtre par propriété et les résultats montrent les étiquettes de chaque document ; les vignettes des cartes gardent une taille de texte lisible ; les colonnes de dates de la vue liste se masquent une à une ; les fichiers .html s'ouvrent en pages en lecture seule.
+  - **Aussi** : un second clic sur le bouton des commentaires replie le volet, et le compteur mène au premier ; Aller › Dossier parent (⌘↑) ; glissez des blocs pour former des colonnes, et un titre avec toute sa section ; interligne et espacement des paragraphes ; ouverture à la connexion ; un .deb pour Debian et Ubuntu et un ZIP portable pour Windows ; l'app web garde la mise en forme au collage ; corrections sur téléphone et pour un premier lancement qui ne peut pas écrire dans Documents.
+- **0.2.7** (11 déc) : zone de notification sous Windows et Linux ; emoji Fluent 3D sur tous les ordinateurs ; votre nom et votre photo ; un volet des commentaires qui s'ouvre au besoin, avec les commentaires au survol ; les nouveautés et le retour à une version précédente ; les fichiers Markdown ouverts de l'extérieur s'ouvrent dans un onglet.
+- **0.2.6** (10 déc) : une vue tableau pour les dossiers ; les propriétés gagnent étiquettes, alias et un sélecteur de date ; les blocs HTML et les fichiers .mdx restent tels quels ; lignes et colonnes de tableau à glisser ; vidéos et images améliorées ; diagrammes Mermaid agrandissables ; mise en forme JSON ; une largeur de page par défaut ; de nombreuses corrections.
+- **0.2.5** (9 déc) : Réglages › Synchronisation simplifié, des conflits qu'on retrouve et règle au même endroit, un historique des versions qui dit qui a fait chaque modification, et une synchronisation plus rapide.
+- **0.2.4** (9 déc) : onglets et volets côte à côte, commentaires, correcteur orthographique, une ligne d'informations sur le document, propriétés Markdown et une vue en mosaïque pour les images ; une première synchronisation plusieurs fois plus rapide, connexion par code reçu par e-mail ou avec Apple, et de nombreuses corrections de synchronisation.
 - **0.2.3** (5 déc) : corrige la connexion avec Google pour la synchronisation sur le bureau, qui échouait en 0.2.2.
 - **0.2.2** (5 déc) : synchronisation entre appareils (bêta), mode Vim, recherche par pinyin, texte justifié et retrait de première ligne, un tri propre à chaque dossier, contrôle complet au clavier, et le retour des diagrammes Mermaid ; presque aucun CPU au repos ; les fichiers Markdown et les coffres Obsidian sont conservés bien plus fidèlement.
 - **0.2.1** (1 déc) : l'app s'appelle désormais Quiet, les grandes bibliothèques consomment beaucoup moins de mémoire et sont plus fluides, et de nombreux problèmes signalés après la 0.2.0 sont corrigés.

@@ -9,7 +9,7 @@
 //! two answer `no route`; then the separate requests are used, as before.
 
 use super::api::{self, ChangedFile, Changes, ChangesFrom, ErrorBody, Head, Missing, MoveHead, Push, Shas};
-use super::object::{self, Chunks, Commit, Item, Kind, Node};
+use super::object::{self, Chunks, Codec, Commit, Item, Kind, Node};
 use super::super::{Change, Entry, Error, Http, Request, Response, Result, Sent, Sha, Status, SyncRemote, blob_sha};
 use crate::vfs::PathExt;
 use std::collections::{HashMap, HashSet};
@@ -48,21 +48,277 @@ pub struct QuietCloud {
     inline: Mutex<HashMap<Sha, Vec<u8>>>,
     /// The commit the last push made ([`SyncRemote::tried`]).
     tried: Mutex<Option<Sha>>,
+    /// Set: requests are given up the moment it is (the person paused).
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Contents fetched ahead (the browser's first download), taken first.
+    ahead: Option<Ahead>,
+    /// A first download's next batch, being fetched meanwhile ([`SyncRemote::prefetch`]): its shas and the answer to come.
+    next: Mutex<Option<(Vec<Sha>, std::sync::mpsc::Receiver<Result<HashMap<Sha, Vec<u8>>>>)>>,
+    /// Plain, or sealed under the library's keys (an encrypted library, cloud-e2ee.md).
+    codec: Codec,
+    /// An encrypted library's files seen in trees: plaintext blob id → sealed blob id (shared with a prefetching copy).
+    located: Arc<Mutex<HashMap<Sha, Sha>>>,
+    /// Heights of the encrypted commits read (§5.2).
+    heights: Mutex<HashMap<Sha, u64>>,
+    /// The highest commit this device saw of the library, (height, id): a head below it, or as
+    /// high but another, is the service rolling the library back (§5.2).
+    floor: Mutex<Option<(u64, Sha)>>,
+}
+
+/// What the live feed brought with recent head moves ([`api::Fed`]): (service,
+/// library, from, when, the answer), for the pull each sets off. A few, newest
+/// last; one is taken once, within [`FED_FOR`].
+type Fed = (String, String, Option<Sha>, u64, Changes, Vec<(Sha, Kind, Vec<u8>)>);
+static FED: Mutex<Vec<Fed>> = Mutex::new(Vec::new());
+const FED_FOR: u64 = 30_000;
+
+/// Keeps what the live feed of `library` on `base` sent with a head (a binary message); the head it moved to.
+#[cfg(not(target_family = "wasm"))] // the browser's feed is the page's
+pub fn fed(base: &str, library: &str, body: &[u8]) -> Result<Head> {
+    let (f, objs): (api::Fed, _) = api::decode_framed(body)?;
+    let head = f.changes.head.clone();
+    let mut all = FED.lock().unwrap();
+    let t = now();
+    all.retain(|e| t.saturating_sub(e.3) < FED_FOR && !(e.0 == base && e.1 == library && e.2 == f.from));
+    if all.len() >= 8 { all.remove(0); }
+    all.push((base.into(), library.into(), f.from, t, f.changes, objs));
+    Ok(head)
+}
+
+fn take_fed(base: &str, library: &str, from: Option<&str>) -> Option<(Changes, Vec<(Sha, Kind, Vec<u8>)>)> {
+    let mut all = FED.lock().unwrap();
+    let t = now();
+    let i = all.iter().rposition(|e| e.0 == base && e.1 == library && e.2.as_deref() == from && t.saturating_sub(e.3) < FED_FOR)?;
+    let e = all.remove(i);
+    Some((e.4, e.5))
 }
 
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
 static LEGACY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
+/// Downloads at once in a batch of files ([`QuietCloud::blobs`]): each request is a Worker of its
+/// own on the service, whose R2 reads go six at a time (32 files ~1 s), so side by side is what
+/// makes a first download fast. A computer eight (the engine's batch, 32 MB at most, split eight
+/// ways), a phone four.
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const PARALLEL: usize = 8;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const PARALLEL: usize = 4;
+/// A first upload's requests carry about this much (a larger object goes alone): on a slow link
+/// each is there in a few minutes, and one cut short costs that much, not 32 MB; what went up
+/// stays (the next try asks what's missing).
+const UPLOAD_PART_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A first upload's requests side by side ([`QuietCloud::upload_all`]): each is a Worker of its
+/// own on the service, whose R2 writes go six at a time, so 40 small objects take ~1.7 s whatever
+/// their bytes; eight at once go about seven times as fast (staging, 2026-12-08). Fewer on a phone
+/// (its radio and memory), one in the browser (a worker's requests are synchronous there).
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const UPLOAD_PARALLEL: usize = 8;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const UPLOAD_PARALLEL: usize = 3;
+#[cfg(target_family = "wasm")]
+pub const UPLOAD_PARALLEL: usize = 1;
+
+/// Contents fetched ahead by blob id, taken (and let go of) by the next [`QuietCloud::blobs`] that
+/// wants them. The browser's sync worker can't make requests side by side from the engine (its
+/// requests are synchronous), so it fetches a first download's next batches with several async
+/// requests between the engine's steps ([`Ahead::keep`]) and the engine finds them here. One per
+/// [`Home`](super::local::Home), shared by its clones; blobs are named by their contents, so one is
+/// right for any of its libraries.
+#[derive(Clone, Default)]
+pub struct Ahead(Arc<Mutex<HashMap<Sha, Vec<u8>>>>);
+
+impl std::fmt::Debug for Ahead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Ahead({} blobs)", self.0.lock().unwrap().len()) }
+}
+
+impl Ahead {
+    /// Keeps the blobs of a `/v1/objects/batch` answer; how many came.
+    pub fn keep(&self, body: &[u8]) -> Result<usize> {
+        let objs = api::decode_batch(body)?;
+        let mut map = self.0.lock().unwrap();
+        let mut n = 0;
+        for (sha, kind, bytes) in objs {
+            if kind != Kind::Blob || blob_sha(&bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+            map.insert(sha, bytes);
+            n += 1;
+        }
+        Ok(n)
+    }
+    /// Whether `sha` is waiting here.
+    pub fn has(&self, sha: &str) -> bool { self.0.lock().unwrap().contains_key(sha) }
+    /// The bytes waiting here in all.
+    pub fn bytes(&self) -> u64 { self.0.lock().unwrap().values().map(|b| b.len() as u64).sum() }
+    /// Lets go of what wasn't taken.
+    pub fn clear(&self) { self.0.lock().unwrap().clear() }
+    fn take(&self, sha: &str) -> Option<Vec<u8>> { self.0.lock().unwrap().remove(sha) }
+}
+
 /// What a one-request push came to when it didn't move the head.
 enum Pushed { Moved, Unsupported, Missing }
 
+/// How a request of [`QuietCloud::upload_all`] is getting on: part `i`, `w` bytes of its body out; part `i` stored.
+enum Up { Sent(usize, u64), Done(usize) }
+
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default() }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None, ahead: None, next: Mutex::default(), codec: Codec::Plain, located: Arc::default(), heights: Mutex::default(), floor: Mutex::default() }
+    }
+
+    /// An encrypted library: objects sealed and opened with `vault`'s keys (cloud-e2ee.md §3).
+    pub fn with_vault(mut self, vault: Arc<super::e2ee::vault::Vault>) -> Self { self.codec = Codec::Sealed(vault); self }
+    pub fn sealed(&self) -> bool { self.codec.sealed() }
+    /// The highest commit seen before (kept in the sync state): heads below it are refused.
+    pub fn with_floor(self, floor: Option<(u64, Sha)>) -> Self { *self.floor.lock().unwrap() = floor; self }
+    /// The highest commit seen now, to keep for next time.
+    pub fn floor(&self) -> Option<(u64, Sha)> { self.floor.lock().unwrap().clone() }
+
+    /// A new head of an encrypted library: not lower than the highest commit seen (a service
+    /// serving an old head is refused, §5.2), and not written by a device after it was removed
+    /// (set aside, [`Self::past_removed`]): the head to take, which is `head` or the one set over it.
+    fn check_head(&self, head: Option<&str>) -> Result<Option<Sha>> {
+        let Codec::Sealed(v) = &self.codec else { return Ok(head.map(Into::into)) };
+        let mut floor = self.floor.lock().unwrap();
+        let Some(h) = head else {
+            return if floor.is_some() { Err(Error::Other("the cloud says this folder is empty, though it wasn't: refused".into())) } else { Ok(None) }
+        };
+        let c = self.sealed_commit(h)?;
+        match &*floor {
+            Some((n, id)) if c.n < *n || (c.n == *n && id != h) => return Err(Error::Other("the cloud gave an older version of this folder than this device has seen: refused".into())),
+            // Higher, and from the one seen: each parent one lower, down to it (an orphan or a
+            // branch of the service's making, however high, isn't taken; cloud-sec-review finding 11).
+            Some((n, id)) if c.n > *n && c.n - *n <= ANCESTRY_WALK => {
+                let mut at = c.clone();
+                while at.n > *n + 1 {
+                    let p = at.parent.clone().ok_or_else(|| Error::Other("the newest version in the cloud doesn't come from the one this device has seen: refused".into()))?;
+                    let pc = self.sealed_commit(&p)?;
+                    if pc.n + 1 != at.n { return Err(Error::Other("a version in the cloud out of order: refused".into())) }
+                    at = pc;
+                }
+                if at.parent.as_deref() != Some(id.as_str()) { return Err(Error::Other("the newest version in the cloud doesn't come from the one this device has seen: refused".into())) }
+            }
+            _ => {}
+        }
+        let seen = floor.as_ref().map(|(_, id)| id.clone());
+        let (n, head) = if v.removed(&c.signer) { self.past_removed(v, h, &c, seen.as_deref())?.unwrap_or((c.n, h.into())) } else { (c.n, h.into()) };
+        *floor = Some((n, head.clone()));
+        Ok(Some(head))
+    }
+
+    /// A head from a device since removed (§6.6 6). Commits don't say where on the device list they
+    /// were made, but a removed device is given no key after its removal: one of its commits whose
+    /// tree is in an older epoch than a commit under it was made after a key change it wasn't let in
+    /// on, so after it was removed. Such commits are set aside: a commit of this device's over them
+    /// (the head still only moves forward) with the tree of the last one under them it trusts (from a
+    /// device on the list, or one this device had taken already); the removed device's last changes
+    /// are dropped. Its commits in no older epoch could be from before its removal and stay (None).
+    fn past_removed(&self, v: &super::e2ee::vault::Vault, h: &str, c: &super::e2ee::vault::SealedCommit, seen: Option<&str>) -> Result<Option<(u64, Sha)>> {
+        // The removed device's commits on top, newest first, down to one trusted (None: to the first).
+        let mut top = vec![c.e];
+        let mut base = None;
+        let mut at = c.parent.clone();
+        while let Some(p) = at {
+            let pc = self.sealed_commit(&p)?;
+            if Some(p.as_str()) == seen || !v.removed(&pc.signer) { base = Some(pc); break }
+            if top.len() as u64 > ANCESTRY_WALK { return Err(Error::Other("the newest versions in the cloud: too many from a removed device".into())) }
+            top.push(pc.e);
+            at = pc.parent;
+        }
+        let mut high = base.as_ref().map_or(0, |b| b.e);
+        let late = top.iter().rev().any(|&e| { let l = e < high; high = high.max(e); l });
+        if !late { return Ok(None) }
+        let Some(base) = base else { return Err(Error::Other("the newest version in the cloud: a new commit from a removed device".into())) };
+        let n = c.n + 1;
+        let mut s = super::e2ee::vault::SealedCommit {
+            v: super::e2ee::vault::COMMIT_VERSION, tree: base.tree.clone(), e: base.e, parent: Some(h.into()), n,
+            device: self.session.device_id.clone(), device_name: self.session.device_name.clone(), time: now(),
+            message: "set aside a removed device's changes".into(), format: api::FORMAT, app: self.session.app.clone(),
+            migrated_from: None, signer: String::new(), sig: String::new(),
+        };
+        v.sign(&mut s);
+        let (id, env) = self.codec.seal(Kind::Commit, serde_json::to_vec(&s).expect("a commit encodes").into(), std::slice::from_ref(&base.tree));
+        self.heights.lock().unwrap().insert(id.clone(), n);
+        match self.push(Some(h), &id, &[(id.as_str(), Kind::Commit, &env)], None)? {
+            Pushed::Moved => Ok(Some((n, id))),
+            _ => Err(Error::Other("the newest version in the cloud is from a removed device: try again".into())),
+        }
+    }
+
+    /// An encrypted copy of plaintext commit `plain` (its time, device and message as they were,
+    /// `migrated_from` naming it) on encrypted commit `parent`, with `changes` over it: its objects
+    /// uploaded (only those missing: a migration cut short goes on where it was), the head left
+    /// alone (cloud-e2ee.md §8). The same contents under the same key give the same ids.
+    pub fn seal_copy(&self, parent: Option<&str>, plain: &Commit, plain_id: &str, changes: &[(String, Option<Vec<u8>>)]) -> Result<Sha> {
+        let Codec::Sealed(v) = &self.codec else { return Err(Error::Other("not an encrypted library".into())) };
+        let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
+        let fetch = |s: &str| self.tree_items(s);
+        let mut root = Node::open(base_tree.as_deref(), &fetch)?;
+        let mut objs: Vec<(Sha, Kind, std::borrow::Cow<[u8]>)> = vec![];
+        for (path, bytes) in changes {
+            match bytes {
+                Some(b) => { let (item, o) = object::file_objects_in(&self.codec, "", b); objs.extend(o); root.set(path, Some(item), &fetch)? }
+                None => root.set(path, None, &fetch)?,
+            }
+        }
+        let mut trees = vec![];
+        let tree = root.write_in(&self.codec, &mut trees);
+        objs.extend(trees.into_iter().map(|(s, b)| (s, Kind::Tree, b.into())));
+        let n = match parent { Some(p) => self.sealed_commit(p)?.n + 1, None => 1 };
+        let mut c = super::e2ee::vault::SealedCommit {
+            v: super::e2ee::vault::COMMIT_VERSION, tree: tree.clone(), e: v.current, parent: parent.map(Into::into), n,
+            device: plain.device.clone(), device_name: plain.device_name.clone(), time: plain.time, message: plain.message.clone(),
+            format: plain.format, app: plain.app.clone(), migrated_from: Some(plain_id.into()), signer: String::new(), sig: String::new(),
+        };
+        v.sign(&mut c);
+        let (id, env) = self.codec.seal(Kind::Commit, serde_json::to_vec(&c).expect("a commit encodes").into(), &[tree]);
+        self.heights.lock().unwrap().insert(id.clone(), n);
+        objs.push((id.clone(), Kind::Commit, env.into_owned().into()));
+        let mut seen = std::collections::HashSet::new();
+        objs.retain(|(s, _, _)| seen.insert(s.clone()));
+        let ids: Vec<Sha> = objs.iter().map(|(s, _, _)| s.clone()).collect();
+        let missing: HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
+        let need: Vec<(&str, Kind, &[u8])> = objs.iter().filter(|(s, _, _)| missing.contains(s)).map(|(s, k, b)| (s.as_str(), *k, &**b)).collect();
+        for part in Self::parts(&need) { self.upload(&part, None)? }
+        Ok(id)
+    }
+
+    /// The encrypted commit at or below `head` that was made from plaintext commit `plain` (a device
+    /// that synced before the library was encrypted takes it as where it was, §8).
+    pub fn find_migrated(&self, head: &str, plain: &str) -> Result<Option<Sha>> {
+        let mut at = Some(head.to_string());
+        for _ in 0..100_000 {
+            let Some(c) = at else { break };
+            let sc = self.sealed_commit(&c)?;
+            if sc.migrated_from.as_deref() == Some(plain) { return Ok(Some(c)) }
+            if sc.migrated_from.is_none() && sc.n == 0 { break }
+            at = sc.parent;
+        }
+        Ok(None)
+    }
+
+    /// The id an object is stored under: a plaintext blob id → its sealed blob's, in an encrypted library.
+    pub(crate) fn stored_id(&self, sha: &str) -> Sha {
+        if !self.sealed() { return sha.into() }
+        self.located.lock().unwrap().get(sha).cloned().unwrap_or_else(|| sha.into())
+    }
+
+    /// An encrypted commit, opened and its signature checked (as history: any device that was on the list).
+    fn sealed_commit(&self, sha: &str) -> Result<super::e2ee::vault::SealedCommit> {
+        let Codec::Sealed(v) = &self.codec else { return Err(Error::Other("not an encrypted library".into())) };
+        let c: super::e2ee::vault::SealedCommit = serde_json::from_slice(&self.meta(sha, Kind::Commit)?).map_err(|e| Error::Other(format!("bad commit {sha}: {e}")))?;
+        v.verify(&c, false).map_err(|e| Error::Other(format!("commit {sha}: {e}")))?;
+        self.heights.lock().unwrap().insert(sha.into(), c.n);
+        Ok(c)
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
     pub fn with_cache(mut self, dir: PathBuf) -> Self { self.disk = Some(dir); self }
+    /// Gives requests up as soon as `stop` is set, and fails the rest of the sync ([`Http::send_until`]).
+    pub fn with_stop(mut self, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Self { self.stop = stop; self }
+    /// Takes blobs from `ahead` before asking the service ([`Ahead`]).
+    pub fn with_ahead(mut self, ahead: Ahead) -> Self { self.ahead = Some(ahead); self }
+    fn stopped(&self) -> bool { self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst)) }
 
     pub fn library(&self) -> &str { &self.library }
 
@@ -107,7 +363,11 @@ impl QuietCloud {
             None => {}
         }
         let req = Request { method: method.into(), url: format!("{}{path}", s.base), headers, body };
-        match sent { Some(f) => self.http.send_counted(req, f), None => self.http.send(req) }
+        match (&self.stop, sent) {
+            (Some(stop), sent) => self.http.send_until(req, sent.unwrap_or(&|_| {}), stop),
+            (None, Some(f)) => self.http.send_counted(req, f),
+            (None, None) => self.http.send(req),
+        }
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<&impl serde::Serialize>) -> Result<T> {
@@ -128,24 +388,33 @@ impl QuietCloud {
     /// last synced), so a sync that finds the head moved has the changes and
     /// their small contents already: one request instead of several.
     pub fn head_since(&self, from: Option<&str>) -> Result<Option<Sha>> {
-        if let Some(f) = from && let Some(c) = self.changes_from(Some(f), None)? { return Ok(c.head.commit) }
-        Ok(self.head_seq()?.commit)
+        if let Some(f) = from && let Some(c) = self.changes_from(Some(f), None)? { return self.check_head(c.head.commit.as_deref()) }
+        let h = self.head_seq()?.commit;
+        self.check_head(h.as_deref())
     }
 
     /// `/changes` from `from` to `to` (None: the head); None when the service predates it.
     fn changes_from(&self, from: Option<&str>, to: Option<&str>) -> Result<Option<Changes>> {
-        if self.legacy() { return Ok(None) }
-        let q = ChangesFrom { from: from.map(Into::into), to: to.map(Into::into), budget: None };
-        let r = self.raw("POST", &self.lib("/changes"), Some(serde_json::to_vec(&q).expect("a request encodes")), None)?;
-        if self.no_route(&r) { return Ok(None) }
-        if !(200..300).contains(&r.status) { return Err(self.failed(&r)) }
-        let (c, objs): (Changes, _) = api::decode_framed(&r.body)?;
+        // Up to the head and the live feed brought it: no request.
+        let fed = if to.is_none() { take_fed(&self.session.base, &self.library, from) } else { None };
+        let (c, objs): (Changes, _) = match fed {
+            Some(f) => f,
+            None => {
+                if self.legacy() { return Ok(None) }
+                let q = ChangesFrom { from: from.map(Into::into), to: to.map(Into::into), budget: None };
+                let r = self.raw("POST", &self.lib("/changes"), Some(serde_json::to_vec(&q).expect("a request encodes")), None)?;
+                if self.no_route(&r) { return Ok(None) }
+                if !(200..300).contains(&r.status) { return Err(self.failed(&r)) }
+                api::decode_framed(&r.body)?
+            }
+        };
         // The new commit and its new trees (kept, for building on it), then contents.
-        for (sha, kind, bytes) in objs {
-            if object::object_sha(kind, &bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+        for (sha, kind, stored) in objs {
+            let bytes = self.codec.open(&sha, kind, stored.clone())?;
             match kind {
-                Kind::Blob => { self.inline.lock().unwrap().insert(sha, bytes); }
-                _ => { self.keep_on_disk(&sha, &bytes); self.cache.lock().unwrap().insert(sha, Arc::new(bytes)); }
+                // By the plaintext's blob id: what the engine asks for.
+                Kind::Blob => { let id = if self.sealed() { blob_sha(&bytes) } else { sha }; self.inline.lock().unwrap().insert(id, bytes); }
+                _ => { self.keep_on_disk(&sha, &stored); self.cache.lock().unwrap().insert(sha, Arc::new(bytes)); }
             }
         }
         if let Some(list) = &c.changes {
@@ -160,17 +429,23 @@ impl QuietCloud {
     fn get(&self, sha: &str, kind: Kind) -> Result<Vec<u8>> {
         // The kind tells the service where to look (blobs are in R2, the rest in the account).
         let r = self.send("GET", &format!("/v1/objects/{sha}"), None, Some(kind))?;
-        if object::object_sha(kind, &r.body) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
-        Ok(r.body)
+        self.codec.open(sha, kind, r.body)
+    }
+
+    /// Object `sha` as stored (an envelope, in an encrypted library), for the disk cache.
+    fn get_stored(&self, sha: &str, kind: Kind) -> Result<(Vec<u8>, Vec<u8>)> {
+        let r = self.send("GET", &format!("/v1/objects/{sha}"), None, Some(kind))?;
+        let plain = self.codec.open(sha, kind, r.body.clone())?;
+        Ok((r.body, plain))
     }
 
     /// A tree, commit or chunk list: from memory, disk, or the service.
     fn meta(&self, sha: &str, kind: Kind) -> Result<Arc<Vec<u8>>> {
         if let Some(b) = self.cache.lock().unwrap().get(sha) { return Ok(b.clone()) }
         let file = self.disk.as_ref().map(|d| d.join(&sha[..2]).join(sha));
-        let bytes = match file.as_ref().and_then(|f| crate::vfs::read(f).ok()).filter(|b| object::object_sha(kind, b) == sha) {
+        let bytes = match file.as_ref().and_then(|f| crate::vfs::read(f).ok()).and_then(|b| self.codec.open(sha, kind, b).ok()) {
             Some(b) => b,
-            None => { let b = self.get(sha, kind)?; self.keep_on_disk(sha, &b); b }
+            None => { let (stored, b) = self.get_stored(sha, kind)?; self.keep_on_disk(sha, &stored); b }
         };
         let b = Arc::new(bytes);
         self.cache.lock().unwrap().insert(sha.into(), b.clone());
@@ -183,15 +458,27 @@ impl QuietCloud {
         if !f.fs_is_file() && let Some(p) = f.parent() && crate::vfs::create_dir_all(p).is_ok() { let _ = crate::store::write_atomic(&f, bytes); }
     }
 
-    fn commit_obj(&self, sha: &str) -> Result<Commit> { Commit::decode(&self.meta(sha, Kind::Commit)?) }
+    pub fn commit_obj(&self, sha: &str) -> Result<Commit> {
+        if !self.sealed() { return Commit::decode(&self.meta(sha, Kind::Commit)?) }
+        let c = self.sealed_commit(sha)?;
+        Ok(Commit { v: c.v, tree: c.tree, parent: c.parent, device: c.device, device_name: c.device_name, time: c.time, message: c.message, enc: super::e2ee::keys::ENC.into(), format: c.format, app: c.app })
+    }
 
     /// Who made `commit`: the device's id and name.
     pub fn author(&self, commit: &str) -> Result<(String, String)> { let c = self.commit_obj(commit)?; Ok((c.device, c.device_name)) }
 
-    fn tree_items(&self, sha: &str) -> Result<Vec<Item>> {
+    /// A commit's root tree.
+    pub fn root(&self, commit: &str) -> Result<Sha> { Ok(self.commit_obj(commit)?.tree) }
+
+    /// One directory's entries.
+    pub fn tree_items(&self, sha: &str) -> Result<Vec<Item>> {
         let items = object::decode_tree(&self.meta(sha, Kind::Tree)?)?;
         let mut ch = self.chunked.lock().unwrap();
         for it in &items { if let Some(c) = &it.chunks { ch.insert(it.sha.clone(), c.clone()); } }
+        if self.sealed() {
+            let mut at = self.located.lock().unwrap();
+            for it in &items { if let Some(i) = &it.id { at.insert(it.sha.clone(), i.clone()); } }
+        }
         Ok(items)
     }
 
@@ -205,9 +492,10 @@ impl QuietCloud {
             if part.len() < 2 { continue }
             let Ok(r) = self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: part.to_vec() }).unwrap()), None) else { return };
             let Ok(objs) = api::decode_batch(&r.body) else { return };
-            for (sha, k, bytes) in objs {
-                if k != kind || object::object_sha(kind, &bytes) != sha { continue }
-                self.keep_on_disk(&sha, &bytes);
+            for (sha, k, stored) in objs {
+                if k != kind { continue }
+                let Ok(bytes) = self.codec.open(&sha, kind, stored.clone()) else { continue };
+                self.keep_on_disk(&sha, &stored);
                 self.cache.lock().unwrap().insert(sha, Arc::new(bytes));
             }
         }
@@ -265,13 +553,65 @@ impl QuietCloud {
     /// can't be told either (the next sync finds out, `engine::State::sending`).
     fn landed(&self, commit: &str) -> bool { self.head_seq().ok().and_then(|h| h.commit).as_deref() == Some(commit) }
 
-    /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`api::MAX_REQUEST_BYTES`], in order.
+    /// `parts`, [`UPLOAD_PARALLEL`] requests at a time (a part only once the one before it was
+    /// taken, so a dropped upload resumes much where it stopped: the next asks what's missing);
+    /// `on` told on this thread how each goes, `counted` how far its body is. The first failure
+    /// ends it, the requests under way let finish (or given up, paused); a pause between requests too.
+    fn upload_all(&self, parts: &[Vec<(&str, Kind, &[u8])>], counted: bool, on: &mut dyn FnMut(Up)) -> Result<()> {
+        let n = UPLOAD_PARALLEL.min(parts.len());
+        #[cfg(not(target_family = "wasm"))]
+        if n > 1 {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+            enum Ev { Sent(usize, u64), Done(usize, Result<()>) }
+            let (next, failed) = (&AtomicUsize::new(0), &AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::channel::<Ev>();
+            return std::thread::scope(|s| {
+                for _ in 0..n {
+                    let tx = tx.clone();
+                    s.spawn(move || loop {
+                        if failed.load(SeqCst) || self.stopped() { break }
+                        let i = next.fetch_add(1, SeqCst);
+                        let Some(p) = parts.get(i) else { break };
+                        let t = tx.clone();
+                        let tell = move |w: u64| { let _ = t.send(Ev::Sent(i, w)); };
+                        let r = self.upload(p, counted.then_some(&tell as &dyn Fn(u64)));
+                        if r.is_err() { failed.store(true, SeqCst) }
+                        if tx.send(Ev::Done(i, r)).is_err() { break }
+                    });
+                }
+                drop(tx);
+                let (mut done, mut err) = (0, None);
+                for e in rx {
+                    match e {
+                        Ev::Sent(i, w) => if err.is_none() { on(Up::Sent(i, w)) },
+                        Ev::Done(i, Ok(())) => { done += 1; if err.is_none() { on(Up::Done(i)) } }
+                        Ev::Done(_, Err(e)) => { err.get_or_insert(e); }
+                    }
+                }
+                match err {
+                    Some(e) => Err(e),
+                    None if done < parts.len() => Err(Error::Offline(super::super::PAUSED.into())),
+                    None => Ok(()),
+                }
+            });
+        }
+        let _ = n;
+        let on = std::cell::RefCell::new(on);
+        for (i, p) in parts.iter().enumerate() {
+            let tell = |w: u64| (on.borrow_mut())(Up::Sent(i, w));
+            self.upload(p, counted.then_some(&tell as &dyn Fn(u64)))?;
+            (on.borrow_mut())(Up::Done(i));
+        }
+        Ok(())
+    }
+
+    /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`UPLOAD_PART_BYTES`], in order.
     fn parts<'a>(objs: &[(&'a str, Kind, &'a [u8])]) -> Vec<Vec<(&'a str, Kind, &'a [u8])>> {
         let mut out = vec![];
         let mut part: Vec<(&str, Kind, &[u8])> = vec![];
         let mut size = 0u64;
         for &(sha, kind, bytes) in objs {
-            if !part.is_empty() && (part.len() == api::MAX_UPLOAD_OBJECTS || size + bytes.len() as u64 + 128 > api::MAX_REQUEST_BYTES) {
+            if !part.is_empty() && (part.len() == api::MAX_UPLOAD_OBJECTS || size + bytes.len() as u64 + 128 > UPLOAD_PART_BYTES) {
                 out.push(std::mem::take(&mut part));
                 size = 0;
             }
@@ -288,35 +628,88 @@ impl QuietCloud {
         {
             let inline = self.inline.lock().unwrap();
             for s in shas { if let Some(b) = inline.get(s) { got.insert(s.clone(), b.clone()); } }
+            // Fetched ahead under the stored id (an encrypted library's: sealed, opened here).
+            if let Some(a) = &self.ahead {
+                for s in shas {
+                    if got.contains_key(s) { continue }
+                    let id = self.stored_id(s);
+                    if let Some(b) = a.take(&id) && let Ok(b) = self.codec.open(&id, Kind::Blob, b) && blob_sha(&b) == *s { got.insert(s.clone(), b); }
+                }
+            }
         }
         let rest: Vec<Sha> = shas.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
-        for part in rest.chunks(api::MAX_SHAS_PER_REQUEST) {
-            let mut want: Vec<Sha> = part.to_vec();
-            while !want.is_empty() {
-                let r = self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: want.clone() }).unwrap()), None)?;
-                let objs = api::decode_batch(&r.body)?;
-                if objs.is_empty() { break }
-                for (sha, kind, bytes) in objs {
-                    if kind != Kind::Blob || blob_sha(&bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
-                    got.insert(sha, bytes);
-                }
-                want.retain(|s| !got.contains_key(s));
-            }
-            for s in want { let b = self.blob(&s)?; got.insert(s, b); }
+        // Several requests side by side (a request's answer carries at most `MAX_BATCH_BYTES`,
+        // and one at a time a phone fetched 450 MB of pictures at about 2 MB/s).
+        #[cfg(not(target_family = "wasm"))]
+        if rest.len() > 1 {
+            let n = rest.len().div_ceil(PARALLEL.min(rest.len()));
+            let parts: Vec<Result<HashMap<Sha, Vec<u8>>>> = std::thread::scope(|s| {
+                let running: Vec<_> = rest.chunks(n).map(|part| s.spawn(move || self.batch_blobs(part))).collect();
+                running.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(Error::Other("a download thread stopped".into())))).collect()
+            });
+            for p in parts { got.extend(p?) }
+            return Ok(got)
         }
+        got.extend(self.batch_blobs(&rest)?);
         Ok(got)
+    }
+
+    /// `shas` by `/v1/objects/batch`, one request after another; what didn't come is fetched one by one.
+    fn batch_blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
+        let mut got = HashMap::new();
+        for part in shas.chunks(api::MAX_SHAS_PER_REQUEST) { self.batch_into(part, &mut got)? }
+        Ok(got)
+    }
+
+    /// [`QuietCloud::batch_blobs`] for one request's worth. A request that times out or is cut
+    /// off (a slow link: a phone fetching pictures across the world at 50 KB/s never got a 16 MB
+    /// answer inside the timeout, and started the same batch over each time) is asked again as
+    /// two of half the size, down to one object a request; what came is kept.
+    fn batch_into(&self, part: &[Sha], got: &mut HashMap<Sha, Vec<u8>>) -> Result<()> {
+        let mut want: Vec<Sha> = part.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
+        // Asked for by the stored id (a sealed blob's, in an encrypted library), kept by the plaintext's.
+        let plain_of: HashMap<Sha, Sha> = want.iter().map(|s| (self.stored_id(s), s.clone())).collect();
+        while !want.is_empty() {
+            let ids: Vec<Sha> = want.iter().map(|s| self.stored_id(s)).collect();
+            let r = match self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: ids }).unwrap()), None) {
+                Ok(r) => r,
+                Err(Error::Offline(_)) if want.len() > 1 && !self.stopped() => {
+                    let (a, b) = want.split_at(want.len() / 2);
+                    self.batch_into(a, got)?;
+                    return self.batch_into(b, got)
+                }
+                Err(e) => return Err(e),
+            };
+            let objs = api::decode_batch(&r.body)?;
+            if objs.is_empty() { break }
+            for (id, kind, stored) in objs {
+                let Some(sha) = plain_of.get(&id) else { return Err(Error::Other(format!("object {id} wasn't asked for"))) };
+                let bytes = if kind == Kind::Blob { self.codec.open(&id, Kind::Blob, stored)? } else { vec![] };
+                if kind != Kind::Blob || blob_sha(&bytes) != *sha { return Err(Error::Other(format!("object {id} came back different"))) }
+                got.insert(sha.clone(), bytes);
+            }
+            want.retain(|s| !got.contains_key(s));
+        }
+        for s in want { let b = self.blob(&s)?; got.insert(s, b); }
+        Ok(())
     }
 }
 
+/// How many commits above the highest seen a new head is followed down to it (beyond, the height alone: a device long offline).
+const ANCESTRY_WALK: u64 = 256;
+
 impl SyncRemote for QuietCloud {
     fn head(&self, _branch: &str) -> Result<Option<Sha>> {
-        if let Some(h) = self.primed.lock().unwrap().take() { return Ok(h) }
-        Ok(self.head_seq()?.commit)
+        if let Some(h) = self.primed.lock().unwrap().take() { return self.check_head(h.as_deref()) }
+        let h = self.head_seq()?.commit;
+        self.check_head(h.as_deref())
     }
 
     fn changed(&self, from: &str, to: &str) -> Result<Vec<Change>> {
         let cached = self.pulled.lock().unwrap().take().filter(|(f, t, _)| f.as_deref() == Some(from) && t.as_deref() == Some(to)).map(|(_, _, l)| l);
-        let list = match cached { Some(l) => Some(l), None => self.changes_from(Some(from), Some(to))?.and_then(|c| c.changes) };
+        // An encrypted library's changes are worked out here from its two signed commits: a list
+        // the service made up would have this device remove or replace files (finding 5).
+        let list = if self.sealed() { None } else { match cached { Some(l) => Some(l), None => self.changes_from(Some(from), Some(to))?.and_then(|c| c.changes) } };
         if let Some(list) = list {
             return Ok(list.into_iter().map(|f| {
                 let status = match (&f.before, &f.sha) { (None, _) => Status::Added, (_, None) => Status::Removed, _ => Status::Modified };
@@ -340,7 +733,11 @@ impl SyncRemote for QuietCloud {
     fn blob(&self, sha: &str) -> Result<Vec<u8>> {
         if let Some(b) = self.inline.lock().unwrap().get(sha) { return Ok(b.clone()) }
         let list = self.chunked.lock().unwrap().get(sha).cloned();
-        let Some(list) = list else { return self.get(sha, Kind::Blob) };
+        let Some(list) = list else {
+            let b = self.get(&self.stored_id(sha), Kind::Blob)?;
+            if self.sealed() && blob_sha(&b) != sha { return Err(Error::Other(format!("file {sha} came back different"))) }
+            return Ok(b)
+        };
         let c = Chunks::decode(&self.meta(&list, Kind::Chunks)?)?;
         let mut out = Vec::with_capacity(c.size as usize);
         for s in &c.chunks { out.extend(self.get(s, Kind::Blob)?) }
@@ -366,9 +763,34 @@ impl SyncRemote for QuietCloud {
             let ch = self.chunked.lock().unwrap();
             shas.iter().cloned().partition(|s| ch.contains_key(s))
         };
-        let mut got = self.small_blobs(&small)?;
+        // Fetched meanwhile: waited for. Failed (or another batch): asked for again here as before.
+        let next = self.next.lock().unwrap().take();
+        let early = next.filter(|(s, _)| *s == small).and_then(|(_, rx)| rx.recv().ok()).and_then(|r| r.ok());
+        let mut got = early.unwrap_or_default();
+        let rest: Vec<Sha> = small.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
+        got.extend(self.small_blobs(&rest)?);
         for s in chunked { let b = self.blob(&s)?; got.insert(s, b); }
         Ok(got)
+    }
+
+    /// On a thread of its own, by a copy of this client (no caches; the same pause), the answer kept
+    /// for the [`blobs`](SyncRemote::blobs) that asks for these. Not in a browser (no threads there)
+    /// nor where contents come [`Ahead`]: whoever gives them fetches ahead itself.
+    fn prefetch(&self, shas: &[Sha]) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.ahead.is_none() {
+            let small: Vec<Sha> = { let ch = self.chunked.lock().unwrap(); shas.iter().filter(|s| !ch.contains_key(*s)).cloned().collect() };
+            let mut c = QuietCloud::new(self.http.clone(), self.session.clone(), &self.library).with_stop(self.stop.clone());
+            (c.codec, c.located) = (self.codec.clone(), self.located.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            // What came with `/changes` is here already (blobs takes it then).
+            let want: Vec<Sha> = { let inline = self.inline.lock().unwrap(); small.iter().filter(|s| !inline.contains_key(*s)).cloned().collect() };
+            if std::thread::Builder::new().name("quiet-prefetch".into()).spawn(move || { let _ = tx.send(c.small_blobs(&want)); }).is_ok() {
+                *self.next.lock().unwrap() = Some((small, rx));
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = shas;
     }
 
     fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
@@ -437,7 +859,7 @@ impl QuietCloud {
             match bytes {
                 Some(b) => {
                     if b.len() as u64 > api::MAX_FILE_BYTES { return Err(Error::Quota(format!("{path} is larger than 1 GB"))) }
-                    let (item, o) = object::file_objects("", b);
+                    let (item, o) = object::file_objects_in(&self.codec, "", b);
                     if let Some((s, _, _)) = o.last() { *files.entry(s.clone()).or_default() += 1 }
                     objs.extend(o);
                     root.set(path, Some(item), &fetch)?;
@@ -446,15 +868,32 @@ impl QuietCloud {
             }
         }
         let mut trees = vec![];
-        let tree = root.write(&mut trees);
+        let tree = root.write_in(&self.codec, &mut trees);
         objs.extend(trees.into_iter().map(|(s, b)| (s, Kind::Tree, b.into())));
-        let c = Commit {
-            v: object::OBJECT_VERSION, tree, parent: parent.map(Into::into),
-            device: self.session.device_id.clone(), device_name: self.session.device_name.clone(),
-            time: now(), message: message.into(), enc: "none".into(), format: api::FORMAT, app: self.session.app.clone(),
+        let (commit, cb) = match &self.codec {
+            Codec::Plain => {
+                let c = Commit {
+                    v: object::OBJECT_VERSION, tree, parent: parent.map(Into::into),
+                    device: self.session.device_id.clone(), device_name: self.session.device_name.clone(),
+                    time: now(), message: message.into(), enc: "none".into(), format: api::FORMAT, app: self.session.app.clone(),
+                };
+                let cb = c.encode();
+                (object::object_sha(Kind::Commit, &cb), cb)
+            }
+            Codec::Sealed(v) => {
+                let n = match parent { Some(p) => self.sealed_commit(p)?.n + 1, None => 1 };
+                let mut c = super::e2ee::vault::SealedCommit {
+                    v: super::e2ee::vault::COMMIT_VERSION, tree: tree.clone(), e: v.current, parent: parent.map(Into::into), n,
+                    device: self.session.device_id.clone(), device_name: self.session.device_name.clone(),
+                    time: now(), message: message.into(), format: api::FORMAT, app: self.session.app.clone(),
+                    migrated_from: None, signer: String::new(), sig: String::new(),
+                };
+                v.sign(&mut c);
+                let (id, env) = self.codec.seal(Kind::Commit, serde_json::to_vec(&c).expect("a commit encodes").into(), &[tree]);
+                self.heights.lock().unwrap().insert(id.clone(), n);
+                (id, env.into_owned())
+            }
         };
-        let cb = c.encode();
-        let commit = object::object_sha(Kind::Commit, &cb);
         *self.tried.lock().unwrap() = Some(commit.clone());
         objs.push((commit.clone(), Kind::Commit, cb.into()));
 
@@ -492,22 +931,29 @@ impl QuietCloud {
                     (end, b.len() as u64, files.get(*s).copied().unwrap_or(0))
                 }).collect::<Vec<_>>()
             };
-            let going = |marks: &[(u64, u64, u64)], w: u64| {
-                let base = at.get();
+            // A request `w` bytes into its body: the files it has passed, and its bytes.
+            let partial = |marks: &[(u64, u64, u64)], w: u64| {
                 let (mut f, mut b, mut prev) = (0, 0, 0);
                 for &(end, size, n) in marks {
                     if w >= end { f += n; b += size } else { b += size * w.saturating_sub(prev).min(end - prev) / (end - prev).max(1); break }
                     prev = end;
                 }
+                (f, b)
+            };
+            let going = |marks: &[(u64, u64, u64)], w: u64| {
+                let (base, (f, b)) = (at.get(), partial(marks, w));
                 tell(Sent { files: (base.files.0 + f, all_files), bytes: (base.bytes.0 + b, total) });
             };
             let finished = |p: &[(&str, Kind, &[u8])]| { let a = at.get(); at.set(Sent { files: (a.files.0 + up_files(p), all_files), bytes: (a.bytes.0 + len(p), total) }); tell(at.get()) };
-            for p in &parts {
-                let marks = request(p, 0);
-                let counted = |w: u64| going(&marks, w);
-                self.upload(p, sent.map(|_| &counted as &dyn Fn(u64)))?;
-                finished(p);
-            }
+            // Several requests side by side (`upload_all`): what is done, plus how far each under way has got.
+            let marks: Vec<_> = parts.iter().map(|p| request(p, 0)).collect();
+            let mut flying: HashMap<usize, u64> = HashMap::new();
+            self.upload_all(&parts, sent.is_some(), &mut |e| {
+                match e { Up::Sent(i, w) => { flying.insert(i, w); } Up::Done(i) => { flying.remove(&i); finished(&parts[i]); } }
+                let base = at.get();
+                let (f, b) = flying.iter().map(|(&i, &w)| partial(&marks[i], w)).fold((0, 0), |(f, b), (g, c)| (f + g, b + c));
+                tell(Sent { files: (base.files.0 + f, all_files), bytes: (base.bytes.0 + b, total) });
+            })?;
             let head = serde_json::to_vec(&Push { expect: expect.map(Into::into), commit: commit.clone() }).map_or(0, |v| v.len() as u64 + 1);
             let marks = request(&last, head);
             let counted = |w: u64| going(&marks, w);
@@ -520,8 +966,12 @@ impl QuietCloud {
         }
         // What this device just wrote it needn't fetch back next time (each sync has its own client).
         for (sha, kind, bytes) in objs {
-            if kind != Kind::Blob { self.keep_on_disk(&sha, &bytes); self.cache.lock().unwrap().insert(sha, Arc::new(bytes.into_owned())); }
+            if kind == Kind::Blob { continue }
+            self.keep_on_disk(&sha, &bytes);
+            if let Ok(plain) = self.codec.open(&sha, kind, bytes.into_owned()) { self.cache.lock().unwrap().insert(sha, Arc::new(plain)); }
         }
+        // This device's own commit is as high as it has seen now.
+        if let Some(n) = self.heights.lock().unwrap().get(&commit).copied() { *self.floor.lock().unwrap() = Some((n, commit.clone())); }
         Ok(commit)
     }
 }

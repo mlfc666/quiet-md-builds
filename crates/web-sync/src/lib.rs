@@ -3,7 +3,8 @@
 //! editor so the engine keeps its blocking shape. HTTP is the worker's
 //! synchronous XMLHttpRequest to the page's own origin, which carries the
 //! session cookie (`fetch` can't be waited on without SharedArrayBuffer and
-//! cross-origin isolation); the folders are kept in memory (`fdl_core::vfs`)
+//! cross-origin isolation), or across origins to a server of the person's
+//! own with a bearer token (docs/design/cloud-self-host.md §1.3); the folders are kept in memory (`fdl_core::vfs`)
 //! and, by the script, in the origin private file system. [`core`] is the
 //! logic; the rest is the binding the script calls.
 
@@ -25,7 +26,7 @@ mod bind {
     use wasm_bindgen::prelude::*;
 
     fn err(e: &Error) -> Value {
-        let kind = match e { Error::Offline(_) => "offline", Error::Auth(_) => "auth", Error::NotFound(_) => "not_found", Error::Quota(_) => "quota", Error::Upgrade => "upgrade", Error::RateLimited { .. } => "rate_limited", _ => "other" };
+        let kind = match e { Error::Offline(_) => "offline", Error::Auth(_) => "auth", Error::NotFound(_) => "not_found", Error::Quota(_) => "quota", Error::Upgrade => "upgrade", Error::RateLimited { .. } => "rate_limited", Error::Locked(_) => "locked", _ => "other" };
         json!({ "error": { "kind": kind, "message": e.to_string() } })
     }
 
@@ -79,32 +80,80 @@ mod bind {
     #[wasm_bindgen]
     pub fn seed_dir(path: &str) { vfs::unjournaled(|| { let _ = vfs::create_dir_all(path); }) }
 
+    /// What IndexedDB kept of this browser's end-to-end keys (`account` → the secret, opened by the
+    /// script with its key WebCrypto won't export), before the first sync reads them.
+    #[wasm_bindgen]
+    pub fn keychain_seed(account: &str, value: &str) { fdl_core::remote::cloud::local::web_keychain_seed(account, value) }
+
+    /// Each change to those keys goes to the script's `quietKeep(account, value | null)`, which seals and keeps it.
+    fn keep_keys() {
+        fdl_core::remote::cloud::local::set_web_keychain(Box::new(|account, value| {
+            let Some(f) = Reflect::get(&js_sys::global(), &"quietKeep".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return };
+            let _ = f.call2(&JsValue::NULL, &account.into(), &value.map(JsValue::from).unwrap_or(JsValue::NULL));
+        }));
+    }
+
     /// Where libraries open, in memory and in OPFS: `/Cloud/Notes` (shown as `Notes`).
     const ROOT: &str = "/Cloud";
 
     #[wasm_bindgen]
-    pub struct QuietSync { w: Worker }
+    /// `requester`: the browser's id and this tab's mark, its requests' `Quiet-Device`.
+    pub struct QuietSync { w: Worker, requester: String }
 
     #[wasm_bindgen]
     impl QuietSync {
-        /// `base`: the page's origin (its `/v1` reaches the service with the session cookie);
-        /// `device`: this browser's name in commits (`Chrome on macOS`); `tab`: this tab's own mark,
-        /// added to the browser's id in its requests and its live feeds, so that another tab of the
-        /// same browser hears of this one's commits (the service echoes nothing to the device that
-        /// made one).
+        /// `origin`: the page's origin (its `/v1` reaches Quiet's service with the session cookie),
+        /// unless a server of the person's own is connected (`connect`): then that server, across
+        /// origins, with the token kept here; `device`: this browser's name in commits (`Chrome on
+        /// macOS`); `tab`: this tab's own mark, added to the browser's id in its requests and its live
+        /// feeds, so that another tab of the same browser hears of this one's commits (the service
+        /// echoes nothing to the device that made one).
         #[wasm_bindgen(constructor)]
-        pub fn new(base: &str, device: &str, tab: &str) -> Result<QuietSync, JsValue> {
+        pub fn new(origin: &str, device: &str, tab: &str) -> Result<QuietSync, JsValue> {
             console_panics();
             vfs::set_loader(load);
+            keep_keys();
             let data = fdl_core::store::local_data_dir();
+            let base = super::core::server_base(&data, origin);
+            let base = base.as_str();
             // Noted from here on: this browser's id, made once, goes into OPFS with the rest (and
             // so is the same after a reload, until signing out clears the copies).
             vfs::journal(true);
             let id = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: String::new() }), device).map_err(|e| JsValue::from_str(&e.to_string()))?.device.id;
-            let w = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: format!("{id}-{tab}") }), device).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            Ok(QuietSync { w })
+            let requester = format!("{id}-{tab}");
+            let w = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: requester.clone() }), device).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(QuietSync { w, requester })
         }
 
+        /// Where the worker syncs: the page's origin, or a server of the person's own.
+        #[wasm_bindgen(getter)]
+        pub fn base(&self) -> String { self.w.home.base.clone() }
+        /// A server of the person's own is connected (cloud-self-host.md §1.3).
+        #[wasm_bindgen(getter)]
+        pub fn own(&self) -> bool { fdl_core::remote::cloud::local::selected(&self.w.home.data).is_some() }
+        /// The session's token on a server of one's own (the live feed offers it as a subprotocol,
+        /// the page sends it with its own calls); none for Quiet's service, whose cookie the browser keeps.
+        #[wasm_bindgen(getter)]
+        pub fn token(&self) -> Option<String> { if self.own() { self.w.home.token() } else { None } }
+
+        /// Connects this browser to a server of the person's own with a connection link: `{base}` or
+        /// `{error}`. Not over an account's copies (signed in, or a session that ended with them
+        /// here): those go first, by signing out.
+        pub fn connect(&self, link: &str) -> String {
+            if self.had_account() { return json!({ "error": { "kind": "signed_in", "message": "sign out first" } }).to_string() }
+            // Listed on the server (已连接的设备) by this browser's name, as in its commits.
+            fdl_core::store::set_device_name(&self.w.device.name);
+            match super::core::connect(&self.w.home.data, Arc::new(Xhr { device: String::new() }), link) { Ok(base) => json!({ "base": base }).to_string(), Err(e) => err(&e).to_string() }
+        }
+
+        /// The protocol this engine speaks (`api::PROTOCOL`): the live feed's `?protocol=`, as a
+        /// browser's WebSocket can't send the header; an encrypted library's feed needs 3.
+        #[wasm_bindgen(getter)]
+        pub fn protocol(&self) -> u32 { fdl_core::remote::cloud::api::PROTOCOL }
+        /// This browser holds device keys: false again once another device removed it (the
+        /// engine let them go), and the script asks `keys` to ask to be let in again.
+        #[wasm_bindgen(getter)]
+        pub fn has_keys(&self) -> bool { self.w.home.device_keys().is_some() }
         #[wasm_bindgen(getter)]
         pub fn device_id(&self) -> String { self.w.device.id.clone() }
         #[wasm_bindgen(getter)]
@@ -135,6 +184,36 @@ mod bind {
         pub fn open(&mut self, library: &str) -> String {
             let Ok(lib) = serde_json::from_str(library) else { return json!({ "error": { "kind": "other", "message": "bad library" } }).to_string() };
             match self.w.open(&lib) { Ok(o) => json!({ "opened": o }).to_string(), Err(e) => err(&e).to_string() }
+        }
+
+        /// The page renamed library `id`'s folder to `to`, named `name` (`Worker::rename`; the
+        /// service told, or asked again later): `{from, to}` or `{error}`. The script moves the
+        /// copy in OPFS (`files_under`, `dirs_under`).
+        pub fn rename(&mut self, id: &str, to: &str, name: &str) -> String {
+            match self.w.rename(id, Some(PathBuf::from(to)), name) {
+                Ok((from, to)) => { let _ = self.w.tell_name(id, name); json!({ "from": from, "to": to }).to_string() }
+                Err(e) => err(&e).to_string(),
+            }
+        }
+        /// The account's libraries (JSON as `/v1/libraries` lists them): folders here of those renamed
+        /// elsewhere follow (`Worker::follow_names`). `[{id, from, to}]`.
+        pub fn follow_names(&mut self, libraries: &str) -> String {
+            let libs: Vec<fdl_core::remote::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
+            let moves: Vec<Value> = self.w.follow_names(&libs).into_iter().map(|(id, from, to)| json!({ "id": id, "from": from, "to": to })).collect();
+            Value::Array(moves).to_string()
+        }
+        /// Every file under `dir` here, the ones left in OPFS too.
+        pub fn files_under(&self, dir: &str) -> Array { files_under(Path::new(dir)).into_iter().map(|p| JsValue::from(p.to_string_lossy().as_ref())).collect() }
+        /// The folders under `dir` with nothing in them (made in OPFS too, as they are here).
+        pub fn dirs_under(&self, dir: &str) -> Array {
+            fn walk(d: &Path, out: &Array) {
+                let mut any = false;
+                for e in vfs::read_dir(d).into_iter().flatten().flatten() { any = true; let p = e.path(); if p.fs_is_dir() { walk(&p, out) } }
+                if !any { out.push(&JsValue::from(d.to_string_lossy().as_ref())); }
+            }
+            let out = Array::new();
+            walk(Path::new(dir), &out);
+            out
         }
 
         pub fn close(&mut self, id: &str) -> String { match self.w.close(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
@@ -169,6 +248,18 @@ mod bind {
 
         pub fn ack(&mut self, ver: f64) { self.w.ack(ver as u64) }
 
+        /// A first download's next files, for the script to fetch side by side before the next step
+        /// (`Worker::ahead`): `{url, headers: [[name, value]], groups: [[sha]]}` (no groups: nothing
+        /// to fetch ahead) or `{error}`. Each answer goes to `take_ahead`.
+        pub fn ahead(&self, id: &str, room: f64) -> String {
+            match self.w.ahead(id, room as u64) {
+                Ok(mut a) => { if !a.groups.is_empty() { a.headers.push(("Quiet-Device".into(), self.requester.clone())) } serde_json::to_string(&a).expect("encodes") }
+                Err(e) => err(&e).to_string(),
+            }
+        }
+        /// An answer of a request `ahead` asked for, kept for the next step: how many files came (-1: a bad answer).
+        pub fn take_ahead(&self, body: &[u8]) -> i32 { self.w.home.ahead.keep(body).map_or(-1, |n| n as i32) }
+
         /// `{state, retry_in, signed_out, changed, more}`. A first download stops after about `budget` ms
         /// (`more`: keep what came, then sync again); meanwhile `progress(state)` hears how it goes,
         /// ten times a second at most (JSON, as `states()` has it).
@@ -182,6 +273,20 @@ mod bind {
                 let _ = progress.call1(&JsValue::NULL, &serde_json::to_string(s).expect("encodes").into());
             };
             serde_json::to_string(&self.w.sync(id, edit, budget.map(|b| b as u64), &on)).expect("encodes")
+        }
+
+        /// Where this browser stands on end-to-end encryption (`Worker::keys`): `{state: off | ready |
+        /// asking, pairing, digits}` or `{error}`; asking, the script calls `ask_step` every few seconds.
+        pub fn keys(&mut self) -> String { match self.w.keys() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
+        pub fn ask_step(&mut self) -> String { match self.w.ask_step() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
+        pub fn stop_asking(&mut self) { self.w.stop_asking() }
+        /// 用恢复码找回: the words, or the recovery password. As `keys`.
+        pub fn recover(&mut self, text: &str, password: bool) -> String { match self.w.recover(text, password) { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
+        /// Let in: the encrypted libraries that waited for it open (`Worker::open_waiting`), with the
+        /// account's list as `account` has it. `[opened]`.
+        pub fn open_waiting(&mut self, libraries: &str) -> String {
+            let libs: Vec<fdl_core::remote::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
+            serde_json::to_string(&self.w.open_waiting(&libs)).expect("encodes")
         }
 
         pub fn states(&self) -> String { serde_json::to_string(&self.w.states).expect("encodes") }

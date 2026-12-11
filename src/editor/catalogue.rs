@@ -1,7 +1,7 @@
 //! 文档目录: the heading outline at the top left of the page (or the top right:
 //! 外观 › 文档大纲, #518), and the page margins that make room for it.
 
-use super::core::TITLE;
+use super::core::{SectionPlace, TITLE};
 use super::render::{TOP, flattens, visible_with_gaps};
 use super::view::{Editor, EditorEvent};
 use crate::model::*;
@@ -11,6 +11,7 @@ use gpui::{prelude::FluentBuilder, *};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use crate::design::Pointer;
 
 /// PAGE_MAIN_PADDING: the page's minimum side margin.
 const PAD: f32 = 66.;
@@ -52,7 +53,7 @@ pub enum CatMode {
     Pinned(f32),
     /// Only the 展开目录 button.
     Unpinned,
-    /// The margin can't hold the opened list: it floats over the text as a glass panel (飞书's narrow outline).
+    /// The margin can't hold the opened list: it floats over the text as an opaque panel (飞书's narrow outline).
     Forced,
 }
 
@@ -69,10 +70,11 @@ pub struct PageLayout {
 }
 
 /// `cat`: the outline's measured width, `None` when there's none to show.
-/// A centred column never moves for the outline: the outline sits in the
-/// left margin when it fits there and floats over the text otherwise. A
-/// full-width column (no `max`) narrows for it while it stays readable.
-/// `right`: the outline's margin is the right one.
+/// An open outline takes its side of the pane and a centred column moves over,
+/// centred in what is left (ChatGPT's way, #650), narrowing to no less than
+/// `EDITOR_MIN`; a full-width column (no `max`) narrows for it. Where that
+/// leaves too little, the outline floats over the text instead.
+/// `right`: the outline's side is the right one.
 pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool, right: bool) -> PageLayout {
     // A phone (iOS, narrow pane): the text takes the width, with the system's
     // usual side margin. The outline opens from the top bar's button instead, floating over the text.
@@ -88,13 +90,20 @@ pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool, rig
     if !pinned {
         return centered(CatMode::Unpinned);
     }
-    let c = centered(CatMode::Pinned(w));
     match max {
         None if o - w - GAP - PAD >= EDITOR_MIN => {
             let (ml, mr) = if right { (PAD, w + GAP) } else { (w + GAP, PAD) };
             PageLayout { ml, mr, content: o - w - GAP - PAD, cat: CatMode::Pinned(w), right }
         }
-        Some(_) if c.ml >= w + GAP => c,
+        // what is left starts PAD short of GAP past the outline: the column's own margin makes up the rest
+        Some(max) if o - (w + GAP - PAD) - 2. * PAD >= max.min(EDITOR_MIN) => {
+            let start = w + GAP - PAD;
+            let room = o - start;
+            let content = max.min(room - 2. * PAD);
+            let near = start + (room - content) / 2.;
+            let (ml, mr) = if right { (o - near - content, near) } else { (near, o - near - content) };
+            PageLayout { ml, mr, content, cat: CatMode::Pinned(w), right }
+        }
         _ => centered(CatMode::Forced),
     }
 }
@@ -209,6 +218,17 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
     out
 }
 
+/// A heading held in the outline (#582): moved past a few points it is dragged, and
+/// drops before a row (its top or the bottom of the one above), or inside one (its
+/// middle) as its last subsection.
+#[derive(Clone)]
+pub struct CatDrag {
+    id: BlockId,
+    from: Point<Pixels>,
+    started: bool,
+    drop: Option<(BlockId, SectionPlace)>,
+}
+
 thread_local! {
     /// Last pane size any editor was laid out at, so a newly opened document
     /// gets its margins right on the first frame.
@@ -249,6 +269,8 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         line_select: false,
         highlight: None,
         found: vec![],
+        spelling: vec![],
+        comments: vec![],
         eq_counter: 0,
         button_edit: None,
         scroll: None,
@@ -308,7 +330,7 @@ fn rich_cut(e: &CatEntry, rich: &RichText, strong: bool, avail: f32, window: &mu
 impl Editor {
     /// The text column's max width: a theme sets 标准 (max-width); 较宽 / 全宽 stay.
     pub(super) fn column_max(&self) -> Option<f32> {
-        match self.page_width {
+        match self.page_width.unwrap_or_else(crate::settings::page_width) {
             crate::store::PageWidth::Standard => Some(crate::editor_theme::style().num("page.width")),
             w => w.max(),
         }
@@ -358,12 +380,15 @@ impl Editor {
         if self.cat_width.0 != Some(key) {
             self.cat_width = (Some(key), self.measure_catalogue(window));
         }
-        let o = f32::from(self.pane_size().width);
+        // 评论's column takes its room from the right of the page first.
+        let column = if self.comment_column() { super::comments::COLUMN } else { 0. };
+        let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let p = crate::settings::prefs();
         let shown = !p.hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
-        self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right);
+        self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
+        self.layout.mr += column;
     }
 
     /// The outline's width with every row whole (semibold, as the current row
@@ -466,6 +491,9 @@ impl Editor {
     pub(super) fn set_cat_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
 
         self.cat_pinned = pinned;
+        // The pointer is on the button: the block it last hovered loses its handle, which would
+        // otherwise sit on the panel that now opens over it.
+        self.hover = None;
         cx.emit(EditorEvent::Catalogue(pinned));
         cx.notify();
     }
@@ -496,6 +524,7 @@ impl Editor {
 
     pub(super) fn render_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.layout.cat;
+        self.cat_rect.set(None);
         if mode == CatMode::None {
             return None;
         }
@@ -547,7 +576,15 @@ impl Editor {
                 .when(list_w.is_none(), |d| d.w(px(42.)).h(px(PIN_H)).pt_0())
                 // Glass over the text: the popover's face, translucent, with its ring and drop, so
                 // the list reads as a layer above the page, not as text over text.
-                .when(floating, |d| d.bg(crate::design::alpha(crate::design::color::popover(), 0.95)).rounded(px(crate::design::R)).shadow(crate::design::shadow::popover()))
+                // Opaque (飞书's): text showing through at 5% read as text over text in the dark.
+                // The ring at least one device pixel, which 0.5pt is not on a 1x screen.
+                .when(floating, |d| {
+                    let mut sh = crate::design::shadow::popover();
+                    if let Some(r) = sh.first_mut() { r.spread_radius = r.spread_radius.max(px(1. / window.scale_factor())); }
+                    let rect = self.cat_rect.clone();
+                    d.bg(crate::design::color::popover()).rounded(px(crate::design::R)).shadow(sh)
+                        .child(canvas(move |b, _, _| rect.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(!compact, |d| d.child(pin))
                 .when(compact, |d| d.pt(px(8.)).bg(Theme::bg_body()).shadow(crate::design::shadow::popover()))
@@ -605,6 +642,7 @@ impl Editor {
                 self.cat_scroll.scroll_to_item(ix, ScrollStrategy::Top);
             }
         }
+        self.cat_rows = rows.iter().map(|(e, _)| (e.id, e.level)).collect();
         let collapsed = self.cat_collapsed.clone();
         let mut style = window.text_style();
         style.font_family = theme::ui_family().into();
@@ -641,10 +679,12 @@ impl Editor {
                         }
                     };
                     let color = if on { Theme::text() } else { Theme::text_caption() };
-                    let (id, ent, ent2) = (e.id, entity.clone(), entity.clone());
+                    let (id, ent, ent2, ent3) = (e.id, entity.clone(), entity.clone(), entity.clone());
                     let group = SharedString::from(format!("cat-row-{ix}"));
                     let row = div()
                         .id(("cat-row", ix))
+                        .relative()
+                        .children(crate::devtools::anchor_probe("").and_then(|_| crate::devtools::anchor_probe(format!("cat {}", e.text))))
                         .group(group.clone())
                         .w(px(text_w))
                         .h(px(ROW_H))
@@ -652,7 +692,7 @@ impl Editor {
                         .when(touch, |d| d.items_center())
                         .pl(px(indent))
                         .flex()
-                        .cursor_default()
+                        .cursor_control()
                         .child(
                             div()
                                 .id(("cat-fold", ix))
@@ -721,7 +761,15 @@ impl Editor {
                                     }
                                 }),
                         )
-                        .on_click(move |_, _, cx| ent.update(cx, |ed, cx| ed.jump_to_heading(id, cx)));
+                        // Held, a heading can be dragged to another place in the outline.
+                        .when(!touch && !title, |d| d.on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                            let from = ev.position;
+                            ent3.update(cx, |ed, _| ed.cat_drag = Some(CatDrag { id, from, started: false, drop: None }));
+                        }))
+                        .on_click(move |_, _, cx| ent.update(cx, |ed, cx| {
+                            // A drag let go on its own row isn't a click.
+                            if !ed.cat_drag.as_ref().is_some_and(|d| d.started) { ed.jump_to_heading(id, cx) }
+                        }));
                     if !touch && full_w > avail { row.tip_label(e.text.to_string(), if right { TipSide::Below } else { TipSide::Right }) } else { row }
                 })
                 .collect()
@@ -734,13 +782,90 @@ impl Editor {
         .pb(px(if scrolls { 44. } else { 22. }));
         // A list that scrolls keeps the wheel: the page under it stays put.
         let handle = self.cat_scroll.0.borrow().base_handle.clone();
-        div().relative().w(px(width)).when(scrolls, |d| d.on_scroll(|_, _, cx| cx.stop_propagation())).child(list).child(self.cat_bar.render(&handle)).into_any_element()
+        let top = self.cat_list_top.clone();
+        let mark = self.cat_drop_mark(width);
+        let dragging = self.cat_drag.as_ref().is_some_and(|d| d.started);
+        div().id("cat-list-box").relative().w(px(width)).when(scrolls, |d| d.on_scroll(|_, _, cx| cx.stop_propagation()))
+            .child(canvas(move |b, _, _| top.set(b.top()), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .child(list).child(self.cat_bar.render(&handle))
+            .children(mark)
+            .when(dragging, |d| d.cursor(CursorStyle::ClosedHand))
+            .on_mouse_move(cx.listener(|ed, ev: &MouseMoveEvent, _, cx| ed.cat_drag_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|ed, _, window, cx| ed.cat_drag_end(window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|ed, _, _, cx| { ed.cat_drag = None; cx.notify() }))
+            .on_hover(cx.listener(|ed, h: &bool, _, cx| {
+                // Out of the outline, nowhere to drop.
+                if !*h && let Some(d) = &mut ed.cat_drag { d.drop = None; cx.notify() }
+            }))
+            .into_any_element()
+    }
+
+    /// The drop under the pointer at `at`, against the rows as drawn.
+    fn cat_drop_at(&self, id: BlockId, at: Point<Pixels>) -> Option<(BlockId, SectionPlace)> {
+        let off = self.cat_scroll.0.borrow().base_handle.offset().y;
+        let y = f32::from(at.y - self.cat_list_top.get() - off);
+        if y < 0. { return None; }
+        let ix = (y / ROW_H) as usize;
+        let f = y / ROW_H - ix as f32;
+        let rows = &self.cat_rows;
+        let &(row, _) = rows.get(ix)?;
+        let (target, place) = if f < 0.3 {
+            (row, SectionPlace::Before)
+        } else if f > 0.7 {
+            match rows.get(ix + 1) { Some(&(next, _)) => (next, SectionPlace::Before), None => (row, SectionPlace::After) }
+        } else {
+            (row, SectionPlace::Inside)
+        };
+        let section = self.core.section_ids(id);
+        (target != TITLE && !section.contains(&target)).then_some((target, place))
+    }
+
+    fn cat_drag_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
+        let Some(d) = &self.cat_drag else { return };
+        if !pressed { self.cat_drag = None; cx.notify(); return; }
+        let started = d.started || f32::from(at.x - d.from.x).hypot(f32::from(at.y - d.from.y)) > 4.;
+        if !started { return; }
+        let drop = self.cat_drop_at(d.id, at);
+        if let Some(d) = &mut self.cat_drag && (!d.started || d.drop != drop) {
+            d.started = true;
+            d.drop = drop;
+            cx.notify();
+        }
+    }
+
+    fn cat_drag_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.cat_drag.take() else { return };
+        if let (true, Some((target, place))) = (d.started, d.drop)
+            && self.core.move_section(d.id, target, place)
+        {
+            self.changed(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Where the dragged heading would go: a 2pt line between rows at the target's indent,
+    /// or the row it would go inside tinted.
+    fn cat_drop_mark(&self, width: f32) -> Option<Div> {
+        let (target, place) = self.cat_drag.as_ref().filter(|d| d.started)?.drop?;
+        let ix = self.cat_rows.iter().position(|r| r.0 == target)?;
+        let level = self.cat_rows[ix].1;
+        let off = f32::from(self.cat_scroll.0.borrow().base_handle.offset().y);
+        let left = INDENT * (level - 1) as f32 + 16.;
+        let row_top = ix as f32 * ROW_H + off;
+        Some(match place {
+            SectionPlace::Inside => div().absolute().left(px(left - 4.)).w(px(width - left - 8.)).top(px(row_top - 4.)).h(px(30.))
+                .rounded(px(4.)).bg(Theme::primary().opacity(0.12)),
+            _ => {
+                let y = if place == SectionPlace::Before { row_top } else { row_top + ROW_H } - 5.;
+                div().absolute().left(px(left)).w(px(width - left - 8.)).top(px(y)).h(px(2.)).rounded(px(1.)).bg(Theme::primary())
+            }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CAT_MIN, CatMode, PageLayout, UNFOLD, cat_width, entries, page_layout};
+    use super::{CAT_MIN, CatMode, EDITOR_MIN, GAP, PAD, UNFOLD, cat_width, entries, page_layout};
     use crate::model::*;
 
     #[test]
@@ -799,49 +924,52 @@ mod tests {
         assert!(rows[0].rich.is_none());
     }
 
+    /// #650: an open outline takes its side, and the column is centred in what is left.
     #[test]
-    fn outline_fits_in_the_margin_without_moving_the_text() {
-        // 标准 (820) in a wide pane: the margin holds a short outline, the column stays centred.
+    fn the_column_is_centred_beside_the_outline() {
         let l = page_layout(1380., Some(820.), Some(140.), true, false);
-        assert_eq!((l.ml, l.mr, l.cat), (280., 280., CatMode::Pinned(140.)));
-        assert_eq!(page_layout(1380., Some(820.), Some(140.), false, false).ml, l.ml);
-        // a long outline in the same pane floats instead of pushing the column
-        let l = page_layout(1380., Some(820.), Some(236.5), true, false);
-        assert_eq!((l.ml, l.mr, l.cat), (280., 280., CatMode::Forced));
-    }
-
-    #[test]
-    fn narrow_panes_float_the_outline() {
-        for o in [500., 800., 1000., 1150.] {
-            let l = page_layout(o, Some(820.), Some(140.), true, false);
-            assert_eq!(l.cat, CatMode::Forced, "{o}");
-            assert_eq!(l, page_layout(o, Some(820.), Some(140.), false, false).with_cat(CatMode::Forced));
-        }
+        let start = 140. + GAP - PAD;
+        assert_eq!((l.ml - start, l.mr, l.content, l.cat), (l.mr, (1380. - start - 820.) / 2., 820., CatMode::Pinned(140.)));
+        assert!(l.ml >= 140. + GAP);
+        // folded, the column is centred in the whole pane
+        let f = page_layout(1380., Some(820.), Some(140.), false, false);
+        assert_eq!((f.ml, f.mr), (280., 280.));
+        // too little room beside it: the column narrows, never below EDITOR_MIN, then the outline floats
+        let n = page_layout(900., Some(820.), Some(140.), true, false);
+        assert_eq!((n.cat, n.mr), (CatMode::Pinned(140.), PAD));
+        assert!(n.content < 820. && n.content >= EDITOR_MIN && n.ml >= 140. + GAP);
+        for o in [500., 700., 770.] { assert_eq!(page_layout(o, Some(820.), Some(140.), true, false).cat, CatMode::Forced, "{o}"); }
     }
 
     #[test]
     fn the_column_never_jumps_while_resizing() {
-        // A centred column's margins follow the pane alone, whatever the outline does.
-        let mut o = 400.;
-        while o < 2400. {
-            for w in [CAT_MIN, 180., UNFOLD] {
-                let (a, b) = (page_layout(o, Some(820.), Some(w), true, false), page_layout(o, Some(820.), None, true, false));
-                assert_eq!((a.ml, a.mr), (b.ml, b.mr));
+        // The margins follow the pane smoothly, the outline open or not; only floating the outline
+        // (too narrow beside it) lets the column back to the whole pane.
+        for w in [CAT_MIN, 180., UNFOLD] {
+            for pinned in [false, true] {
+                let mut o = 400.;
+                let mut last = page_layout(o, Some(820.), Some(w), pinned, false);
+                while o < 2400. {
+                    o += 0.5;
+                    let l = page_layout(o, Some(820.), Some(w), pinned, false);
+                    if l.cat == last.cat { assert!((l.ml - last.ml).abs() <= 0.5 && (l.mr - last.mr).abs() <= 0.5, "{w} {o}: {last:?} → {l:?}"); }
+                    last = l;
+                }
             }
-            o += 0.5;
         }
     }
 
     #[test]
     fn scaled_displays_centre_the_column_with_a_fixed_outline() {
         // Windows at 125% / 150% / 175%: panes of fractional logical width. The column stays
-        // centred and the outline keeps its own width, whatever share of the window that is.
+        // centred (beside the outline) and the outline keeps its own width, whatever share of the window that is.
         for scale in [1.25f32, 1.5, 1.75] {
             for phys in [1366., 1600., 1920., 2560., 3840.] {
                 let o = phys / scale - 280.;
                 for (max, w) in [(820., 140.), (1020., 236.5)] {
                     let l = page_layout(o, Some(max), Some(w), true, false);
-                    assert!((l.ml - l.mr).abs() < 1e-3, "{scale} {phys}: {l:?}");
+                    let start = if matches!(l.cat, CatMode::Pinned(_)) { w + GAP - PAD } else { 0. };
+                    assert!((l.ml - start - l.mr).abs() < 1e-3, "{scale} {phys}: {l:?}");
                     assert!(matches!(l.cat, CatMode::Pinned(x) if x == w) || l.cat == CatMode::Forced, "{scale} {phys}: {l:?}");
                 }
             }
@@ -869,10 +997,7 @@ mod tests {
         let l = page_layout(1200., None, Some(160.), true, true);
         assert_eq!((l.ml, l.mr, l.content, l.cat), (66., 212., 922., CatMode::Pinned(160.)));
         let (a, b) = (page_layout(1380., Some(820.), Some(140.), true, true), page_layout(1380., Some(820.), Some(140.), true, false));
-        assert_eq!((a.ml, a.mr, a.cat, a.right), (b.ml, b.mr, b.cat, true));
+        assert_eq!((a.ml, a.mr, a.content, a.cat, a.right), (b.mr, b.ml, b.content, b.cat, true));
     }
 
-    impl PageLayout {
-        fn with_cat(self, cat: CatMode) -> Self { PageLayout { cat, ..self } }
-    }
 }

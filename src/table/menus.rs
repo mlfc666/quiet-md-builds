@@ -75,7 +75,7 @@ pub(crate) fn inline_header(v: &TableView, t: &Table, view: &View, cx: &Context<
             div().id("tb-in-name").max_w(px(260.)).h(px(28.)).flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).child(ui_text(name))
                 .when(own, |d| d.cursor_text().on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| if ev.click_count() >= 2 { v.begin_rename(Rename::Table(tid), window, cx); })))
                 .into_any_element() })
-        .when(own && !renaming, |d| d.child(div().id("tb-in-rename").flex_none().size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().cursor_default()
+        .when(own && !renaming, |d| d.child(div().id("tb-in-rename").flex_none().size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().cursor_control()
             .invisible().group_hover("tb-in-name", |s| s.visible()).hover(|s| s.bg(Theme::fill_hover()))
             .child(icon("pen-line", 14., Theme::text_caption())).tip_above(crate::settings::text("重命名"), None)
             .on_click(cx.listener(move |v, _, window, cx| v.begin_rename(Rename::Table(tid), window, cx)))));
@@ -122,17 +122,54 @@ pub(crate) fn find_bar(v: &TableView, cx: &Context<TableView>) -> Option<AnyElem
         .child(mini_btn("tb-find-close", "x").on_click(cx.listener(|v, _, window, cx| v.close_find(window, cx))))).into_any_element())
 }
 
-/// Rows are ticked: how many, and what can be done with them.
-pub(crate) fn selection_bar(v: &TableView, _t: &Table, cx: &Context<TableView>) -> Option<AnyElement> {
+/// Rows are ticked: how many, and what can be done with them. In an agent's panel also cells or
+/// columns picked, with 问 Codex at the right end (`crate::agent_panel`; the desktop has none).
+pub(crate) fn selection_bar(v: &TableView, t: &Table, cx: &Context<TableView>) -> Option<AnyElement> {
     let n = v.rows_sel.len();
-    if n == 0 { return None; }
+    let agent = crate::agent_panel::available();
+    let ask = || crate::agent_panel::ask_button("tb-sel-ask", crate::agent_panel::host_name()).on_click(cx.listener(|v, _, _, cx| if let Some(p) = ask_pick(v, cx) { cx.emit(TableEvent::Ask(p)); }));
+    let sep = || div().w(px(1.)).h(px(16.)).bg(Theme::line_divider());
+    if n == 0 {
+        if !agent { return None; }
+        // cells or columns picked: what they are, and 问 Codex
+        let what = if !v.col_sel.is_empty() { let k = v.col_sel.len(); crate::localized_count!(k, "已选 {k} 列", "{k} column selected", "{k} columns selected") } else {
+            let k = t.view(v.view).map_or(0, |view| v.sel_cells(t, &v.cols(t, view)).iter().map(Vec::len).sum::<usize>());
+            if k < 2 { return None; }
+            crate::localized_count!(k, "已选 {k} 个单元格", "{k} cell selected", "{k} cells selected")
+        };
+        return Some(div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(crate::agent_panel::table_ask_bar("tb-cellbar", what, ask())).into_any_element());
+    }
     let btn = |id: &'static str, glyph: &'static str, text: &str, danger: bool| ghost_btn(id, glyph, label(text)).variant(if danger { crate::design::ButtonVariant::Destructive } else { crate::design::ButtonVariant::Ghost });
     Some(div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(crate::design::Popover::new("tb-selbar").occlude().h(px(44.)).px(px(12.)).flex().items_center().gap(px(8.))
         .child(div().text_color(Theme::text()).child(crate::localized_count!(n, "已选 {n} 条记录", "{n} record selected", "{n} records selected")))
-        .child(div().w(px(1.)).h(px(16.)).bg(Theme::line_divider()))
+        .child(sep())
         .child(btn("tb-sel-dup", "copy", "创建副本", false).on_click(cx.listener(|v, _, _, cx| { let (tid, ids) = (v.table, v.rows_sel.iter().copied().collect::<Vec<_>>()); v.edit(cx, |d| d.duplicate_records(tid, &ids)); })))
         .child(btn("tb-sel-del", "bin", "删除", true).on_click(cx.listener(|v, _, window, cx| delete_rows(v, window, cx))))
-        .child(btn("tb-sel-none", "x", "取消选择", false).on_click(cx.listener(|v, _, _, cx| { v.rows_sel.clear(); cx.notify(); })))).into_any_element())
+        .child(btn("tb-sel-none", "x", "取消选择", false).on_click(cx.listener(|v, _, _, cx| { v.rows_sel.clear(); cx.notify(); })))
+        .when(agent, |d| d.child(sep()).child(ask()))).into_any_element())
+}
+
+/// The selection as 问 Codex quotes it (`agent_panel::TablePick`): ticked rows with the columns in
+/// sight, else the columns picked down every row of the view, else the cell range.
+pub(crate) fn ask_pick(v: &TableView, cx: &App) -> Option<crate::agent_panel::TablePick> {
+    let st = v.state.read(cx);
+    let base = &st.doc.base;
+    let t = base.table(v.table)?;
+    let view = t.view(v.view)?;
+    let cols = v.cols(t, view);
+    let show = |r: RecId, f: FieldId| t.record(r).zip(t.field(f)).map(|(r, f)| field::display_in(base, f, r.get(f.id))).unwrap_or_default();
+    let name = |f: &FieldId| t.field(*f).map(|f| f.name.clone()).unwrap_or_default();
+    let in_view = || v.result.records.iter().map(|i| t.records[*i].id);
+    let (fields, rows): (Vec<FieldId>, Vec<RecId>) = if !v.rows_sel.is_empty() {
+        (cols.ids.clone(), in_view().filter(|r| v.rows_sel.contains(r)).collect())
+    } else if !v.col_sel.is_empty() {
+        (cols.ids.iter().copied().filter(|f| v.col_sel.contains(f)).collect(), in_view().collect())
+    } else {
+        let cells = v.sel_cells(t, &cols);
+        (cells.first()?.iter().map(|c| c.1).collect(), cells.iter().filter_map(|r| r.first().map(|c| c.0)).collect())
+    };
+    if fields.is_empty() || rows.is_empty() { return None; }
+    Some(crate::agent_panel::TablePick { table: t.name.clone(), header: fields.iter().map(name).collect(), rows: rows.into_iter().map(|r| (r, fields.iter().map(|f| show(r, *f)).collect())).collect() })
 }
 
 /// Delete the ticked rows, or else the rows of the selected cells.
@@ -183,6 +220,7 @@ pub(crate) fn popup(v: &TableView, base: &Base, t: &Table, view: &View, _window:
         Popup::NotePick { rec, field, new } => notes::pick_popup(v, *rec, *field, *new, cx),
         Popup::Panel(panel) => panels::render(v, base, t, view, panel, cx),
         Popup::More => more_menu(v, cx),
+        Popup::Fill => fill_menu(v, cx),
     };
     // hung from its button by the corner `hang` gave; at the pointer, by its top left
     Some(deferred(anchored().anchor(v.popup_corner.unwrap_or(Anchor::TopLeft)).position(*pos).snap_to_window_with_margin(px(8.)).child(el)).with_priority(5).into_any_element())
@@ -212,7 +250,11 @@ fn field_menu(v: &TableView, t: &Table, view: &View, fid: FieldId, pos: Point<Pi
     let primary = at == 0;
     let title = t.fields.first().map(|f| f.id);
     let picked: Vec<FieldId> = if v.col_sel.len() > 1 && v.col_sel.contains(&fid) { v.col_sel.clone() } else { vec![fid] }.into_iter().filter(|f| Some(*f) != title).collect();
+    let folder = v.state.read(cx).folder.is_some();
     let frozen_here = cols.frozen == col + 1;
+    // 自动换行 for this column, or all the selected ones with it (the title too)
+    let wrap_cols: Vec<FieldId> = if v.col_sel.len() > 1 && v.col_sel.contains(&fid) { v.col_sel.clone() } else { vec![fid] };
+    let wraps = !view.opts.nowrap.contains(&fid);
     let tid = t.id;
     let close = |v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>| v.close_popup(window, cx);
     // a new field lands beside this one in the view, whatever the table's own order
@@ -233,6 +275,12 @@ fn field_menu(v: &TableView, t: &Table, view: &View, fid: FieldId, pos: Point<Pi
             v.scroll.x = 0.;
             close(v, window, cx);
         })))
+        // a switch: flips in place, the menu stays open (as 标题行 in a page's table)
+        .child(crate::design::MenuItem::new("tb-fm-wrap").editor_icon("wrap-text").label(label("自动换行")).switch(wraps).on_click(cx.listener(move |v, _, _, cx| {
+            let ids = wrap_cols.clone();
+            v.edit_view(cx, |view| for f in ids { if wraps { view.opts.nowrap.insert(f); } else { view.opts.nowrap.remove(&f); } });
+            cx.notify();
+        })))
         .child(menu_rule())
         .child(menu_item("tb-fm-asc", "sort-down", label("按 A 到 Z 排序"), false).on_click(cx.listener(move |v, _, window, cx| sort(v, false, window, cx))))
         .child(menu_item("tb-fm-desc", "sort-down", label("按 Z 到 A 排序"), false).on_click(cx.listener(move |v, _, window, cx| sort(v, true, window, cx))))
@@ -249,8 +297,19 @@ fn field_menu(v: &TableView, t: &Table, view: &View, fid: FieldId, pos: Point<Pi
         .when(!picked.is_empty(), |d| { let (n, hide, del) = (picked.len(), picked.clone(), picked.clone()); d
             .child(menu_item("tb-fm-hide", "eye", if n > 1 { crate::localized_format!("隐藏 {n} 个字段", "Hide {n} fields") } else { label("隐藏字段/列") }, false)
                 .on_click(cx.listener(move |v, _, window, cx| { let ids = hide.clone(); v.edit_view(cx, |view| view.opts.hidden.extend(ids)); v.col_sel.clear(); close(v, window, cx); })))
-            .child(menu_item("tb-fm-del", "bin", if n > 1 { crate::localized_format!("删除 {n} 个字段", "Delete {n} fields") } else { label("删除字段/列") }, true)
-                .on_click(cx.listener(move |v, _, window, cx| { close(v, window, cx); notes::remove_fields(v, del.clone(), window, cx); }))) })
+            // a 文件夹表's column is a property of its pages: hiding it leaves them be, this takes it out of every one
+            .child(menu_item("tb-fm-del", "bin", match (folder, n > 1) {
+                    (true, true) => crate::localized_format!("从所有文档删除这 {n} 个属性", "Delete these {n} properties from all documents"),
+                    (true, false) => crate::settings::tr("从所有文档删除这个属性", "Delete this property from all documents").into(),
+                    (false, true) => crate::localized_format!("删除 {n} 个字段", "Delete {n} fields"),
+                    (false, false) => label("删除字段/列"),
+                }, true)
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    close(v, window, cx);
+                    if !folder { return notes::remove_fields(v, del.clone(), window, cx) }
+                    let (tid, ids) = (v.table, del.clone());
+                    v.edit_pages(crate::settings::tr("从所有文档删除属性", "Delete from all documents"), true, cx, move |d| { d.remove_fields(tid, &ids); });
+                }))) })
         .into_any_element()
 }
 
@@ -291,6 +350,27 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
             notes::remove_records(v, ids, window, cx);
         })))
         .into_any_element()
+}
+
+/// After a 填充柄 drop: the other way of filling the same rows, in place of the one done.
+fn fill_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {
+    use fdl_core::table::fill::Fill;
+    let now = v.filled.as_ref().map(|f| f.mode);
+    let item = |id: &'static str, glyph: &'static str, name: &str, mode: Fill| menu_item(id, glyph, label(name), false).checked(now == Some(mode))
+        .on_click(cx.listener(move |v, _, window, cx| { v.close_popup(window, cx); refill(v, mode, cx); }));
+    shell("tb-fill-menu", crate::design::menu_w::SM, v.popup_room(), cx)
+        .child(item("tb-fill-copy", "copy", "复制单元格", Fill::Copy))
+        .child(item("tb-fill-series", "list-ordered", "填充序列", Fill::Series))
+        .into_any_element()
+}
+
+/// The last fill undone and done again the other way.
+fn refill(v: &mut TableView, mode: fdl_core::table::fill::Fill, cx: &mut Context<TableView>) {
+    let Some(f) = v.filled.take() else { return };
+    if f.mode == mode || v.state.read(cx).doc.rev != f.rev { v.filled = Some(f); return }
+    let tid = v.table;
+    let did = v.edit(cx, |d| { if f.did { d.undo(); } d.fill_series(tid, &f.src, &f.dst, &f.fields, f.up, mode) });
+    grid::filled(v, f.src, f.dst, f.fields, f.up, mode, did, cx);
 }
 
 fn more_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {

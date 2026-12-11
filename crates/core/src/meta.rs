@@ -4,7 +4,7 @@
 //! and 64 shards `00.json` … `3f.json`, each item in the one `shard_of` its
 //! id. Every field there is `[value, stamp]`, and reading takes, per (item,
 //! field), the value with the latest stamp across all devices' files (ties:
-//! the larger device id). An item is a document or folder by its id, with
+//! the larger device id; `created`: the earliest time, `holds`). An item is a document or folder by its id, with
 //! its place in `path` (folders end in `/`, `null`: removed); `_root` holds
 //! the top-level folder's own settings. A device keeps in its files only the
 //! fields it still wins.
@@ -28,7 +28,7 @@ pub(super) const META: &str = "meta";
 pub(super) const FOLDER_ITEM: &str = "_root";
 /// The fields of an item this build reads and writes; others (a newer
 /// build's) are kept as they are.
-pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths", "folds"];
+pub(super) const KNOWN: &[&str] = &["path", "created", "modified", "pinned", "starred", "pin_order", "order", "root_order", "width", "catalogue_closed", "reading", "info", "refs_hidden", "kept", "table_widths", "table_nowrap", "table_merges", "table_merge_keys", "folds", "wraps", "code_captions"];
 
 type Fields = BTreeMap<String, (Value, u64)>;
 
@@ -303,12 +303,22 @@ pub(super) fn cached(root: &Path, me: &str, last: &Merged, warnings: &mut Vec<St
     merged
 }
 
+/// Whether `o`, held for `field`, stays against `w`: the later stamp wins (ties: the larger device
+/// id), but for `created` the earlier time does. Each device that finds a synced file records the
+/// birth time the file has there, later than where it was made; the date under a title must not
+/// move to whichever device saw it last.
+fn holds(field: &str, o: &Won, w: &Won) -> bool {
+    let made = |x: &Won| x.v.as_u64().filter(|n| *n > 0);
+    if field == "created" && let (Some(a), Some(b)) = (made(o), made(w)) && a != b { return a < b }
+    (o.ts, &o.dev) >= (w.ts, &w.dev)
+}
+
 impl Merged {
     fn put(&mut self, item: &str, field: &str, w: Won) {
         self.max = self.max.max(w.ts);
         let slot = self.items.entry(item.to_string()).or_default();
         let (wins, loser) = match slot.get(field) {
-            Some(o) if (o.ts, &o.dev) >= (w.ts, &w.dev) => (false, (o.dev != w.dev && !w.v.is_null()).then_some(())),
+            Some(o) if holds(field, o, &w) => (false, (o.dev != w.dev && !w.v.is_null()).then_some(())),
             Some(o) => (true, (o.dev != w.dev && !o.v.is_null()).then_some(())),
             None => (true, None),
         };
@@ -351,7 +361,7 @@ impl Merged {
             for id in &ids {
                 for (k, w) in &self.items[*id] {
                     if k == "path" { continue; }
-                    match fields.get(k.as_str()) { Some(o) if (o.ts, &o.dev) >= (w.ts, &w.dev) => {} _ => { fields.insert(k, w); } }
+                    match fields.get(k.as_str()) { Some(o) if holds(k, o, w) => {} _ => { fields.insert(k, w); } }
                 }
             }
             let mut obj = serde_json::Map::new();
@@ -569,6 +579,7 @@ pub(super) fn load(root: &Path, me: &str, warnings: &mut Vec<String>) -> Merged 
                     let n = warnings.len();
                     let f = load_json(&p, "文档索引", warnings);
                     if warnings.len() > n && !p.fs_exists() { let _ = save_json(&p, &f); }
+                    if !crate::vfs::is_dataless(&p) { unhold(&p); }
                     f
                 } else if hold_dataless(&p) {
                     // Another device's, still only in iCloud: its changes count once it is here.
@@ -596,6 +607,8 @@ fn read_shard(root: &Path, me: &str, rel: &str, merged: &mut Merged, warnings: &
         let n = warnings.len();
         let f = load_json(&p, "文档索引", warnings);
         if warnings.len() > n && !p.fs_exists() && let Ok(b) = serde_json::to_vec_pretty(&f) { let _ = put_shard(&p, &b); }
+        // Read (it came down from iCloud since): written from what it holds.
+        if !crate::vfs::is_dataless(&p) { unhold(&p); }
         f
     } else if hold_dataless(&p) {
         warnings.push(not_downloaded(rel));
@@ -627,6 +640,14 @@ pub(super) fn commit(root: &Path, me: &Device, clock: &std::cell::Cell<u64>, cha
 /// still as it read them. Not written: `merged` holds changes the disk does
 /// not, so the next look reads everything again.
 pub(super) fn commit_over(root: &Path, me: &Device, clock: &std::cell::Cell<u64>, merged: &mut Merged, changes: Vec<(String, String, Value)>, warnings: &mut Vec<String>) -> Result<()> {
+    // This device's own files that iCloud moved to the cloud (优化 Mac
+    // 储存空间) hold fields no other device has: brought down and read
+    // before they are written over. Those that don't come are not written.
+    let away = own_in_cloud(root, &me.id);
+    if !away.is_empty() && fetch(&away) { merged.files = None; }
+    // Its `device.json` is asked for too, not waited for (`write_own` leaves it).
+    let device = dir(root).join(&me.id).join("device.json");
+    if in_cloud(&device) { ask_download(&device); }
     refresh(root, &me.id, merged, warnings);
     let shards: BTreeSet<u8> = changes.iter().map(|c| shard_of(&c.0)).collect();
     if !changes.is_empty() {
@@ -639,6 +660,25 @@ pub(super) fn commit_over(root: &Path, me: &Device, clock: &std::cell::Cell<u64>
 /// Whether device `me` writes shards: it has its folder, or it is new to a
 /// FORMAT 6 top-level folder. One that still has its whole file goes on
 /// with it until `to_shards` converts it.
+/// Device `me`'s files that are still only in iCloud (dataless, or a
+/// placeholder in their place), by the path each will have; not its
+/// `device.json`, which says only what this device knows anyway.
+pub(super) fn own_in_cloud(root: &Path, me: &str) -> Vec<PathBuf> {
+    let d = dir(root);
+    let real = |p: PathBuf| -> Option<PathBuf> {
+        let name = p.file_name()?.to_str()?;
+        let real = match name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) { Some(r) => p.with_file_name(r), None => p.clone() };
+        let rn = real.file_name()?.to_str()?;
+        (rn.ends_with(".json") && rn != "device.json" && in_cloud(&real)).then_some(real)
+    };
+    let mut out: Vec<PathBuf> = crate::vfs::read_dir(d.join(me)).map(|rd| rd.flatten().filter_map(|e| real(e.path())).collect()).unwrap_or_default();
+    let whole = d.join(format!("{me}.json"));
+    if in_cloud(&whole) { out.push(whole); }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn sharded(root: &Path, me: &str) -> bool {
     if dir(root).join(me).fs_is_dir() { return true }
     // No marker yet: `.quiet/` is made with the first write, as FORMAT 6.
@@ -666,7 +706,9 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
     if !own.fs_is_dir() && out.values().all(BTreeMap::is_empty) { return Ok(()) }
     crate::vfs::create_dir_all(&own)?;
     let mut wrote = vec!["device.json".to_string()];
-    let mut written = put_shard(&own.join("device.json"), &serde_json::to_vec_pretty(me)?)? as usize;
+    // Still only in iCloud, it is left as it is: it says who this device is, which it knows.
+    let device = own.join("device.json");
+    let mut written = if in_cloud(&device) { 0 } else { put_shard(&device, &serde_json::to_vec_pretty(me)?)? as usize };
     for (n, items) in out {
         let (name, p) = (shard_name(n), own.join(shard_name(n)));
         let rel = format!("{}/{name}", me.id);
@@ -707,7 +749,7 @@ fn write_own(root: &Path, me: &Device, merged: &mut Merged, shards: Option<&BTre
 /// `.bak` (for `load_json`) is a cache: not synced to the disk, it costs a
 /// shard no second sync.
 fn put_shard(path: &Path, bytes: &[u8]) -> Result<bool> {
-    if hold_dataless(path) { return Err(not_written(path)) }
+    if hold_dataless(path) || placeholder_only(path) { return Err(not_written(path)) }
     match crate::vfs::read(path) {
         Ok(old) if old == bytes => return Ok(false),
         Ok(old) => { let _ = write_cache(&with_suffix(path, ".bak"), &old); }
@@ -844,7 +886,7 @@ pub(super) fn to_shards(root: &Path, me: &Device, warnings: &mut Vec<String>) ->
     sync_file(&crate::vfs::File::open(&tmp)?, Flush::Ordered)?;
     crate::vfs::rename(&tmp, &own)?;
     #[cfg(unix)]
-    crate::vfs::File::open(&d)?.sync_all()?;
+    crate::vfs::sync_all(&crate::vfs::File::open(&d)?)?;
     remove()
 }
 
@@ -886,6 +928,12 @@ impl Here {
     }
 }
 
+/// The device each item of top-level folder `root` first appeared on (the one that stamped its
+/// `created`): only that device makes its Feishu node (feishu-sync.md §4.6).
+pub fn origins(root: &Path) -> HashMap<String, String> {
+    load(root, &device().id, &mut vec![]).items.iter().filter_map(|(id, f)| Some((id.clone(), f.get("created")?.dev.clone()))).collect()
+}
+
 /// This computer's id, made once and kept with its other local data; the
 /// same for every top-level folder (sync.md 3.6).
 pub fn device() -> Device {
@@ -905,9 +953,15 @@ pub fn device() -> Device {
     }).clone();
     let named = NAME.read().unwrap_or_else(|e| e.into_inner());
     if !named.is_empty() { d.name = named.clone(); }
+    let on = PLATFORM.read().unwrap_or_else(|e| e.into_inner());
+    if !on.is_empty() { d.platform = on.clone(); }
     d
 }
 
+/// The system this device is, for a build that runs elsewhere than it (the web build in an agent's
+/// panel: the computer whose files it writes, as its server says).
+pub fn set_device_platform(os: &str) { *PLATFORM.write().unwrap_or_else(|e| e.into_inner()) = os.trim().to_string(); }
+static PLATFORM: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 /// A name handed in by the app at launch (an iPhone's model, the browser's
 /// "Chrome on macOS"), over the system's (`whoami_host`). Set it before the
 /// first top-level folder opens; an empty name keeps the system's.
@@ -919,7 +973,7 @@ static NAME: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 /// ("Sida's MacBook Pro"), Windows' computer name, else the host name.
 fn whoami_host() -> String {
     let env = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
-    if !env.trim().is_empty() || cfg!(any(target_family = "wasm", target_os = "ios")) { return env.trim().to_string() }
+    if !env.trim().is_empty() || cfg!(any(target_family = "wasm", mobile)) { return env.trim().to_string() }
     #[cfg(target_os = "macos")]
     for args in [["--get", "ComputerName"], ["--get", "LocalHostName"]] {
         let out = std::process::Command::new("/usr/sbin/scutil").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
@@ -1065,7 +1119,7 @@ pub(super) fn upgrade(root: &Path, me: &Device, warnings: &mut Vec<String>) -> R
         for (k, v) in fields_of(key, a) { changes.push((id.clone(), k, v)); }
     }
     let settings: Value = reread(&internal.join("settings.json")).unwrap_or(Value::Null);
-    for k in ["history_limit", "trash_days"] { if let Some(n) = settings.get(k).filter(|v| !v.is_null()) { changes.push((FOLDER_ITEM.into(), k.into(), n.clone())); } }
+    for k in ["history_limit", "local_history", "trash_days"] { if let Some(n) = settings.get(k).filter(|v| !v.is_null()) { changes.push((FOLDER_ITEM.into(), k.into(), n.clone())); } }
     if let Some(Value::Object(look)) = settings.get("look") {
         for (k, v) in look { changes.push((FOLDER_ITEM.into(), format!("look.{k}"), v.clone())); }
     }
