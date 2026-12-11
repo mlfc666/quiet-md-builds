@@ -55,8 +55,14 @@ else
     # main's version — the branch deliberately holds the older copy, so the
     # three-way merge cannot tell which side wins. These files are settled below
     # anyway; anything else is a real conflict and stops the run.
-    if [ -n "$unresolved" ] && [ -z "$(printf '%s\n' "$unresolved" | grep -v '^\.github/workflows/')" ]; then
-      echo 'Only workflow files conflict; this fork keeps its own.'
+    # The fork owns its workflows, its packaging scripts and the Windows
+    # installer recipe: upstream ships files of the same name that are a
+    # different implementation, so a three-way merge cannot pick a side.
+    # Anything else conflicting is upstream code this fork changed, which a
+    # human has to settle.
+    fork_owned='^(\.github/workflows/|scripts/|packaging/)'
+    if [ -n "$unresolved" ] && [ -z "$(printf '%s\n' "$unresolved" | grep -vE "$fork_owned")" ]; then
+      echo 'Only files this fork owns conflict; this fork keeps its own.'
       while read -r path; do
         [ -z "$path" ] && continue
         git checkout --ours -- "$path" 2>/dev/null || git rm -q -f "$path"
@@ -64,7 +70,7 @@ else
       done <<< "$unresolved"
       git commit -q --no-edit
     else
-      echo "::error::$ref conflicts with this fork outside .github/workflows/; merge it by hand:" >&2
+      echo "::error::$ref conflicts with this fork outside the files it owns; merge it by hand:" >&2
       printf '%s\n' "$unresolved" >&2
       git merge --abort || true
       exit 1
