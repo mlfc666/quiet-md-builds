@@ -2438,7 +2438,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("导出新的恢复码？", "Exporter un nouveau code de récupération ?"),
     ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Chaque export crée un nouveau code de récupération, et celui exporté auparavant cesse de fonctionner."),
     ("没能导出恢复码：{}", "Impossible d’exporter le code de récupération : {}"),
-    ("24 个词，用空格隔开", "24 mots séparés par des espaces"),
+    ("如 ABCD-EFGH-…，以前的 24 个词也可以", "Par ex. ABCD-EFGH-…, ou les 24 mots d’un ancien code"),
     ("用恢复码找回…", "Utiliser un code de récupération…"),
     ("用恢复码找回", "Utiliser un code de récupération"),
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Saisissez un code de récupération exporté, et cet ordinateur pourra ouvrir vos dossiers synchronisés."),
@@ -2576,4 +2576,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 个加密的文件夹还打不开", "{} dossiers chiffrés ne s’ouvrent pas encore"),
     ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Autorisez-le sur un autre appareil, ou saisissez votre code de récupération : ouvrez Réglages › Synchronisation sur un ordinateur ou un téléphone connecté et choisissez Autoriser."),
     ("输入恢复码…", "Saisir le code de récupération…"),
+    ("未完成的上传", "Envois inachevés"),
+    ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Les envois inachevés sont dans le cloud mais dans aucune version pour l’instant, comme la copie chiffrée d’un dossier en cours de chiffrement : une fois terminé, elle compte comme fichiers actuels et la copie non chiffrée est supprimée. Ce qui n’est pas utilisé sous une semaine est effacé automatiquement."),
 ];

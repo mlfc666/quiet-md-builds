@@ -2434,7 +2434,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("导出新的恢复码？", "¿Exportar un código de recuperación nuevo?"),
     ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Cada exportación crea un código de recuperación nuevo, y el que exportaste antes deja de funcionar."),
     ("没能导出恢复码：{}", "No se pudo exportar el código de recuperación: {}"),
-    ("24 个词，用空格隔开", "24 palabras separadas por espacios"),
+    ("如 ABCD-EFGH-…，以前的 24 个词也可以", "Como ABCD-EFGH-…, o las 24 palabras de un código anterior"),
     ("用恢复码找回…", "Usar un código de recuperación…"),
     ("用恢复码找回", "Usar un código de recuperación"),
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Introduce un código de recuperación que hayas exportado y este ordenador podrá abrir tus carpetas sincronizadas."),
@@ -2572,4 +2572,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 个加密的文件夹还打不开", "{} carpetas cifradas aún no se pueden abrir"),
     ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Permítelo en otro dispositivo o introduce tu código de recuperación: abre Ajustes › Sincronización en un ordenador o teléfono con la sesión iniciada y elige Permitir."),
     ("输入恢复码…", "Introducir código de recuperación…"),
+    ("未完成的上传", "Subidas sin terminar"),
+    ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Las subidas sin terminar ya están en la nube pero aún no forman parte de ninguna versión, como la copia cifrada de una carpeta que se está cifrando: al terminar cuentan como archivos actuales y se elimina la copia sin cifrar. Lo que no se use en una semana se borra automáticamente."),
 ];

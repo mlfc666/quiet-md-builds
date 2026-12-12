@@ -519,7 +519,7 @@ fn status_and_records_round_trip() {
     use status::*;
     let s = CloudStatus {
         account: AccountState::SignedIn { email: "a@example.com".into(), name: "A".into(), picture: None },
-        usage: Some(api::Usage { current: 1, history: 2, quota: 3 }),
+        usage: Some(api::Usage { current: 1, history: 2, quota: 3, pending: 1 }),
         folders: vec![
             FolderSync { key: "k1".into(), name: "Quiet.md".into(), library: Some("lib1".into()), state: SyncState::Syncing { phase: Phase::FirstUpload, done: 3, total: 9, bytes: None }, conflicts: 0 },
             FolderSync { key: "k2".into(), name: "工作".into(), library: Some("lib2".into()), state: SyncState::Attention(Reason::TooLarge { files: vec![("a.mov".into(), 2 << 30)] }), conflicts: 1 },
@@ -1160,8 +1160,8 @@ fn keys_set_up_pair_recover_and_remove() {
     dev_c.sync().unwrap();
     assert_eq!(dev_c.files()["x.md"], "from A");
 
-    // The 24 words on a fresh device.
-    let words = rk.words(false).join(" ");
+    // The recovery code on a fresh device, typed loosely (lower case, no dashes, O for 0, l for 1).
+    let words = rk.code().unwrap().to_lowercase().replace('-', " ").replace('0', "o").replace('1', "l");
     let d = recover(&api, &e2ee::recovery::RecoveryKey::parse(&words).unwrap(), DeviceKeys::generate("dev-Restored"), "Restored").unwrap();
     let dev_d = Dev::sealed(&cloud, &token, &lib.id, "Restored", &Arc::new(d.vault(&api, &lib.id).unwrap()));
     dev_d.sync().unwrap();
