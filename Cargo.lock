@@ -5990,7 +5990,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_md"
-version = "0.2.10"
+version = "0.2.10-daily.20261211"
 dependencies = [
  "android-native-keyring-store",
  "anyhow",
