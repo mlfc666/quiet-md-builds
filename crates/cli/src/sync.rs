@@ -389,12 +389,33 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
                 (Some(addr), Some(k)) => format!("{addr} {k}"),
                 (Some(l), None) => l.to_string(),
             };
-            let c = Connection::parse(&text).ok_or_else(|| fail("bad_args", "that isn't a connection link").hint("paste the whole link, https://…/pair#…, or the address and the key"))?;
+            let c = Connection::parse(&text).ok_or_else(|| match Connection::address_only(&text) {
+                Some(b) => fail("key_missing", format!("{b} is the server's address; connecting also takes its key")).hint(format!("`quiet sync pair` on a connected device gives a link with one; with none connected, `quiet sync recover {b}` makes a new key with the Cloudflare account it runs on")),
+                None => fail("bad_args", "that isn't a connection link").hint("paste the whole link, https://…/pair#…, or the address and the key"),
+            })?;
             let (home, _) = local::connect(http_for(&c.base), &c, PLATFORM).map_err(|e| match e {
                 Error::Auth(m) => fail("bad_key", m).hint("the key may have been replaced, or the code used or run out: `quiet sync pair` on a connected device gives a new one"),
                 e => err(e),
             })?;
             *out += &if json_out { format!("{}\n", json!({ "server": home.base })) } else { format!("connected to {}; this computer syncs with it from now on (`quiet sync on FOLDER`)\n", local::host(&home.base).replace('_', ":")) };
+            Ok(())
+        }
+        // A new key made with the Cloudflare account the server runs on (the link lost, no device connected), then connected.
+        "recover" => {
+            let base = local::server_base(arg(1, "the server's address")?).ok_or_else(|| fail("bad_args", "that isn't a server address"))?;
+            let kept = Home::for_base(&base).cloudflare_token();
+            let token = match kept { Some(t) if !a.has("wrangler") && !a.has("token-stdin") => t, _ => cf_token(a)? };
+            let cf = local::http_for(deploy::API, None);
+            let c = deploy::recover(&*cf, &token, &base).map_err(|e| match e {
+                Error::NotFound(m) => fail("not_found", m).hint(format!("sign in to the Cloudflare account it was deployed with and make a token at {}", deploy::token_page())),
+                e => deploy_err(e),
+            })?;
+            let (home, _) = local::connect(http_for(&c.base), &c, PLATFORM)
+                .map_err(|e| { let h = format!("the new key is made; connect with `quiet sync connect {}` (keep the link to yourself)", c.link()); err(e).hint(h) })?;
+            let _ = home.set_cloudflare_token(&token);
+            *out += &if json_out { format!("{}\n", json!({ "server": home.base, "link": c.link() })) } else {
+                format!("A new key is made and this computer syncs with {} again.\nThe old key and links no longer connect anything; devices already connected stay connected.\nThe new link (keep it; it connects any device):\n{}\n", local::host(&home.base).replace('_', ":"), c.link())
+            };
             Ok(())
         }
         "server" => {
@@ -484,12 +505,20 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             };
             let quiet = probe(format!("{}/v1/status", home.base.trim_end_matches('/')));
             let google = probe("https://oauth2.googleapis.com/".into());
-            let v = json!({ "proxy": { "from": from, "proxies": r.proxies, "direct": r.direct }, "quiet": quiet, "google": google });
+            let own = home.self_hosted();
+            let host = home.base.split("://").nth(1).unwrap_or(&home.base).trim_end_matches('/').to_string();
+            // what to try when the server can't be reached: the proxy; for workers.dev, a domain of one's own
+            let hint = (quiet["ok"] != true).then(|| format!("{}{}",
+                if r.proxies.is_empty() { "no proxy is in use: if the browser reaches it through a proxy, give Quiet the proxy's address (Settings › Network & Privacy › Proxy, or HTTPS_PROXY) or turn on the proxy app's TUN mode" } else { "the proxy above didn't get through: check that it is running and that it can reach the server" },
+                if host.ends_with(".workers.dev") { "; workers.dev addresses are unreliable in some regions (mainland China): add a custom domain to the Worker on Cloudflare and connect with the link's address replaced by it (or `quiet sync deploy --domain HOST`)" } else { "" }));
+            let v = json!({ "proxy": { "from": from, "proxies": r.proxies, "direct": r.direct }, "server": { "host": host, "own": own }, "quiet": quiet, "google": google, "hint": hint });
             if json_out { *out += &format!("{v}\n"); return Ok(()) }
             *out += &format!("proxy: {from}{}\n", if r.proxies.is_empty() { String::new() } else { format!(": {}{}", r.proxies.join(", "), if r.direct { ", then direct" } else { "" }) });
-            for (name, x) in [(home.base.split("://").nth(1).unwrap_or(&home.base).to_string(), &v["quiet"]), ("oauth2.googleapis.com (Google sign-in)".into(), &v["google"])] {
+            let name = if own { format!("{host} (your own server)") } else { host.clone() };
+            for (name, x) in [(name, &v["quiet"]), ("oauth2.googleapis.com (Google sign-in)".into(), &v["google"])] {
                 *out += &if x["ok"] == true { format!("{name}: reachable via {} ({} ms)\n", x["via"].as_str().unwrap_or(""), x["ms"]) } else { format!("{name}: can't connect: {}\n", x["error"].as_str().unwrap_or("")) };
             }
+            if let Some(h) = v["hint"].as_str() { *out += &format!("hint: {h}\n"); }
             Ok(())
         }
         "status" => {
@@ -913,7 +942,7 @@ pub fn status(home: &Home) -> CloudStatus {
         FolderSync { key: e.key.clone(), name: name_of(&e.path), library: link.map(|l| l.library.clone()), state, conflicts: home.conflicts(&e.key) }
     }).collect();
     let elsewhere = libs.into_iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).collect();
-    let server = home.self_hosted().then(|| OwnServer { base: home.base.clone(), info: api.status().ok().and_then(|s| s.server) });
+    let server = home.self_hosted().then(|| OwnServer { base: home.base.clone(), info: api.status().ok().and_then(|s| s.server), cloudflare: false });
     CloudStatus { account, usage, folders, elsewhere, server, ..Default::default() }
 }
 

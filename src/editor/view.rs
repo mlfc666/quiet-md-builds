@@ -284,8 +284,6 @@ pub struct Editor {
     pub(super) tw_centred: bool,
     pub(super) tw_size: Option<Size<Pixels>>,
     pub(super) tw_snap: bool,
-    /// Last applied (text color, background) from the color panel.
-    pub last_color: (Option<ColorName>, Option<ColorName>),
     /// The colour panel's 自定义 picker open under its text row (false) or its background
     /// row (true), for the handle menu's block if any (#606).
     pub(super) custom_pick: Option<(bool, Option<BlockId>)>,
@@ -681,7 +679,6 @@ impl Editor {
             tw_centred: false,
             tw_size: None,
             tw_snap: false,
-            last_color: (None, Some(ColorName("light-yellow".into()))),
             custom_pick: None,
             color_field,
             last_lang: "Plain Text".into(),
@@ -777,8 +774,10 @@ impl Editor {
     // ---- bookkeeping
 
     /// 阅读位置: the top row and how far into it the page sits. `None` at the
-    /// very top, so a document that was never scrolled keeps no entry.
+    /// very top, so a document that was never scrolled keeps no entry. One not drawn
+    /// yet is still where it is to be put.
     pub fn scroll_top(&self) -> Option<(usize, f32)> {
+        if self.restore_top.is_some() { return self.restore_top }
         let top = self.list.logical_scroll_top();
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
     }
@@ -1611,12 +1610,8 @@ impl Editor {
     /// Text color / background from the color panel (None = default).
     pub fn apply_color(&mut self, text: Option<Option<ColorName>>, bg: Option<Option<ColorName>>, window: &mut Window, cx: &mut Context<Self>) {
         if self.markdown { return; }
-        if let Some(t) = &text {
-            self.last_color.0 = t.clone();
-        }
-        if let Some(b) = &bg {
-            self.last_color.1 = b.clone();
-        }
+        let name = |c: &Option<Option<ColorName>>| c.as_ref().map(|c| c.as_ref().map(|c| c.0.clone()));
+        crate::settings::remember_last_colors(name(&text), name(&bg));
         let (t, b) = (&text, &bg);
         let f = move |m: &mut Marks| {
             if let Some(t) = t {
@@ -2190,8 +2185,8 @@ impl Editor {
         } else if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
         } else {
-            self.core.backspace_to_title = crate::settings::prefs().backspace_to_title;
-            self.core.backspace();
+            self.sync_typing();
+            if !self.core.unpair_backspace() { self.core.backspace(); }
             self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Backspace);
         }
         self.toolbar_hidden = true;
@@ -2302,6 +2297,7 @@ impl Editor {
             self.vim.note_inserted_text(&format!("\n{indent}"));
             self.core.break_coalescing();
         } else {
+            self.sync_typing();
             if !self.core.markdown_enter_shortcut() { self.core.enter(); }
             self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Enter);
         }
@@ -2352,7 +2348,9 @@ impl Editor {
             return;
         }
         if !self.core.in_block_mode() && self.core.is_code(self.core.sel.head.block) {
-            self.core.insert_text("    ");
+            self.sync_typing();
+            let unit = self.core.typing.indent();
+            self.core.insert_text(unit);
         } else if self.core.in_block_mode() || !self.core.cell_step(true) {
             self.core.indent();
         }
@@ -2364,11 +2362,13 @@ impl Editor {
             return;
         }
         if !self.core.in_block_mode() && self.core.is_code(self.core.sel.head.block) {
-            // Remove up to 4 leading spaces of the current line.
+            // Remove a leading tab or up to a level of spaces (设置 › 编辑 › 代码缩进) of the current line.
+            self.sync_typing();
+            let w = if self.core.typing.code_indent == 2 { 2 } else { 4 };
             let h = self.core.sel.head;
             let text = self.core.text_of(h.block).map(|t| t.text.clone()).unwrap_or_default();
             let ls = text[..h.offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
-            let n = text[ls..].chars().take(4).take_while(|c| *c == ' ').count();
+            let n = if text[ls..].starts_with('\t') { 1 } else { text[ls..].chars().take(w).take_while(|c| *c == ' ').count() };
             if n > 0 {
                 self.core.checkpoint(core::EditKind::Other);
                 self.core.text_mut(h.block).unwrap().replace(ls..ls + n, &RichText::default());
@@ -2567,16 +2567,18 @@ impl Editor {
 
     /// ⌘V. Our own copies paste as DocxXML; other apps' HTML is converted;
     /// images win over their text fallback; plain text is read as Markdown.
+    /// 设置 › 编辑 › 粘贴其他应用的内容 › 只保留文字: other apps' text pastes as ⌘⇧V's.
     fn on_paste(&mut self, _: &k::Paste, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste(false, window, cx);
+        self.paste_with(false, crate::settings::prefs().paste_plain, window, cx);
     }
 
     /// ⌘⇧V 粘贴为纯文本: the characters as they are, no Markdown parsing.
     fn on_paste_plain(&mut self, _: &k::PastePlain, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste(true, window, cx);
+        self.paste_with(true, false, window, cx);
     }
 
-    fn paste(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `text_only`: plain unless it is a copy from Quiet, a picture or files.
+    fn paste_with(&mut self, plain: bool, text_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
         }
@@ -2621,6 +2623,7 @@ impl Editor {
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
         let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
+        let plain = plain || (text_only && internal.is_none() && image.is_none() && file_refs.is_none_or(|f| f.is_empty()));
         // Board JSON (elements copied from a board, ours or excalidraw.com's, or a whole
         // `.excalidraw`): a 画板 block holding them, its pictures put into `.assets`.
         // A Markdown file can't keep a board: it takes the text.
@@ -2813,9 +2816,19 @@ impl Editor {
 
     fn on_apply_last_color(&mut self, _: &k::ApplyLastColor, window: &mut Window, cx: &mut Context<Self>) {
         if self.guard(window, cx) {
-            let (t, b) = self.last_color.clone();
+            let (t, b) = last_color();
             self.apply_color(Some(t), Some(b), window, cx);
         }
+    }
+
+    fn preset_key(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard(window, cx) { self.apply_color_preset(i, window, cx); }
+    }
+
+    /// 我的配色's nth (⌃⌥1…8): both its colours, a half it leaves out cleared.
+    pub fn apply_color_preset(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = crate::settings::prefs().color_presets.get(i).cloned() else { return };
+        self.apply_color(Some(c.text.map(ColorName)), Some(c.bg.map(ColorName)), window, cx);
     }
 
     fn turn_key(&mut self, kind: BlockKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -3001,6 +3014,14 @@ impl Editor {
             .on_action(guard(cx, Self::on_inline_code))
             .on_action(guard(cx, Self::on_link))
             .on_action(guard(cx, Self::on_apply_last_color))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset1, w, cx| e.preset_key(0, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset2, w, cx| e.preset_key(1, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset3, w, cx| e.preset_key(2, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset4, w, cx| e.preset_key(3, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset5, w, cx| e.preset_key(4, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset6, w, cx| e.preset_key(5, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset7, w, cx| e.preset_key(6, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset8, w, cx| e.preset_key(7, w, cx)))
             .on_action(guard(cx, Self::on_insert_reminder))
             .on_action(guard(cx, Self::on_turn_text))
             .on_action(guard(cx, Self::on_turn_h1))
@@ -3590,8 +3611,8 @@ impl Editor {
     }
 
     pub fn block_menu_action(&mut self, block: BlockId, act: BlockAct, window: &mut Window, cx: &mut Context<Self>) {
-        // The 标题行 / 标题列 switches flip in place; the menu stays open.
-        if !matches!(act, BlockAct::HeaderRow | BlockAct::HeaderCol) {
+        // The switches (标题行 / 标题列, 显示行号) flip in place; the menu stays open.
+        if !matches!(act, BlockAct::HeaderRow | BlockAct::HeaderCol | BlockAct::LineNumbers) {
             self.menu = None;
         }
         match act {
@@ -3611,6 +3632,12 @@ impl Editor {
             BlockAct::Delete => {
                 self.core.menu_targets(block);
                 self.core.delete_selected_blocks();
+            }
+            BlockAct::LineNumbers => {
+                // One undo step, like 自动换行 in the block's toolbar.
+                self.core.checkpoint(core::EditKind::Other);
+                if let Some(BlockKind::Code { lines, .. }) = self.core.block_mut(block).map(|b| &mut b.kind) { *lines = !*lines; }
+                return self.changed_preserving_viewport(window, cx);
             }
             BlockAct::Json(f) => {
                 self.core.block_sel = None;
@@ -3696,9 +3723,20 @@ impl Editor {
             self.type_text(mark, window, cx);
             return self.type_text(rest, window, cx);
         }
+        self.sync_typing();
+        // 自动配对括号和引号: a closing one steps over the one already there, an opening one wraps a selection.
+        if self.core.pair_before(&s) {
+            self.vim.note_inserted_text(&s);
+            self.core.markdown_inline_shortcut();
+            self.toolbar_hidden = true;
+            self.goal_x = None;
+            return self.changed(window, cx);
+        }
         self.core.insert_text(&s);
         self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
+        self.core.smart_typed(&s);
+        self.core.pair_typed(&s);
         if s == " " {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();
         } else if s == "-" {
@@ -3714,6 +3752,18 @@ impl Editor {
         self.toolbar_hidden = true;
         self.goal_x = None;
         self.changed(window, cx);
+    }
+
+    /// 设置 › 编辑's typing options, for the `Core` to type with.
+    pub(super) fn sync_typing(&mut self) {
+        let p = crate::settings::prefs();
+        self.core.backspace_to_title = p.backspace_to_title;
+        self.core.typing = fdl_core::editor::core::Typing {
+            md_shortcuts: p.md_shortcuts,
+            auto_pair: p.auto_pair,
+            smart_punct: p.smart_punct,
+            code_indent: match p.code_indent.as_str() { "2" => 2, "tab" => 0, _ => 4 },
+        };
     }
 
     fn head_text(&self) -> Option<String> {
@@ -3772,6 +3822,8 @@ pub enum BlockAct {
     Turn(BlockKind),
     /// A code block's 格式化 JSON / 压缩 JSON: the whole block.
     Json(JsonFormat),
+    /// A code block's 显示行号 switch.
+    LineNumbers,
     /// Tables: 设置为标题行 / 标题列, 均分列宽.
     HeaderRow,
     HeaderCol,
@@ -3941,4 +3993,10 @@ fn new_table_file() -> Option<String> {
     let path = crate::store::Store::assets_dir().join(&name);
     crate::table::sqlite::create(&path, &crate::table::blank_base()).ok()?;
     fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir())
+}
+
+/// The (text colour, highlight) last applied in any note.
+pub(crate) fn last_color() -> (Option<ColorName>, Option<ColorName>) {
+    let (t, b) = crate::settings::last_colors();
+    (t.map(ColorName), b.map(ColorName))
 }
