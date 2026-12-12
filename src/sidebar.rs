@@ -123,7 +123,9 @@ impl Workspace {
             None => row.h(px(ACCOUNT_H)).gap(px(8.)).line_height(px(18.))
                 .child(div().size(px(ACCOUNT_AVATAR)).flex_none().flex().items_center().justify_center().child(icon("ft-person", ROW_ICON, Theme::icon())))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(crate::settings::tr("登录", "Sign in")))
-                .on_click(cx.listener(|_, _, _, cx| crate::cloud::Cloud::sign_in(cx))),
+                // In a browser, the ways to sign in (设置 › 同步) rather than Google at once: where
+                // accounts.google.com doesn't load (mainland China), 用邮箱登录 is right there.
+                .on_click(cx.listener(|w, _, _, cx| if crate::cloud::web_client() { w.open_settings(crate::settings::Page::Sync, cx); cx.notify() } else { crate::cloud::Cloud::sign_in(cx) })),
         }
     }
 
@@ -158,8 +160,6 @@ const ACCOUNT_AVATAR: f32 = 28.;
 /// The account menu's label: a 32 avatar, py-1.5 round it.
 const ACCOUNT_LABEL_H: f32 = 44.;
 const ACCOUNT_SLOT: &str = "account-row";
-/// The sidebar header's 排序 button's slot in `more_bounds` (`root_sort_button`).
-const SORT_SLOT: &str = "sidebar-sort";
 
 /// The avatar (the picture, else the initial), and the name over the email (one line when they're
 /// the same, or no name): NavUser's `grid text-sm leading-tight`, the email in text-xs.
@@ -261,23 +261,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sidebar header's 排序 button, and its menu when open: the order of 我的文档 — the
-    /// top-level folders' rows and the loose documents at the root, which the folder pages' 显示
-    /// menu's 排序 sets too (`sort_by`), so both lists always agree.
-    fn root_sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.sort_menu.is_some();
-        let (record, lookup) = (self.more_bounds.clone(), self.more_bounds.clone());
-        crate::ui::header_icon("sidebar-sort", "sort-down").relative().selected(open)
-            .tip(crate::settings::tr("排序", "Sort by"), None)
-            .children(crate::devtools::anchor_probe(SORT_SLOT))
-            .child(canvas(move |b, _, _| { record.borrow_mut().insert(SORT_SLOT.into(), b); }, |_, _, _, _| {}).absolute().inset_0())
-            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                w.sort_menu = if open { None } else { lookup.borrow().get(SORT_SLOT).copied() };
-                cx.notify();
-            }))
-    }
-
     /// The window's header over the sidebar (macOS Notes): clear of the traffic lights, then
     /// room to drag the window by, and at the sidebar's right end `first` (添加文件夹; 设置's and
     /// 回收站's 返回) and the toggle that hides the sidebar, HEADER_ACTIONS_GAP apart like a folder
@@ -323,10 +306,8 @@ impl Workspace {
         // Not in a phone's drawer: folders aren't added there.
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::settings::tr("新建文件夹", "New Folder") } else { crate::settings::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
-        // 排序: next to 添加文件夹, always — the root's loose documents are sorted by it too, with
-        // no top-level folder among them. A phone's drawer has none.
-        let sort = (!self.drawer(window)).then(|| self.root_sort_button(cx));
-        let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).children(add).children(sort)), cx);
+        // 排序 has no button here: the top-level folders follow the folder pages' 显示 › 排序 (one setting).
+        let header = self.sidebar_header(add, cx);
 
         let nav = div().flex_none();
 
@@ -418,7 +399,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(header)
-            .children(self.root_sort_menu(cx))
             .child(nav)
             .child(fixed)
             .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
@@ -768,7 +748,10 @@ impl Workspace {
         // Touch: a long press is the row's menu (`phone.rs`), so "…" goes; a folder keeps its "+".
         let touch = crate::design::touch();
         let pulled = if touch && key == "doc" { self.swiped(&e.id, true) } else { 0. };
-        let give = if float { (if folder && !touch { 52. } else if touch && !folder { 0. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
+        // a synced top-level folder that is up to date: hovered, a cloud beside its "…" (cloud/ui/sidebar.rs)
+        let cloud = (float && heading && !touch).then(|| crate::shared_store::top_of_row(&e.id)).flatten()
+            .and_then(|k| self.cloud_hover(k, if menu_open { 1. } else { self.folder_drag.reveal(&e.id) }, cx));
+        let give = if float { (if folder && !touch { 52. } else if touch && !folder { 0. } else { 28. } + if cloud.is_some() { crate::cloud::ui::sidebar::CLOUD_W } else { 0. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
         let selected = (self.view == View::Doc && (self.current.as_deref() == Some(e.id.as_str()) || (note.is_some() && self.current.as_deref() == note))) || (self.view == View::Folder && self.folder_current.as_deref() == Some(e.id.as_str()))
             // the open page is inside this folded folder (`here_row`, #556)
             || (key == "doc" && self.sidebar_here.as_deref() == Some(e.id.as_str()));
@@ -825,9 +808,10 @@ impl Workspace {
         // A group heading stands out to the left of its rows (Codex's Projects): its name starts
         // where 我的文档's does, left of every row's icon, with a small chevron right after it
         // that only folds (the name opens the folder's page).
+        if heading && crate::cloud::Cloud::is_fake(cx) { crate::cloud::Cloud::lend_fake(&self.store.top_folders(), cx) }
         let title = if heading && self.rename.as_ref().is_none_or(|r| r.id != e.id) {
             let open = self.expanded.contains(&e.id);
-            // cloud sync: the name says where the folder's sync stands; a mark after the chevron when it isn't plainly up to date
+            // cloud sync: the name says where the folder's sync stands; a mark after the chevron only when it wants a look
             let top = crate::shared_store::top_of_row(&e.id).map(str::to_string);
             let sync_tip = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx)).and_then(crate::cloud::ui::sidebar::tip);
             let mark = top.as_deref().and_then(|k| self.cloud_mark(k, cx));
@@ -948,7 +932,7 @@ impl Workspace {
             // and 新建: "…" manages the folder, "+" makes things in it (文件夹 is the
             // menu's last entry, so a separate new-folder button would be a third entry).
             .when(float, |d| {
-                let end = div().absolute().top_0().bottom_0().right_0().flex().items_center();
+                let end = div().absolute().top_0().bottom_0().right_0().flex().items_center().children(cloud);
                 d.child(if folder && touch { end.child(self.add_button(e, key, cx).mr(px(4.))) }
                     else if folder { end.child(self.more_button(e, key, cx).mr(px(0.))).child(self.add_button(e, key, cx).ml(px(2.)).mr(px(4.))) }
                     else if touch { end }

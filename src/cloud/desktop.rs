@@ -208,7 +208,7 @@ fn adopt_downloads(cx: &mut App) {
     rt.joining.retain(|(path, lib)| {
         let Some(key) = store.folder_of_path(path) else { return true };
         // Its first sync brings the library down (put together with the `.quiet/` Quiet just made there).
-        let link = Link { key: key.clone(), path: path.clone(), library: lib.clone(), merge: true, paused: false };
+        let link = Link { key: key.clone(), path: path.clone(), library: lib.clone(), merge: true, paused: false, apart: false };
         if let Err(e) = home.update(|c| { c.folders.retain(|x| x.key != key); c.former.remove(&key); c.folders.push(link) }) { runtime::log(&format!("cloud: {e}")); return true }
         linked.push(key);
         adopted = true;

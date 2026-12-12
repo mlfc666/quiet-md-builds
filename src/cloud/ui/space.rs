@@ -286,7 +286,7 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
     // counted with them, it read as history far past what the folders' rows show (a 1 GB folder being encrypted).
     let pending = u.pending.min(u.history);
     parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history - pending));
-    parts.push((alpha(color::warning(), 0.35), tr("未完成的上传", "Unfinished uploads").into(), pending));
+    if pending > 0 { parts.push((alpha(color::warning(), 0.35), tr("未完成的上传", "Unfinished uploads").into(), pending)) }
     // What is free: the bar's track and its legend dot, a grey that stands out on the card (light and dark; the dot 3:1 or more).
     let (track, free) = (color::ring(), color::muted_foreground());
     let bar = div().w_full().h(px(8.)).rounded_full().bg(track).overflow_hidden().flex()
