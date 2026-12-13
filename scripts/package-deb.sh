@@ -1,150 +1,62 @@
 #!/usr/bin/env bash
-# Build a Debian package from the binary produced by `cargo build --profile dist`.
-#
-#   scripts/package-deb.sh                     # target/dist -> dist/linux/*.deb
-#   CARGO_TARGET_DIR=/tmp/t scripts/package-deb.sh
-#
-# The architecture comes from dpkg-architecture, so building inside an arm64
-# root (a Debian/Ubuntu arm64 machine or an arm64 container) produces an arm64
-# package. Runtime dependencies are read back from the binary with ldd and
-# mapped onto the Debian package that ships each soname, so the list always
-# matches what was actually linked instead of what the build machine happened
-# to have installed.
+# A .deb for Debian and Ubuntu (#651), from the dist build package-linux.sh and package-appimage.sh
+# made: the same two programs, desktop entry and icon as the tarball. It doesn't update itself
+# (update.rs updates only the AppImage); a newer .deb installs over it. Build on Ubuntu 22.04.
 set -euo pipefail
-export LC_ALL=C
 cd "$(dirname "$0")/.."
-
-[[ $(uname -s) == Linux ]] || { echo 'Build this package on Linux.' >&2; exit 1; }
-command -v dpkg-deb >/dev/null || { echo 'Install dpkg-dev.' >&2; exit 1; }
-
-if command -v magick >/dev/null 2>&1; then resize=magick
-elif command -v convert >/dev/null 2>&1; then resize=convert
-else echo 'Install ImageMagick to generate the icon.' >&2; exit 1
-fi
-
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'Build on Linux x86_64.' >&2; exit 1; }
+if command -v magick >/dev/null 2>&1; then resize=magick; else resize=convert; fi
+bin="${CARGO_TARGET_DIR:-target}/dist"
+[ -x "$bin/quiet_md" ] && [ -x "$bin/quiet" ] || cargo build --profile dist --locked
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-arch=$(dpkg --print-architecture)
-target_dir=${CARGO_TARGET_DIR:-target}
-if [[ -n ${BIN:-} ]]; then
-  binary=$BIN
-elif [[ -x $target_dir/dist/quiet_md ]]; then
-  binary=$target_dir/dist/quiet_md
-else
-  binary=$target_dir/release/quiet_md
-fi
-[[ -x "$binary" ]] || { echo "Missing $binary; run: cargo build --release or --profile dist" >&2; exit 1; }
-
-pkg=quiet-md
+out="$PWD/dist/linux"
+mkdir -p "$out"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-chmod 755 "$stage"
-outdir=dist/linux
-mkdir -p "$outdir"
-
-# Layout: a plain FHS tree, no /opt and no bundled libraries. The graphics
-# driver, fonts and desktop portal stay system-provided, as on every other
-# distribution package.
-install -d "$stage/DEBIAN" \
-          "$stage/usr/bin" \
-          "$stage/usr/share/applications" \
-          "$stage/usr/share/icons/hicolor/512x512/apps" \
-          "$stage/usr/share/doc/$pkg"
-install -m755 "$binary" "$stage/usr/bin/quiet_md"
-command -v strip >/dev/null && strip --strip-unneeded "$stage/usr/bin/quiet_md" 2>/dev/null || true
-ln -s quiet_md "$stage/usr/bin/quiet-md"
-install -m644 packaging/linux/com.s1dashu.quietmd.desktop "$stage/usr/share/applications/"
-"$resize" assets/branding/app-icon.png -resize 512x512 "$stage/usr/share/icons/hicolor/512x512/apps/com.s1dashu.quietmd.png"
-install -m644 LICENSE "$stage/usr/share/doc/$pkg/copyright"
-
-# soname -> Debian package. Anything unmapped is reported and skipped; the
-# package then needs that dependency added by hand.
-declare -A map=(
-  [libc.so.6]='libc6 (>= 2.35)'
-  [libm.so.6]='libc6 (>= 2.35)'
-  [libdl.so.2]='libc6 (>= 2.35)'
-  [librt.so.1]='libc6 (>= 2.35)'
-  [libpthread.so.0]='libc6 (>= 2.35)'
-  [ld-linux-aarch64.so.1]='libc6 (>= 2.35)'
-  [ld-linux-x86-64.so.2]='libc6 (>= 2.35)'
-  [libgcc_s.so.1]='libgcc-s1'
-  [libstdc++.so.6]='libstdc++6'
-  [libfontconfig.so.1]='libfontconfig1'
-  [libfreetype.so.6]='libfreetype6'
-  [libexpat.so.1]='libexpat1'
-  [libz.so.1]='zlib1g'
-  [libbz2.so.1.0]='libbz2-1.0'
-  [libpng16.so.16]='libpng16-16'
-  [libbrotlidec.so.1]='libbrotli1'
-  [libxkbcommon.so.0]='libxkbcommon0'
-  [libxkbcommon-x11.so.0]='libxkbcommon-x11-0'
-  [libxcb.so.1]='libxcb1'
-  [libX11.so.6]='libx11-6'
-  [libX11-xcb.so.1]='libx11-xcb1'
-  [libxcb-*.so.*]='libxcb1'
-  [libwayland-client.so.0]='libwayland-client0'
-  [libwayland-cursor.so.0]='libwayland-cursor0'
-  [libwayland-egl.so.1]='libwayland-egl1'
-  [libvulkan.so.1]='libvulkan1'
-  [libssl.so.3]='libssl3t64 | libssl3'
-  [libcrypto.so.3]='libssl3t64 | libssl3'
-  [libdbus-1.so.3]='libdbus-1-3'
-  [libudev.so.1]='libudev1'
-  [libdrm.so.2]='libdrm2'
-  [libgbm.so.1]='libgbm1'
-  [libEGL.so.1]='libegl1'
-  [libGL.so.1]='libgl1'
-)
-
-declare -A deps=()
-unknown=()
-while read -r soname _; do
-  [[ -n ${soname:-} ]] || continue
-  hit=${map[$soname]:-}
-  if [[ -z $hit ]]; then
-    for pattern in "${!map[@]}"; do
-      [[ $pattern == *'*'* && $soname == $pattern ]] && { hit=${map[$pattern]}; break; }
-    done
-  fi
-  if [[ -n $hit ]]; then deps[$hit]=1; else unknown+=("$soname"); fi
-done < <(ldd "$binary" | awk '$2 == "=>" && $3 ~ /^\// {print $1; next} $2 ~ /^\// {print $1}')
-
-if ((${#unknown[@]})); then
-  printf 'warning: no Debian package known for: %s\n' "${unknown[*]}" >&2
-fi
-
-# Libraries addressed with dlopen never show up in ldd but are still required:
-# fontconfig for font discovery, the Vulkan loader for blade, the Wayland client
-# protocols for the native window path when no X server is around.
-for extra in libfontconfig1 libvulkan1 libwayland-client0 libwayland-cursor0 libwayland-egl1; do
-  deps[$extra]=1
+root="$stage/quiet-md"
+install -Dm755 "$bin/quiet_md" "$root/usr/bin/quiet_md"
+install -Dm755 "$bin/quiet" "$root/usr/bin/quiet"
+strip --strip-unneeded "$root/usr/bin/quiet_md" "$root/usr/bin/quiet"
+install -Dm644 packaging/linux/com.s1dashu.quietmd.desktop "$root/usr/share/applications/com.s1dashu.quietmd.desktop"
+for s in 48 64 128 256 512; do
+  mkdir -p "$root/usr/share/icons/hicolor/${s}x$s/apps"
+  "$resize" assets/branding/app-icon.png -resize "${s}x$s" "$root/usr/share/icons/hicolor/${s}x$s/apps/com.s1dashu.quietmd.png"
 done
-
-depends=$(printf '%s\n' "${!deps[@]}" | sort | paste -sd, - | sed 's/,/, /g')
-
-installed_size=$(du -sk "$stage" | cut -f1)
-
-cat > "$stage/DEBIAN/control" <<EOF
-Package: $pkg
+install -Dm644 LICENSE "$root/usr/share/doc/quiet-md/copyright"
+# The web build for Quiet in an agent's side panel (QUIET_WEB_BUILD, as CI makes it), where `quiet mcp --app` looks.
+if [ -n "${QUIET_WEB_BUILD:-}" ]; then
+  mkdir -p "$root/usr/share/quiet" && cp -R "$QUIET_WEB_BUILD" "$root/usr/share/quiet/web"
+  rm -rf "$root/usr/share/quiet/web/libraries" "$root/usr/share/quiet/web/index.html"
+fi
+install -Dm644 THIRD_PARTY.md "$root/usr/share/doc/quiet-md/THIRD_PARTY.md"
+# The libraries the programs link, as packages (dpkg-shlibdeps wants a debian/control beside them),
+# and those GPUI opens itself: Vulkan, xkbcommon for X11, Wayland's client and cursor.
+mkdir -p "$stage/debian" "$root/DEBIAN"
+printf 'Source: quiet-md\n\nPackage: quiet-md\nArchitecture: amd64\n' > "$stage/debian/control"
+linked=$(cd "$stage" && dpkg-shlibdeps --ignore-missing-info -O quiet-md/usr/bin/quiet_md quiet-md/usr/bin/quiet | sed -n 's/^shlibs:Depends=//p')
+[ -n "$linked" ] || { echo 'dpkg-shlibdeps found no dependencies' >&2; exit 1; }
+size=$(du -sk "$root/usr" | cut -f1)
+cat > "$root/DEBIAN/control" <<CONTROL
+Package: quiet-md
 Version: $version
+Architecture: amd64
+Maintainer: s1dashu <s1dashu@users.noreply.github.com>
+Installed-Size: $size
+Depends: $linked, libvulkan1, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-data
+Recommends: fonts-noto-cjk
 Section: editors
 Priority: optional
-Architecture: $arch
-Maintainer: s1dashu <s1dashu@users.noreply.github.com>
-Installed-Size: $installed_size
-Depends: $depends
-Recommends: fonts-noto-core, fonts-noto-cjk, mesa-vulkan-drivers, xdg-desktop-portal, xdg-utils
 Homepage: https://quiet.md
-Description: fast, local-first rich-text notes app
- Quiet.md is a note-taking app and rich-text editor drawn with GPUI. Notes are
- stored as files under ~/Documents/Quiet.md, Markdown files can be edited in
- place, and export covers DocxXML-compatible formats.
-EOF
-
-(cd "$stage" && find . -path ./DEBIAN -prune -o -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
-chmod 644 "$stage/DEBIAN/md5sums" "$stage/DEBIAN/control"
-
-deb="$outdir/${pkg}_${version}_${arch}.deb"
-dpkg-deb --root-owner-group -Zxz --build "$stage" "$deb" >/dev/null
-(cd "$outdir" && sha256sum "$(basename "$deb")" > "$(basename "$deb").sha256")
-dpkg-deb --info "$deb"
-printf '%s\n' "$deb"
+Description: Quiet: local notes
+ A quiet editor for notes kept as files in folders on your computer,
+ with Markdown, boards and data tables. Includes the quiet command line tool.
+CONTROL
+deb="$out/quiet-md_${version}_amd64.deb"
+dpkg-deb --root-owner-group --build -Zxz "$root" "$deb" >/dev/null
+# Install it as a user would and run what it put on the PATH.
+sudo apt-get install -y "$deb" >/dev/null
+QUIET_NO_TELEMETRY=1 quiet version | grep -q '^quiet '
+test -x /usr/bin/quiet_md
+sudo apt-get remove -y quiet-md >/dev/null
+(cd "$out" && sha256sum "$(basename "$deb")" > "$(basename "$deb").sha256")
+printf 'deb: %s\nDepends: %s\n' "$deb" "$linked"

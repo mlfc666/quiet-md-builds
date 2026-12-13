@@ -37,6 +37,8 @@ install -d "$stage/usr/bin" "$stage/usr/share/applications" \
 
 install -m755 "$binary" "$stage/usr/bin/quiet_md"
 ln -s quiet_md "$stage/usr/bin/quiet-md"
+# 上游 0.2.11 起 CLI 就是主二进制以 quiet 之名启动；补这个链接，命令行行为一致
+ln -s quiet_md "$stage/usr/bin/quiet"
 install -m644 packaging/linux/com.s1dashu.quietmd.desktop "$stage/usr/share/applications/"
 # The icon is a build-time nicety: fall back to the checked-in 1024px PNG when
 # ImageMagick is absent instead of failing the whole package.
