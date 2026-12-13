@@ -4,7 +4,7 @@
 # (update.rs updates only the AppImage); a newer .deb installs over it. Build on Ubuntu 22.04.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'Build on Linux x86_64.' >&2; exit 1; }
+[[ $(uname -s) == Linux ]] || { echo 'Build on Linux.' >&2; exit 1; }
 if command -v magick >/dev/null 2>&1; then resize=magick; else resize=convert; fi
 bin="${CARGO_TARGET_DIR:-target}/dist"
 [ -x "$bin/quiet_md" ] && [ -x "$bin/quiet" ] || cargo build --profile dist --locked

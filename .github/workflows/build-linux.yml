@@ -61,6 +61,16 @@ jobs:
         with:
           key: linux-${{ matrix.arch }}
 
+      - name: Install the web panel toolchain
+        run: |
+          set -euo pipefail
+          ver=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
+          echo "wasm-bindgen $ver"
+          rustup target add wasm32-unknown-unknown
+          if [ ! -x "$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen" ]; then
+            cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
+          fi
+
       - name: Build
         run: cargo build --release --locked
 
