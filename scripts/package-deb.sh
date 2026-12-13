@@ -9,6 +9,7 @@ if command -v magick >/dev/null 2>&1; then resize=magick; else resize=convert; f
 bin="${CARGO_TARGET_DIR:-target}/dist"
 [ -x "$bin/quiet_md" ] && [ -x "$bin/quiet" ] || cargo build --profile dist --locked
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+debarch=$(dpkg --print-architecture)
 out="$PWD/dist/linux"
 mkdir -p "$out"
 stage=$(mktemp -d)
@@ -32,14 +33,14 @@ install -Dm644 THIRD_PARTY.md "$root/usr/share/doc/quiet-md/THIRD_PARTY.md"
 # The libraries the programs link, as packages (dpkg-shlibdeps wants a debian/control beside them),
 # and those GPUI opens itself: Vulkan, xkbcommon for X11, Wayland's client and cursor.
 mkdir -p "$stage/debian" "$root/DEBIAN"
-printf 'Source: quiet-md\n\nPackage: quiet-md\nArchitecture: amd64\n' > "$stage/debian/control"
+printf 'Source: quiet-md\n\nPackage: quiet-md\nArchitecture: %s\n' "$debarch" > "$stage/debian/control"
 linked=$(cd "$stage" && dpkg-shlibdeps --ignore-missing-info -O quiet-md/usr/bin/quiet_md quiet-md/usr/bin/quiet | sed -n 's/^shlibs:Depends=//p')
 [ -n "$linked" ] || { echo 'dpkg-shlibdeps found no dependencies' >&2; exit 1; }
 size=$(du -sk "$root/usr" | cut -f1)
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: quiet-md
 Version: $version
-Architecture: amd64
+Architecture: $debarch
 Maintainer: s1dashu <s1dashu@users.noreply.github.com>
 Installed-Size: $size
 Depends: $linked, libvulkan1, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-data
@@ -51,7 +52,7 @@ Description: Quiet: local notes
  A quiet editor for notes kept as files in folders on your computer,
  with Markdown, boards and data tables. Includes the quiet command line tool.
 CONTROL
-deb="$out/quiet-md_${version}_amd64.deb"
+deb="$out/quiet-md_${version}_${debarch}.deb"
 dpkg-deb --root-owner-group --build -Zxz "$root" "$deb" >/dev/null
 # Install it as a user would and run what it put on the PATH.
 sudo apt-get install -y "$deb" >/dev/null
