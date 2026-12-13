@@ -242,7 +242,7 @@ fn help(quota: u64) -> AnyElement {
     if !open && !cfg!(mobile) && !crate::cloud::sync_first() { b = b.tip(&lines.join("\n"), None) }
     let pop = open.then(|| {
         let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);
-        gpui::deferred(gpui::anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE))
+        gpui::deferred(gpui::anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin())
             .child(crate::design::Popover::new("sync-space-help-pop").padded().w(px(300.)).gap(px(6.))
                 .on_mouse_down_out(|_, window, _| { HELP.set((false, HELP.get().1)); window.refresh() })
                 .children(lines.into_iter().map(|l| div().w_full().min_w_0().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(l)))))
@@ -286,7 +286,7 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
     // counted with them, it read as history far past what the folders' rows show (a 1 GB folder being encrypted).
     let pending = u.pending.min(u.history);
     parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history - pending));
-    parts.push((alpha(color::warning(), 0.35), tr("未完成的上传", "Unfinished uploads").into(), pending));
+    if pending > 0 { parts.push((alpha(color::warning(), 0.35), tr("未完成的上传", "Unfinished uploads").into(), pending)) }
     // What is free: the bar's track and its legend dot, a grey that stands out on the card (light and dark; the dot 3:1 or more).
     let (track, free) = (color::ring(), color::muted_foreground());
     let bar = div().w_full().h(px(8.)).rounded_full().bg(track).overflow_hidden().flex()

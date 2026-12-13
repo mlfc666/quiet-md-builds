@@ -170,6 +170,23 @@ impl Cloud {
     /// The folder's sync, if sync is on for it.
     pub fn folder<'a>(key: &str, cx: &'a App) -> Option<&'a FolderSync> { Self::status(cx).folders.iter().find(|f| f.key == key && f.library.is_some()) }
 
+    /// A made-up status (`QUIET_CLOUD_FAKE`) lends its folders' states to the sidebar's top-level
+    /// folders `tops` (key, name), in order, as 设置 › 同步 does, so a harness run shows each mark.
+    pub fn is_fake(cx: &App) -> bool { cx.global::<Cloud>().fake }
+    pub fn lend_fake(tops: &[(String, String, PathBuf, Option<String>)], cx: &mut App) {
+        let c = cx.global::<Cloud>();
+        if !c.fake || c.status.folders.iter().zip(tops).all(|(f, t)| f.key == t.0) { return }
+        let tops: Vec<(String, String)> = tops.iter().map(|t| (t.0.clone(), t.1.clone())).collect();
+        Self::set(cx, |s| for (f, t) in s.folders.iter_mut().zip(&tops) {
+            let old = f.library.take();
+            (f.key, f.name) = t.clone();
+            // keep encryption on the folder that had it: its library id follows the key
+            let enc = old.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l));
+            f.library = old.map(|_| format!("lib-{}", f.key));
+            if enc { s.e2ee.encrypted.push(format!("lib-{}", f.key)) }
+        });
+    }
+
     fn set(cx: &mut App, f: impl FnOnce(&mut CloudStatus)) { cx.update_global::<Cloud, _>(|c, _| f(&mut c.status)) }
 
     /// Opens Google's page in the browser; the status goes SigningIn, then SignedIn
@@ -431,6 +448,12 @@ impl Cloud {
 
     // ---- a server of one's own (docs/design/cloud-self-host.md); the desktop's (the web client and phones connect with a link)
 
+    /// 重新连接 a server of one's own connected before: back to it when its session is still here, else
+    /// what's needed to connect (its key: 添加设备 elsewhere, or 用 Cloudflare 找回).
+    pub fn reconnect(base: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { let base = base.to_string(); Self::set(cx, |s| s.setup = Some(Setup::Address { base: base.clone(), cloudflare: false })); return }
+        real!(cx, backend::reconnect(base, cx));
+    }
     /// Shows connecting to or deploying a server of one's own (Settings › Sync › 自己的服务器); one connected before is gone back to.
     pub fn use_own(cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Choose)); return }
@@ -451,8 +474,14 @@ impl Cloud {
     }
     /// Cloudflare's token page opened: the Sync page waits for the token (`Setup::Token`).
     pub fn await_token(cx: &mut App) {
-        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Token { china: false })); return }
-        real!(cx, backend::await_token(cx));
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Token { china: false, recover: None })); return }
+        real!(cx, backend::await_token(None, cx));
+    }
+    /// 用 Cloudflare 找回: a new key for the server at `base`, made with a Cloudflare token (`token`, one
+    /// pasted; None: the one kept here at deploying, else Cloudflare's page opens for one), then connects.
+    pub fn recover(token: Option<&str>, base: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Connecting)); return }
+        real!(cx, backend::recover(token, base, cx));
     }
     /// Connects with a connection link (or address and key), as pasted.
     pub fn connect(text: &str, cx: &mut App) {

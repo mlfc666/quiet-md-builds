@@ -128,7 +128,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
     b.folded.hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
-        BlockKind::Code { wrap, show_code, .. } => (wrap, show_code).hash(h),
+        BlockKind::Code { wrap, show_code, lines, .. } => (wrap, show_code, lines).hash(h),
         BlockKind::Image { src, width, height, caption, crop, .. } => {
             (src, width.map(f32::to_bits), height.map(f32::to_bits), caption.as_ref().map(String::len), crop.map(|c| c.map(f32::to_bits))).hash(h)
         }
@@ -170,6 +170,8 @@ pub(super) struct Env {
     pub root: bool,
     /// Inside a grid column (no bottom margins).
     pub column: bool,
+    /// In a row of pictures (`fdl_core::picture::picture_row`): a picture fills its column.
+    pub row: bool,
     /// Inside a quote (marks dimmed, see `TextSpec::dim_marks`).
     pub quote: bool,
     /// Width of the text column this subtree lays out in (0 in table cells).
@@ -794,7 +796,8 @@ impl R<'_> {
         let g = SharedString::from(format!("code-{}", id.0));
         let st = theme::style();
         let (code_size, code_line, radius) = (theme::doc_len(st.num("pre.size")), theme::doc_len(st.num("pre.line")), st.num("pre.radius"));
-        let gutter_w = if st.flag("pre.numbers") { GUTTER_W } else { 0. };
+        // 显示行号 off on this block: no gutter, the code at the plain padding.
+        let gutter_w = if st.flag("pre.numbers") && code_lines(b) { GUTTER_W } else { 0. };
         // SF Mono 13 on a 20pt line.
         let spec = TextSpec {
             size: code_size,
@@ -911,7 +914,9 @@ impl R<'_> {
                 .id(("code-caption", id.0))
                 .flex_1()
                 .min_w(px(50.))
-                .ml(px(if gutter_w > 0. { gutter_w + 10. } else { 16. }))
+                // Without line numbers the fold button (its 16px mark at 10–26) sits
+                // where the gutter would: the caption starts past it, 8px on.
+                .ml(px(if gutter_w > 0. { gutter_w + 10. } else { 34. }))
                 .mr(px(16.))
                 .h(px(28.))
                 .flex()
@@ -1076,7 +1081,8 @@ impl R<'_> {
                         .when(!menu_on && gutter_w > 0. && diagram.is_some(), |d| {
                             d.child(div().absolute().top_0().bottom_0().left_0().w(px(gutter_w)).rounded_tl(px(radius)).bg(Theme::code_gutter()).border_r_1().border_color(Theme::code_gutter_line()))
                         })
-                        .when(gutter_w == 0., |d| d.pl(px(16.)))
+                        // Numbers turned off on this block: the code lines up with the caption.
+                        .when(gutter_w == 0., |d| d.pl(px(if code_lines(b) { 16. } else { 34. })))
                         .when(gutter_w > 0., |d| d.child(
                             // Numbers right-aligned in the gutter, code 10pt past its hairline.
                             div()
@@ -1108,6 +1114,11 @@ impl R<'_> {
 
 /// Code blocks: SF Mono 13 / 20, a 36pt line-number gutter.
 const GUTTER_W: f32 = 36.;
+
+/// A code block's 显示行号 (on unless turned off in its menu).
+fn code_lines(b: &Block) -> bool {
+    !matches!(b.kind, BlockKind::Code { lines: false, .. })
+}
 
 impl R<'_> {
     /// A Mermaid block's diagram (mermaid.rs) with its state: below the code
@@ -1222,7 +1233,7 @@ impl Editor {
     }
 }
 
-pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, quote: false, width: 0., nowrap: false };
+pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, row: false, quote: false, width: 0., nowrap: false };
 
 impl Editor {
     /// Rebuilds the list items from the document and tells the list which of
@@ -1232,7 +1243,7 @@ impl Editor {
         let mut items = vec![Item::Header];
         let mut h = FxHasher::default();
         // Every row re-measures when the text column changes width.
-        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation());
+        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation(), crate::editor::math::generation());
         seed.hash(&mut h);
         let seed = h.finish();
         self.core.doc.title.text.len().hash(&mut h);
@@ -2170,7 +2181,13 @@ impl Render for Editor {
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).
-        if self.board_open() { return div().size_full().children(self.board_el()).into_any_element(); }
+        // Focus given to the editor (its tab or window coming back, its row clicked again, a dialog
+        // closed) goes on to the board: the editor isn't drawn, so the keys went nowhere and the
+        // tool letters waited for a click on the canvas.
+        if self.board_open() {
+            if self.focus.is_focused(window) && let Some(b) = self.board_view() { b.update(cx, |b, cx| b.focus(window, cx)); }
+            return div().size_full().children(self.board_el()).into_any_element();
+        }
         // The 自定义 picker goes with the colour panel it opened in.
         if self.custom_pick.is_some() && !matches!(self.menu, Some(Menu::Color | Menu::Block { sub: Some(super::view::BlockSub::Color), .. })) {
             self.custom_pick = None;
@@ -2871,9 +2888,10 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                         .pb(px(26.))
                         .pr(px(20.))
                         .flex()
-                        // Without line numbers the text keeps the right edge's 20px inset.
-                        .when(!st.flag("pre.numbers"), |d| d.pl(px(20.)))
-                        .when(st.flag("pre.numbers"), |d| d.child(
+                        // Without line numbers the text keeps the right edge's 20px inset; turned
+                        // off on this block, it lines up with the caption (ml 28) instead.
+                        .when(!(st.flag("pre.numbers") && code_lines(b)), |d| d.pl(px(if code_lines(b) { 20. } else { 28. })))
+                        .when(st.flag("pre.numbers") && code_lines(b), |d| d.child(
                             // Number box spans x 0..36 of the outer block, text starts at 60.
                             div()
                                 .flex_none()

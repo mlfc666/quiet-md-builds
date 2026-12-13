@@ -367,18 +367,6 @@ pub fn format_time(secs: u64) -> String {
     }
 }
 
-/// Header status time ("刚刚", "5 分钟前", then like `format_time`).
-pub fn format_ago(secs: u64) -> String {
-    let ago = crate::time::now().saturating_sub(secs);
-    if ago < 60 {
-        crate::settings::text("刚刚").into()
-    } else if ago < 3600 {
-        crate::localized_format!("{} 分钟前", "{} min ago", ago / 60)
-    } else {
-        format_time(secs)
-    }
-}
-
 /// Full date ("2025年12月2日"), as in 文档信息.
 pub fn format_date(secs: u64) -> String {
     let (y, mo, d, _, _) = civil(secs);
@@ -807,6 +795,9 @@ pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElemen
 
 /// A path as people read it: the home folder as "~".
 pub(crate) fn tilde(p: &std::path::Path) -> String {
+    // never the app's own /data/user/0/… on Android, which nobody can open: where the Files app shows it
+    #[cfg(target_os = "android")]
+    if let Some(s) = crate::android::shown(p) { return s }
     match dirs::home_dir().and_then(|h| p.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
         Some(r) => format!("~/{}", r.display()),
         None => p.display().to_string(),

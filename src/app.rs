@@ -295,6 +295,7 @@ pub fn bind_keys(cx: &mut App) {
 /// (重试 / 放弃修改) and quits afterwards. Call it outside any window update
 /// (`cx.defer`): a window on the update stack cannot be asked to save.
 pub fn quit(cx: &mut App) {
+    crate::devtools::mark("quit");
     let ready = cx
         .windows()
         .into_iter()
@@ -303,6 +304,7 @@ pub fn quit(cx: &mut App) {
         .fold(true, |ready, saved| ready & saved);
     if ready {
         crate::usage::quitting();
+        crate::devtools::mark("quitting");
         cx.quit();
     }
 }
@@ -511,8 +513,6 @@ pub struct Workspace {
     pub create_nav: crate::folders::CreateNav,
     /// The account row's menu (web client, iOS), open: the row's bounds when it was pressed (`hang` places the menu).
     pub account_menu: Option<Bounds<Pixels>>,
-    /// The sidebar header's 排序 menu, open: the button's bounds when it was pressed (`hang` places the menu).
-    pub sort_menu: Option<Bounds<Pixels>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -651,14 +651,28 @@ pub struct Workspace {
 }
 
 
-/// A macOS notification (only logged when scripted).
-pub(crate) fn notify_system(title: &str, body: &str) {
-    if crate::devtools::scripted() || cfg!(target_family = "wasm") {
+/// The system's notification (only logged when scripted): macOS's through osascript, a toast on
+/// Windows (toast.rs), the desktop's on Linux (GPUI's, over D-Bus). Until 0.2.11 only macOS had one:
+/// elsewhere 日期提醒 came due without a word.
+pub(crate) fn notify_system(title: &str, body: &str, cx: &mut App) {
+    if crate::devtools::scripted() || cfg!(any(target_family = "wasm", target_os = "ios", target_os = "android")) {
         return eprintln!("notification: {title} / {body}");
     }
-    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!("display notification \"{}\" with title \"{}\"", q(body), q(title));
-    std::thread::spawn(move || std::process::Command::new("osascript").arg("-e").arg(script).status());
+    crate::logging::write(&format!("notification: {title}"));
+    #[cfg(target_os = "macos")]
+    {
+        let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("display notification \"{}\" with title \"{}\"", q(body), q(title));
+        std::thread::spawn(move || std::process::Command::new("osascript").arg("-e").arg(script).status());
+    }
+    #[cfg(windows)]
+    if let Err(e) = crate::toast::show(title, body) {
+        crate::logging::write(&format!("toast: {e}"));
+        crate::tray::notify(title, body, cx);
+    }
+    #[cfg(target_os = "linux")]
+    cx.show_system_notification(gpui::SystemNotification { tag: format!("reminder-{title}-{body}").into(), title: title.to_string().into(), body: body.to_string().into(), actions: vec![] });
+    let _ = cx;
 }
 
 impl Workspace {
@@ -741,7 +755,9 @@ impl Workspace {
             // else the nearest thing around it, else the window's own keys (`sidebar_keys`).
             cx.on_focus_lost(window, |this, window, cx| if !crate::design::focus::restore(window, cx) {
                 let f = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus.clone());
-                window.focus(&f, cx);
+                // (the image viewer closed over a note read without the keyboard: not the note)
+                let quiet = this.editor.as_ref().is_some_and(|e| e.read(cx).focus == f && e.read(cx).quiet_blur());
+                window.focus(if quiet { &this.focus } else { &f }, cx);
             }),
             // The system switched between light and dark (or the app's own look changed).
             cx.observe_window_appearance(window, |this, _, cx| if crate::settings::sync_dark(cx) { crate::settings::refresh_all(this, cx); }),
@@ -750,6 +766,7 @@ impl Workspace {
                 #[cfg(not(target_family = "wasm"))]
                 crate::cloud::e2ee::FRONT.store(window.is_window_active(), std::sync::atomic::Ordering::Relaxed);
                 if window.is_window_active() {
+                    crate::settings::reread(this, cx);
                     if let Some(id) = &this.current { crate::quick_note::used(id, cx); }
                     // Several windows share one top-level folder in front: the one coming forward
                     // puts its own back (its pasted images, its look).
@@ -883,7 +900,6 @@ impl Workspace {
             create_menu: None,
             create_nav: Default::default(),
             account_menu: None,
-            sort_menu: None,
             crumb_menu: None,
             folder_drag: Default::default(),
             tree_writes: Default::default(),
@@ -1120,6 +1136,23 @@ impl Workspace {
             }
         }
         self.sync_note_rows();
+        self.open_fresh_guides();
+    }
+
+    /// The guides just put into a new library (`guides::fresh`): their folders, and the library's
+    /// own row, open the first time they are listed.
+    fn open_fresh_guides(&mut self) {
+        // the same folder however written (/var and /private/var); a browser's paths are only ever its own
+        #[cfg(not(target_family = "wasm"))]
+        let same = |a: &std::path::Path, b: &std::path::Path| a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
+        #[cfg(target_family = "wasm")]
+        let same = |a: &std::path::Path, b: &std::path::Path| a == b;
+        for root in crate::guides::fresh() {
+            let key = self.store.shown_tops().into_iter().find(|t| same(&t.2, &root)).map(|t| t.0);
+            let parents: Vec<String> = key.map(|k| self.entries.iter().filter(|e| e.top == k).filter_map(|e| e.meta.parent.clone()).collect()).unwrap_or_default();
+            if parents.is_empty() { crate::guides::keep_fresh(root); continue }
+            self.expanded.extend(parents);
+        }
     }
 
     pub fn query(&self, cx: &App) -> String {
@@ -2194,7 +2227,7 @@ impl Workspace {
             // A folder with a 正文 is mentioned as that document (#357).
             .filter(|(e, twin)| e.note.is_none() && !**twin)
             .map(|(e, _)| e)
-            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone() })
+            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone(), path: crate::entries::path_line(&self.entries.folder_path(&e.id)), top: crate::shared_store::top_of_row(&e.id).is_some() || (e.meta.parent.is_none() && e.meta.folder.is_some()) })
             .collect();
         let backlinks = self
             .entries
@@ -2602,6 +2635,7 @@ impl Render for Workspace {
         // No page picked: the default folder's page (iOS: the top-level folder read in last, `start_top`);
         // with no folder open, the empty state. There is no page above the top-level folders.
         self.settle_default(cx);
+        self.note_shown(cx);
         crate::design::menu::set_viewport(window);
         self.sync_note_rows();
         self.phone_tick(window);
@@ -2704,7 +2738,7 @@ impl Render for Workspace {
         let assets_page = self.render_assets_page(window, cx);
         let email_login = self.render_email_login(window, cx);
         let e2ee_recover = self.render_e2ee_recover(window, cx);
-        let history = self.render_history(cx);
+        let history = self.render_history(window, cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
         // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
         // A window listener rather than a mouse handler on the root, whose `is_hovered` a child over
