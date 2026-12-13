@@ -53,7 +53,8 @@ jobs:
             build-essential pkg-config cmake clang \
             libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev \
             libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev \
-            libxcb1-dev python3 imagemagick file wget
+            libxcb1-dev python3 imagemagick file wget \
+            dpkg-dev zsh libfuse2
 
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
