@@ -117,8 +117,15 @@ jobs:
             echo "::warning::$latest carries version $version in Cargo.toml; tagging it as $latest."
           fi
 
+          if git rev-parse -q --verify "refs/tags/$latest" > /dev/null; then
+            echo "::error::本地已存在 tag $latest，但远端没有；先删除本地 tag 再重跑"
+            exit 1
+          fi
           git tag -a "$latest" "$target" -m "Quiet.md ${latest#v} (upstream release)"
-          git push origin "refs/tags/$latest"
+          if ! err=$(git push origin "refs/tags/$latest" 2>&1); then
+            echo "::error::推送 tag $latest 失败：$err"
+            exit 1
+          fi
           echo "tag=$latest" >> "$GITHUB_OUTPUT"
           echo 'released=true' >> "$GITHUB_OUTPUT"
 
