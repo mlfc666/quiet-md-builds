@@ -1,0 +1,283 @@
+diff --git a/src/main.rs b/src/main.rs
+index 12a23134..16095e46 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -339,6 +339,8 @@ fn main() {
+     // The restart into an update's helper (Windows), started by the copy that quits.
+     #[cfg(windows)]
+     if let Some(rest) = std::env::args_os().nth(1).filter(|a| a == "--update-swap").map(|_| std::env::args_os().skip(2).collect::<Vec<_>>()) { std::process::exit(update::swap_main(&rest)) }
++    // 导出 PDF 的子进程：GTK 在它自己的主线程初始化、也在同一线程退出，与主程序互不影响。
++    if let Some(code) = printing::helper_command() { std::process::exit(code) }
+     #[cfg(any(target_os = "macos", windows))]
+     if let Some(args) = cli_args() { quiet_cli::main(args) }
+     // `--self-test`: runs the built-in release checks in launches of its own.
+diff --git a/src/printing.rs b/src/printing.rs
+index e6b64516..2102f47d 100644
+--- a/src/printing.rs
++++ b/src/printing.rs
+@@ -9,10 +9,10 @@ use std::path::PathBuf;
+ #[cfg(any(target_os = "macos", target_os = "windows"))]
+ use std::time::Duration;
+ 
+-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
++pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"));
+ 
+ pub enum Job {
+-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))] // No backend elsewhere.
++    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))] // No backend elsewhere.
+     Pdf(PathBuf),
+     Print,
+ }
+@@ -31,13 +31,251 @@ pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut
+         let html = if numbers { html.replacen("</head>", "<style>@page{@bottom-center{content:counter(page);font:9pt sans-serif;color:#737373}}</style></head>", 1) } else { html };
+         webview2::run(html, title, job, parent, cx).await
+     }
+-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
++    #[cfg(target_os = "linux")]
++    {
++        let _ = (title, numbers, parent);
++        webkitgtk::run_async(html, job, cx).await
++    }
++    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+     {
+         let _ = (html, title, job, numbers, parent, cx);
+         Err(crate::settings::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows").into())
+     }
+ }
+ 
++/// 子进程入口：`quiet_md --pdf-helper <in.html> <out.pdf>`。
++///
++/// 导出放在子进程里做：GTK 必须在初始化它的线程上使用，而 GLib 的退出钩子跑在
++/// 进程主线程——放到别的线程会在退出时崩；留在主进程又会冻住界面。
++pub fn helper_command() -> Option<i32> {
++    let mut args = std::env::args_os();
++    let _ = args.next();
++    if args.next().as_deref() != Some(std::ffi::OsStr::new("--pdf-helper")) {
++        return None;
++    }
++    let (Some(input), Some(output)) = (args.next(), args.next()) else {
++        eprintln!("usage: --pdf-helper <in.html> <out.pdf>");
++        return Some(2);
++    };
++    #[cfg(target_os = "linux")]
++    {
++        let html = match std::fs::read_to_string(&input) {
++            Ok(html) => html,
++            Err(e) => {
++                eprintln!("读取 HTML 失败：{e}");
++                return Some(1);
++            }
++        };
++        let code = match webkitgtk::export_blocking(&html, std::path::Path::new(&output)) {
++            Ok(()) => 0,
++            Err(e) => {
++                eprintln!("导出失败：{e}");
++                1
++            }
++        };
++        // 产物已落盘；跳过 GLib 的退出清理（这一步在链接版里是干净的，
++        // 但导出进程没有别的收尾要做，_exit 更省事也更稳）。
++        use std::io::Write;
++        let _ = std::io::stdout().flush();
++        let _ = std::io::stderr().flush();
++        unsafe { libc::_exit(code) }
++    }
++    #[allow(unreachable_code)]
++    {
++        let _ = (input, output);
++        eprintln!("仅 Linux 支持");
++        Some(1)
++    }
++}
++
++#[cfg(target_os = "linux")]
++mod webkitgtk {
++    //! 下载为 → PDF on Linux: the page laid out by WebKitGTK — the engine family the Mac app
++    //! prints with — and written through GTK's "Print to File" backend.
++    //!
++    //! 两个决定：
++    //!
++    //! * **链接而不是 dlopen。** dlopen 进来的 WebKit 在进程退出时与 GLib 的退出钩子
++    //!   冲突（SIGSEGV），链接进去则正常。
++    //! * **跑在 `--pdf-helper` 子进程里。** 主进程要留给 GPUI 的事件循环；子进程自己
++    //!   初始化 GTK、自己退出，界面不会被冻住。
++    //!
++    //! 只调用非变参的 C 函数——`g_signal_connect` 是变参，Rust 传不了——所以用轮询
++    //! 等待状态，而不是等信号。
++
++    use super::Job;
++    use std::ffi::{c_char, c_double, c_int, c_void, CString};
++    use std::path::{Path, PathBuf};
++    use std::time::{Duration, Instant};
++
++    type Widget = *mut c_void;
++    type GObject = *mut c_void;
++
++    /// `GtkUnit` 的毫米。
++    const GTK_UNIT_MM: c_int = 3;
++    /// A4，上下 20mm、左右 18mm。
++    const MARGIN_V: c_double = 20.0;
++    const MARGIN_H: c_double = 18.0;
++
++    #[link(name = "gtk-3")]
++    unsafe extern "C" {
++        fn gtk_init(argc: *mut c_int, argv: *mut *mut *mut c_char);
++        fn gtk_main_iteration_do(blocking: c_int) -> c_int;
++        fn gtk_offscreen_window_new() -> Widget;
++        fn gtk_container_add(container: Widget, widget: Widget);
++        fn gtk_widget_show_all(widget: Widget);
++        fn gtk_print_settings_new() -> GObject;
++        fn gtk_print_settings_set(settings: GObject, key: *const c_char, value: *const c_char);
++        fn gtk_page_setup_new() -> GObject;
++        fn gtk_paper_size_new(name: *const c_char) -> GObject;
++        fn gtk_page_setup_set_paper_size_and_default_margins(setup: GObject, size: GObject);
++        fn gtk_page_setup_set_top_margin(setup: GObject, margin: c_double, unit: c_int);
++        fn gtk_page_setup_set_bottom_margin(setup: GObject, margin: c_double, unit: c_int);
++        fn gtk_page_setup_set_left_margin(setup: GObject, margin: c_double, unit: c_int);
++        fn gtk_page_setup_set_right_margin(setup: GObject, margin: c_double, unit: c_int);
++    }
++
++    #[link(name = "webkit2gtk-4.1")]
++    unsafe extern "C" {
++        fn webkit_web_view_new() -> Widget;
++        fn webkit_web_view_load_html(view: Widget, content: *const c_char, base: *const c_char);
++        fn webkit_web_view_is_loading(view: Widget) -> c_int;
++        fn webkit_print_operation_new(view: Widget) -> GObject;
++        fn webkit_print_operation_set_print_settings(operation: GObject, settings: GObject);
++        fn webkit_print_operation_set_page_setup(operation: GObject, setup: GObject);
++        fn webkit_print_operation_print(operation: GObject);
++    }
++
++    /// 在 `--pdf-helper` 子进程里把 HTML 排成 PDF。阻塞；调用方是子进程的主线程。
++    pub(super) fn export_blocking(html: &str, pdf: &Path) -> Result<(), String> {
++        let html = CString::new(html).map_err(|e| format!("HTML 含空字节：{e}"))?;
++        let uri = CString::new(format!("file://{}", pdf.display())).map_err(|e| format!("路径含空字节：{e}"))?;
++
++        unsafe {
++            gtk_init(std::ptr::null_mut(), std::ptr::null_mut());
++
++            let window = gtk_offscreen_window_new();
++            if window.is_null() {
++                return Err(crate::settings::tr("无法创建离屏窗口", "Couldn't create an offscreen window").into());
++            }
++            let view = webkit_web_view_new();
++            if view.is_null() {
++                return Err(crate::settings::tr("无法创建 WebView", "Couldn't create a WebView").into());
++            }
++            gtk_container_add(window, view);
++            gtk_widget_show_all(window);
++
++            webkit_web_view_load_html(view, html.as_ptr(), std::ptr::null());
++
++            // 等排版完成，再多空转几帧让字体与图片落定。
++            let deadline = Instant::now() + Duration::from_secs(60);
++            while webkit_web_view_is_loading(view) != 0 {
++                if Instant::now() > deadline {
++                    return Err(crate::settings::tr("页面渲染超时", "Laying the page out timed out").into());
++                }
++                gtk_main_iteration_do(0);
++                std::thread::sleep(Duration::from_millis(5));
++            }
++            for _ in 0..50 {
++                gtk_main_iteration_do(0);
++                std::thread::sleep(Duration::from_millis(5));
++            }
++
++            let settings = gtk_print_settings_new();
++            let page = gtk_page_setup_new();
++            let paper = gtk_paper_size_new(c"iso_a4".as_ptr());
++            // 「打印到文件」是 GTK 的虚拟打印机，必须显式选中，否则会走系统打印机。
++            gtk_print_settings_set(settings, c"printer".as_ptr(), c"Print to File".as_ptr());
++            gtk_print_settings_set(settings, c"output-file-format".as_ptr(), c"pdf".as_ptr());
++            gtk_print_settings_set(settings, c"output-uri".as_ptr(), uri.as_ptr());
++            gtk_page_setup_set_paper_size_and_default_margins(page, paper);
++            gtk_page_setup_set_top_margin(page, MARGIN_V, GTK_UNIT_MM);
++            gtk_page_setup_set_bottom_margin(page, MARGIN_V, GTK_UNIT_MM);
++            gtk_page_setup_set_left_margin(page, MARGIN_H, GTK_UNIT_MM);
++            gtk_page_setup_set_right_margin(page, MARGIN_H, GTK_UNIT_MM);
++
++            let operation = webkit_print_operation_new(view);
++            webkit_print_operation_set_print_settings(operation, settings);
++            webkit_print_operation_set_page_setup(operation, page);
++            webkit_print_operation_print(operation);
++
++            // 打印是异步的：一直推进事件队列，直到文件大小连续几次不再变化。
++            let deadline = Instant::now() + Duration::from_secs(180);
++            let (mut stable, mut last) = (0u32, u64::MAX);
++            loop {
++                gtk_main_iteration_do(0);
++                std::thread::sleep(Duration::from_millis(10));
++                let len = std::fs::metadata(pdf).map(|m| m.len()).unwrap_or(0);
++                if len > 0 && len == last {
++                    stable += 1;
++                    if stable >= 3 {
++                        break;
++                    }
++                } else {
++                    stable = 0;
++                }
++                last = len;
++                if Instant::now() > deadline {
++                    return Err(crate::settings::tr("写入 PDF 超时", "Writing the PDF timed out").into());
++                }
++            }
++        }
++        Ok(())
++    }
++
++    /// 主进程侧：把 HTML 交给子进程，等它写完。异步，不阻塞界面。
++    pub(super) async fn run_async(html: String, job: Job, cx: &mut gpui::AsyncApp) -> Result<bool, String> {
++        let pdf = match job {
++            Job::Pdf(path) => path,
++            // 打印机需要 GTK 的打印对话框和真实父窗口；Linux 版先只做导出。
++            Job::Print => {
++                return Err(crate::settings::tr(
++                    "Linux 版本暂不支持直接打印，请用「下载为 › PDF」",
++                    "Printing to a printer isn't supported on Linux yet; use Download as › PDF",
++                )
++                .into())
++            }
++        };
++        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
++            return Err(crate::settings::tr(
++                "导出 PDF 需要图形会话（无法从纯终端运行）",
++                "PDF export needs a graphical session",
++            )
++            .into());
++        }
++
++        // 先把 HTML 落到临时文件，再让子进程去排版与打印。
++        let stamp = std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .map(|d| d.as_nanos())
++            .unwrap_or(0);
++        let input: PathBuf = std::env::temp_dir().join(format!("quiet-md-print-{stamp}.html"));
++        std::fs::write(&input, html.as_bytes()).map_err(|e| format!("写入临时 HTML 失败：{e}"))?;
++
++        let exe = std::env::current_exe().map_err(|e| format!("找不到自身路径：{e}"))?;
++        let target = pdf.clone();
++        let status = cx
++            .background_executor()
++            .spawn(async move {
++                let status = std::process::Command::new(exe)
++                    .arg("--pdf-helper")
++                    .arg(&input)
++                    .arg(&target)
++                    .status();
++                let _ = std::fs::remove_file(&input);
++                status
++            })
++            .await
++            .map_err(|e| format!("启动导出进程失败：{e}"))?;
++
++        if !status.success() || !pdf.exists() {
++            return Err(crate::settings::tr("导出 PDF 失败", "Exporting the PDF failed").into());
++        }
++        Ok(true)
++    }
++}
++
++
+ /// The GPUI window's native handle: its NSView on macOS (the print panel
+ /// opens as its sheet), its HWND on Windows (owner of the print dialog).
+ pub fn parent_of(window: &Window) -> usize {

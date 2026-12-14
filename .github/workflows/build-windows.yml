@@ -59,6 +59,11 @@ jobs:
       # script lacks is one expression, applied here rather than on a branch
       # because upstream owns the file and the stable builds never need it —
       # for `0.1.14` it produces exactly the same `0,1,14,0` as before.
+      - name: Apply the Linux PDF patch
+        # 补丁给 Linux 加 WebKitGTK 导出后端；上游文件在 git 里保持原样，
+        # 补丁在这个工作区里打（打不上就明确失败，而不是悄悄少一个功能）。
+        run: git apply --verbose patches/linux-pdf.patch
+
       - name: Build with the VS developer environment
         shell: pwsh
         run: |
