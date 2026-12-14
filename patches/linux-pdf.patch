@@ -12,7 +12,7 @@ index 12a23134..16095e46 100644
      if let Some(args) = cli_args() { quiet_cli::main(args) }
      // `--self-test`: runs the built-in release checks in launches of its own.
 diff --git a/src/printing.rs b/src/printing.rs
-index e6b64516..2102f47d 100644
+index e6b64516..85db24e7 100644
 --- a/src/printing.rs
 +++ b/src/printing.rs
 @@ -9,10 +9,10 @@ use std::path::PathBuf;
@@ -28,7 +28,7 @@ index e6b64516..2102f47d 100644
      Pdf(PathBuf),
      Print,
  }
-@@ -31,13 +31,251 @@ pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut
+@@ -31,13 +31,280 @@ pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut
          let html = if numbers { html.replacen("</head>", "<style>@page{@bottom-center{content:counter(page);font:9pt sans-serif;color:#737373}}</style></head>", 1) } else { html };
          webview2::run(html, title, job, parent, cx).await
      }
@@ -246,6 +246,24 @@ index e6b64516..2102f47d 100644
 +            .into());
 +        }
 +
++        // 目标目录不可写时先说清楚，别让用户对着「请重试」猜。
++        if let Some(dir) = pdf.parent() {
++            let probe = dir.join(format!(".quiet-md-write-{}", std::process::id()));
++            match std::fs::write(&probe, b"") {
++                Ok(()) => {
++                    let _ = std::fs::remove_file(&probe);
++                }
++                Err(e) => {
++                    return Err(format!(
++                        "{}：{}（{e}）",
++                        crate::settings::tr("目标目录不可写", "The target folder isn't writable"),
++                        dir.display()
++                    )
++                    .into())
++                }
++            }
++        }
++
 +        // 先把 HTML 落到临时文件，再让子进程去排版与打印。
 +        let stamp = std::time::SystemTime::now()
 +            .duration_since(std::time::UNIX_EPOCH)
@@ -256,22 +274,33 @@ index e6b64516..2102f47d 100644
 +
 +        let exe = std::env::current_exe().map_err(|e| format!("找不到自身路径：{e}"))?;
 +        let target = pdf.clone();
-+        let status = cx
++        let outcome: Result<std::process::Output, String> = cx
 +            .background_executor()
 +            .spawn(async move {
-+                let status = std::process::Command::new(exe)
++                // 收下 stderr：子进程失败时，真正的原因（GTK 写不了文件、超时…）
++                // 都在里面，丢掉就只剩一句「请重试」。
++                let output = std::process::Command::new(exe)
 +                    .arg("--pdf-helper")
 +                    .arg(&input)
 +                    .arg(&target)
-+                    .status();
++                    .output()
++                    .map_err(|e| format!("启动导出进程失败：{e}"));
 +                let _ = std::fs::remove_file(&input);
-+                status
++                output
 +            })
-+            .await
-+            .map_err(|e| format!("启动导出进程失败：{e}"))?;
++            .await;
 +
-+        if !status.success() || !pdf.exists() {
-+            return Err(crate::settings::tr("导出 PDF 失败", "Exporting the PDF failed").into());
++        let outcome = outcome?;
++        if !outcome.status.success() || !pdf.exists() {
++            let detail = String::from_utf8_lossy(&outcome.stderr).trim().to_string();
++            let tail: Vec<&str> = detail.lines().rev().take(2).collect();
++            let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" ");
++            return Err(format!(
++                "{}{}",
++                crate::settings::tr("导出 PDF 失败：", "Exporting the PDF failed: "),
++                if tail.is_empty() { crate::settings::tr("（无输出）", "(no output)").to_string() } else { tail }
++            )
++            .into());
 +        }
 +        Ok(true)
 +    }
