@@ -18,7 +18,7 @@ cd "$(dirname "$0")/.."
 command -v zstd >/dev/null || { echo 'Install zstd.' >&2; exit 1; }
 
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-pkgrel=1
+pkgrel=2
 case $(uname -m) in
   x86_64)        pkgarch=x86_64 ;;
   aarch64|arm64) pkgarch=aarch64 ;;
