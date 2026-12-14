@@ -77,6 +77,7 @@ jobs:
         id: release
         env:
           FORCE: ${{ inputs.force || false }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git fetch --no-tags --force upstream 'refs/tags/v*:refs/upstream/tags/v*'
@@ -89,41 +90,29 @@ jobs:
           fi
           echo "newest upstream release: $latest"
 
-          if git rev-parse -q --verify "refs/tags/$latest" > /dev/null; then
-            if [ "$FORCE" != true ]; then
-              echo "$latest is already released here."
-              echo 'released=false' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "rebuilding $latest on request."
-            echo "tag=$latest" >> "$GITHUB_OUTPUT"
-            echo 'released=true' >> "$GITHUB_OUTPUT"
+          # 判据是「这个版本在这里发过 release 吗」，而不是 tag 在不在：tag 可能早就
+          # 建好了却没有产物（构建没能附加到 release），那样再发一次才是对的。
+          if gh release view "$latest" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != true ]; then
+            echo "$latest is already released here."
+            echo 'released=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if git merge-base --is-ancestor "refs/upstream/tags/$latest" refs/remotes/origin/main; then
-            # main is already past this release — a tag cut from a maintenance
-            # branch, or one main merged before the split. Tag the released
-            # commit itself rather than newer code wearing its version number.
-            target="refs/upstream/tags/$latest^{commit}"
-            echo "main already contains $latest; tagging the upstream commit."
-          else
+          # tag 打在本 fork 的 main 上：main 的树 = 上游 tag + fork 新增的
+          # build-*.yml 与补丁，从它派发既有工作流可用，产物也能附到 release。
+          if ! git merge-base --is-ancestor "refs/upstream/tags/$latest" refs/remotes/origin/main; then
             bash "$RUNNER_TEMP/ci-merge-upstream.sh" main "refs/upstream/tags/$latest" main
-            target=$(git rev-parse HEAD)
           fi
+          target=$(git rev-parse refs/remotes/origin/main)
 
-          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          version=$(git show "$target:Cargo.toml" | sed -n 's/^version = "\([^"]*\)"/\1/p' | head -1)
           if [ "v$version" != "$latest" ]; then
             echo "::warning::$latest carries version $version in Cargo.toml; tagging it as $latest."
           fi
 
-          if git rev-parse -q --verify "refs/tags/$latest" > /dev/null; then
-            echo "::error::本地已存在 tag $latest，但远端没有；先删除本地 tag 再重跑"
-            exit 1
-          fi
-          git tag -a "$latest" "$target" -m "Quiet.md ${latest#v} (upstream release)"
-          if ! err=$(git push origin "refs/tags/$latest" 2>&1); then
-            # 单行输出：::error:: 只显示第一行，多行会把真正的原因藏起来
+          # tag 可能已存在且指向上游那个提交（没有本 fork 的文件），强制指过来。
+          git tag -f -a "$latest" "$target" -m "Quiet.md ${latest#v} (upstream release, this fork's build)"
+          if ! err=$(git push -f origin "refs/tags/$latest" 2>&1); then
             echo "::error::推送 tag $latest 失败：$(printf '%s' "$err" | tr '\n' ' ')"
             exit 1
           fi
@@ -143,14 +132,14 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          # 在 main 上派发：release tag 指向上游的提交，那上面没有本 fork 新增的
-          # build-*.yml（它们只存在于 main），按 tag 派发会 422。
+          # 按 tag 派发：tag 现在打在本 fork 的 main 上，既有 build-*.yml，
+          # 又能让构建工作流的 `refs/tags/v*` 条件成立、把产物附到 release。
           for wf in build-linux build-macos build-windows; do
             code=$(curl -sS -o /tmp/dispatch.json -w '%{http_code}' -X POST \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$REPO/actions/workflows/$wf.yml/dispatches" \
-              -d "{\"ref\":\"main\"}")
+              -d "{\"ref\":\"$TAG\"}")
             if [[ $code == 204 ]]; then
               echo "  $wf requested on $TAG"
             else
