@@ -53,7 +53,7 @@ jobs:
             build-essential pkg-config cmake clang \
             libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev \
             libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev \
-            libxcb1-dev python3 imagemagick file wget \
+            libxcb1-dev python3 imagemagick file wget libwebkit2gtk-4.1-dev \
             dpkg-dev zsh libfuse2
 
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -70,6 +70,11 @@ jobs:
           if [ ! -x "$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen" ]; then
             cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
           fi
+
+      - name: Apply the Linux PDF patch
+        # 补丁给 Linux 加 WebKitGTK 导出后端；上游文件在 git 里保持原样，
+        # 补丁在这个工作区里打（打不上就明确失败，而不是悄悄少一个功能）。
+        run: git apply --verbose patches/linux-pdf.patch
 
       - name: Build
         run: cargo build --release --locked

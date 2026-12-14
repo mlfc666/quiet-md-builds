@@ -64,6 +64,11 @@ jobs:
             cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
           fi
 
+      - name: Apply the Linux PDF patch
+        # 补丁给 Linux 加 WebKitGTK 导出后端；上游文件在 git 里保持原样，
+        # 补丁在这个工作区里打（打不上就明确失败，而不是悄悄少一个功能）。
+        run: git apply --verbose patches/linux-pdf.patch
+
       - name: Package (ad-hoc signed, unsigned-for-notarization)
         env:
           MACOS_TARGET: ${{ matrix.arch == 'x86_64' && 'x86_64-apple-darwin' || '' }}

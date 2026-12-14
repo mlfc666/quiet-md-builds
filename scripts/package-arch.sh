@@ -78,6 +78,7 @@ depend = openssl
 depend = zlib
 depend = bzip2
 depend = libpng
+depend = webkit2gtk-4.1
 depend = brotli
 optdepend = vulkan-swrast: software Vulkan fallback for VMs
 optdepend = noto-fonts: Latin/CJK glyph coverage
