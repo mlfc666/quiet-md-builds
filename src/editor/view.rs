@@ -264,6 +264,8 @@ pub struct Editor {
     /// I-beam left where the user clicked doesn't sit on top of the new text.
     pub pointer_hidden: bool,
     pub autoscroll: bool,
+    /// 平滑光标: the caret on its way (caret_glide.rs).
+    pub(super) caret_glide: super::caret_glide::CaretGlide,
     /// 打字机模式's glide toward the middle (丰富 motion): when the last step
     /// ran, where the page stood before it and for how many frames it hasn't
     /// moved (`apply_reveal`).
@@ -321,6 +323,8 @@ pub struct Editor {
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
+    /// The `[TOC]` lines (toc.rs), and the `core.generation` they were found at.
+    pub(super) tocs: (Option<u64>, Vec<BlockId>),
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
     /// The outline's measured width, and the generation and UI font it was measured for.
@@ -571,7 +575,7 @@ impl Editor {
                     let text = field.read(cx).text.clone();
                     this.submit_custom_color(&text, window, cx);
                 }
-                TextFieldEvent::Cancel => { this.custom_pick = None; cx.notify() }
+                TextFieldEvent::Cancel => { this.custom_pick = None; window.focus(&this.focus, cx); cx.notify() }
                 _ => cx.notify(),
             }),
             cx.subscribe_in(&link_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_link_field(ev, false, window, cx)),
@@ -626,6 +630,7 @@ impl Editor {
             focus: focus.clone(),
             cache: Default::default(),
             block_bounds: Default::default(),
+            caret_glide: Default::default(),
             grids_across: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
@@ -703,6 +708,7 @@ impl Editor {
             cat_float: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
+            tocs: Default::default(),
             cat_generation: None,
             cat_width: (None, 0.),
             cat_hover: None,
@@ -2446,6 +2452,9 @@ impl Editor {
             // Vim: Esc goes back to Normal, never into a block selection.
             self.discard_marked();
             self.vim.enter_normal(&mut self.core);
+        } else if let Some((table, r, c)) = self.core.cell_of(self.core.sel.head.block).filter(|_| self.core.sel.is_collapsed()) {
+            // In a table cell, as 飞书: Esc selects the cell itself (the cell outlined, its 填充柄 at the corner).
+            self.core.select_cells(super::table::CellSel { table, anchor: (r, c), head: (r, c), kind: super::table::CellSelKind::Range });
         } else {
             let h = self.core.sel.head.block;
             self.core.select_block(h);
@@ -3107,7 +3116,6 @@ impl Editor {
         window.focus(&self.focus, cx);
         self.cm.text_sel = None;
         self.hide_peek(cx);
-        self.tables.quiet_caption = None;
         let was = (showing && self.core.sel.is_collapsed()).then_some(self.core.sel.head);
         self.touch.menu = false;
         self.touch_down(ev, window, cx);
@@ -3555,7 +3563,7 @@ impl Editor {
             return;
         }
         let near = self.block_bounds.borrow().get(&id).is_some_and(|b| {
-            Bounds::from_corners(point(b.left() - px(60.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
+            Bounds::from_corners(point(b.left() - px(62.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
         }) || self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.dilate(px(4.)).contains(&p));
         if !near {
             self.hover = None;
@@ -3564,13 +3572,13 @@ impl Editor {
     }
 
     /// The block whose handle `p` would show: the smallest handle target
-    /// under it, or in the 60px left of one (its handle's reach, in a 分栏 column after the first).
+    /// under it, or in the 62px left of one (its handle's reach, in a 分栏 column after the first).
     pub(super) fn hover_target(&self, p: Point<Pixels>) -> Option<BlockId> {
         let bb = self.block_bounds.borrow();
         let mut best: Option<(f32, BlockId)> = None;
         for id in &self.handle_targets {
             let Some(b) = bb.get(id) else { continue };
-            let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
+            let ext = Bounds::from_corners(point(b.left() - px(62.), b.top()), b.bottom_right());
             // A narrow handle (分栏) reaches no further than its column gap.
             if ext.contains(&p) && !(self.narrow_handle(*id) && p.x < b.left() + px(self.handle_dx(*id, false) - 2.)) {
                 let area = f32::from(b.size.width) * f32::from(b.size.height);
@@ -3698,6 +3706,13 @@ impl Editor {
             BlockAct::HeaderRow => self.core.table_toggle_header_row(block),
             BlockAct::HeaderCol => self.core.table_toggle_header_col(block),
             BlockAct::DistributeCols => self.core.table_distribute(block),
+            BlockAct::Caption => {
+                self.core.clear_block_sel();
+                self.core.cell_sel = None;
+                self.tables.caption_open = Some((block, false));
+                self.focus_caption(block, super::caption::CaptionKind::Table, window, cx);
+                return;
+            }
         }
         window.focus(&self.focus, cx);
         self.changed(window, cx);
@@ -3744,6 +3759,7 @@ impl Editor {
         self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
         self.core.smart_typed(&s);
+        self.core.calc_typed(&s);
         self.core.pair_typed(&s);
         if s == " " {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();
@@ -3770,6 +3786,7 @@ impl Editor {
             md_shortcuts: p.md_shortcuts,
             auto_pair: p.auto_pair,
             smart_punct: p.smart_punct,
+            calc: p.calc,
             code_indent: match p.code_indent.as_str() { "2" => 2, "tab" => 0, _ => 4 },
         };
     }
@@ -3836,6 +3853,8 @@ pub enum BlockAct {
     HeaderRow,
     HeaderCol,
     DistributeCols,
+    /// A table's 添加标题 / 编辑标题: its caption line opens with the caret in it.
+    Caption,
 }
 
 impl EntityInputHandler for Editor {

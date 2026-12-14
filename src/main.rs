@@ -86,6 +86,7 @@ mod reminders;
 mod tree_keys;
 mod page_keys;
 mod printing;
+mod reduce_motion;
 mod search;
 mod comments_page;
 mod assets_page;
@@ -100,6 +101,7 @@ mod selftest {
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
 }
 mod sidebar;
+mod sidebar_slide;
 mod local_files;
 mod loading;
 mod local_folders;
