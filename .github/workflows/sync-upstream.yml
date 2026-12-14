@@ -143,12 +143,14 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
+          # 在 main 上派发：release tag 指向上游的提交，那上面没有本 fork 新增的
+          # build-*.yml（它们只存在于 main），按 tag 派发会 422。
           for wf in build-linux build-macos build-windows; do
             code=$(curl -sS -o /tmp/dispatch.json -w '%{http_code}' -X POST \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$REPO/actions/workflows/$wf.yml/dispatches" \
-              -d "{\"ref\":\"$TAG\"}")
+              -d "{\"ref\":\"main\"}")
             if [[ $code == 204 ]]; then
               echo "  $wf requested on $TAG"
             else
