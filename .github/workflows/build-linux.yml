@@ -78,6 +78,9 @@ jobs:
         run: cargo test --release --locked -p fdl_core
 
       - name: Package .deb
+        # 上游的 package-deb.sh 只支持 x86_64（硬编码 amd64、只在该架构验证过）；
+        # arm64 用 tarball 与 Arch 包，不改上游脚本。
+        if: matrix.arch == 'x86_64'
         run: scripts/package-deb.sh
 
       - name: Package tarball
