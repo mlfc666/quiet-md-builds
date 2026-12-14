@@ -53,12 +53,23 @@ jobs:
             build-essential pkg-config cmake clang \
             libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev \
             libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev \
-            libxcb1-dev python3 imagemagick file wget
+            libxcb1-dev python3 imagemagick file wget \
+            dpkg-dev zsh libfuse2
 
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-${{ matrix.arch }}
+
+      - name: Install the web panel toolchain
+        run: |
+          set -euo pipefail
+          ver=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
+          echo "wasm-bindgen $ver"
+          rustup target add wasm32-unknown-unknown
+          if [ ! -x "$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen" ]; then
+            cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
+          fi
 
       - name: Build
         run: cargo build --release --locked

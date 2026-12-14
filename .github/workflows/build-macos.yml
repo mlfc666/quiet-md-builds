@@ -54,10 +54,26 @@ jobs:
           key: macos-${{ matrix.arch }}
           env-vars: MACOSX_DEPLOYMENT_TARGET
 
+      - name: Install the web panel toolchain
+        run: |
+          set -euo pipefail
+          ver=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
+          echo "wasm-bindgen $ver"
+          rustup target add wasm32-unknown-unknown
+          if [ ! -x "$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen" ]; then
+            cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
+          fi
+
       - name: Package (ad-hoc signed, unsigned-for-notarization)
         env:
           MACOS_TARGET: ${{ matrix.arch == 'x86_64' && 'x86_64-apple-darwin' || '' }}
-        run: scripts/release.sh
+        run: |
+          set -o pipefail
+          # 日志下载在部分网络下不可用，失败时把末尾输出打进 annotation
+          if ! scripts/release.sh 2>&1 | tee "$RUNNER_TEMP/release.log"; then
+            echo "::error::release.sh 失败：$(tail -n 20 "$RUNNER_TEMP/release.log" | tr '\n' ' ' | tr -s ' ')"
+            exit 1
+          fi
 
       - name: Collect packages
         run: |
