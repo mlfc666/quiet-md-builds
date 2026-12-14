@@ -264,6 +264,8 @@ pub struct Editor {
     /// I-beam left where the user clicked doesn't sit on top of the new text.
     pub pointer_hidden: bool,
     pub autoscroll: bool,
+    /// 平滑光标: the caret on its way (caret_glide.rs).
+    pub(super) caret_glide: super::caret_glide::CaretGlide,
     /// 打字机模式's glide toward the middle (丰富 motion): when the last step
     /// ran, where the page stood before it and for how many frames it hasn't
     /// moved (`apply_reveal`).
@@ -321,6 +323,8 @@ pub struct Editor {
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
+    /// The `[TOC]` lines (toc.rs), and the `core.generation` they were found at.
+    pub(super) tocs: (Option<u64>, Vec<BlockId>),
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
     /// The outline's measured width, and the generation and UI font it was measured for.
@@ -626,6 +630,7 @@ impl Editor {
             focus: focus.clone(),
             cache: Default::default(),
             block_bounds: Default::default(),
+            caret_glide: Default::default(),
             grids_across: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
@@ -703,6 +708,7 @@ impl Editor {
             cat_float: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
+            tocs: Default::default(),
             cat_generation: None,
             cat_width: (None, 0.),
             cat_hover: None,
@@ -774,8 +780,10 @@ impl Editor {
     // ---- bookkeeping
 
     /// 阅读位置: the top row and how far into it the page sits. `None` at the
-    /// very top, so a document that was never scrolled keeps no entry.
+    /// very top, so a document that was never scrolled keeps no entry. One not drawn
+    /// yet is still where it is to be put.
     pub fn scroll_top(&self) -> Option<(usize, f32)> {
+        if self.restore_top.is_some() { return self.restore_top }
         let top = self.list.logical_scroll_top();
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
     }
@@ -1621,6 +1629,7 @@ impl Editor {
         };
         match self.whole_blocks() {
             Some(ids) => self.core.apply_marks_to_blocks(&ids, f),
+            None if self.vim_enabled() => self.vim.format(&mut self.core, |core| core.apply_marks(f)),
             None => self.core.apply_marks(f),
         }
         self.changed(window, cx);
@@ -1700,6 +1709,8 @@ impl Editor {
             } else {
                 self.core.apply_marks_to_blocks(&ids, move |m| set(m, true));
             }
+        } else if self.vim_enabled() {
+            self.vim.format(&mut self.core, |core| core.toggle_mark(get, set));
         } else {
             self.core.toggle_mark(get, set);
         }
@@ -2744,6 +2755,7 @@ impl Editor {
         self.slash = None;
         self.marked = None;
         self.core.undo();
+        if self.vim_enabled() { self.vim.after_undo(&mut self.core); }
         self.changed(window, cx);
     }
 
@@ -2755,6 +2767,7 @@ impl Editor {
         self.slash = None;
         self.marked = None;
         self.core.redo();
+        if self.vim_enabled() { self.vim.after_undo(&mut self.core); }
         self.changed(window, cx);
     }
 
@@ -2980,7 +2993,10 @@ impl Editor {
             .on_action(guard(cx, |e, _: &k::VimCtrlD, w, cx| e.vim_ctrl('d', w, cx)))
             .on_action(guard(cx, |e, _: &k::VimCtrlU, w, cx| e.vim_ctrl('u', w, cx)))
             .on_action(guard(cx, |e, _: &k::VimCtrlO, w, cx| e.vim_ctrl('o', w, cx)))
-            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| e.vim_ctrl('i', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| {
+                // off the Mac 斜体 is Ctrl+I too: in Visual, where there is nowhere to jump, it is that
+                if !cfg!(target_os = "macos") && e.vim_in_visual() { e.on_italic(&k::Italic, w, cx) } else { e.vim_ctrl('i', w, cx) }
+            }))
             .on_action(guard(cx, Self::on_backspace))
             .on_action(guard(cx, Self::on_delete))
             .on_action(guard(cx, Self::on_delete_word_back))
@@ -3545,7 +3561,7 @@ impl Editor {
             return;
         }
         let near = self.block_bounds.borrow().get(&id).is_some_and(|b| {
-            Bounds::from_corners(point(b.left() - px(60.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
+            Bounds::from_corners(point(b.left() - px(62.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
         }) || self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.dilate(px(4.)).contains(&p));
         if !near {
             self.hover = None;
@@ -3554,13 +3570,13 @@ impl Editor {
     }
 
     /// The block whose handle `p` would show: the smallest handle target
-    /// under it, or in the 60px left of one (its handle's reach, in a 分栏 column after the first).
+    /// under it, or in the 62px left of one (its handle's reach, in a 分栏 column after the first).
     pub(super) fn hover_target(&self, p: Point<Pixels>) -> Option<BlockId> {
         let bb = self.block_bounds.borrow();
         let mut best: Option<(f32, BlockId)> = None;
         for id in &self.handle_targets {
             let Some(b) = bb.get(id) else { continue };
-            let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
+            let ext = Bounds::from_corners(point(b.left() - px(62.), b.top()), b.bottom_right());
             // A narrow handle (分栏) reaches no further than its column gap.
             if ext.contains(&p) && !(self.narrow_handle(*id) && p.x < b.left() + px(self.handle_dx(*id, false) - 2.)) {
                 let area = f32::from(b.size.width) * f32::from(b.size.height);
@@ -3734,6 +3750,7 @@ impl Editor {
         self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
         self.core.smart_typed(&s);
+        self.core.calc_typed(&s);
         self.core.pair_typed(&s);
         if s == " " {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();
@@ -3760,6 +3777,7 @@ impl Editor {
             md_shortcuts: p.md_shortcuts,
             auto_pair: p.auto_pair,
             smart_punct: p.smart_punct,
+            calc: p.calc,
             code_indent: match p.code_indent.as_str() { "2" => 2, "tab" => 0, _ => 4 },
         };
     }
