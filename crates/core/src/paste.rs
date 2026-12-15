@@ -544,7 +544,9 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     trim_end_spaces(para);
                     para.push("\n", ctx.marks.clone());
                 }
-                // Superscript / subscript text is wrapped in parentheses.
+                // Superscript / subscript text is wrapped in parentheses; an empty one is nothing (Gemini's
+                // citation marks: `<sup data-turn-source-index>` with no number in it, made "()" in every sentence).
+                "sup" | "sub" if { let mut t = String::new(); raw_text(n, &mut t); t.trim().is_empty() } => {}
                 "sup" | "sub" => {
                     let c = inline_ctx(n, &t, &st, ctx);
                     para.push("(", c.marks.clone());
@@ -675,8 +677,11 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                             }
                         }
                     }
-                    // An empty paragraph is a blank line.
-                    if out.len() == before && t == "p" {
+                    // An empty paragraph is a blank line, but not the `<p></p>` a stray `</p>` leaves after a box of
+                    // the page's own controls that ended its paragraph (Gemini's sources chip: a `<div>` holding a
+                    // button, inside the `<p>`).
+                    let stray = n.children.borrow().is_empty() && prev_element(n).is_some_and(|p| tag(&p).as_deref() == Some("div") && { let mut t = String::new(); raw_text(&p, &mut t); t.trim().is_empty() } && find(&p, "img").is_none());
+                    if out.len() == before && t == "p" && !stray {
                         let mut b = Block::text("");
                         b.align = bctx.align.unwrap_or_default();
                         out.push(b);
@@ -1004,6 +1009,20 @@ fn code(pre: &Handle, label: Option<String>) -> Block {
     let lang = code_lang(pre).or_else(|| inner.as_ref().and_then(code_lang)).or(label);
     let lang = lang.map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
     Block::new(BlockKind::code(lang), RichText::plain(text))
+}
+
+/// The element before `n` among its parent's children (text of white space and comments aside).
+fn prev_element(n: &Handle) -> Option<Handle> {
+    let parent = n.parent.take();
+    let p = parent.as_ref().and_then(|w| w.upgrade());
+    n.parent.set(parent);
+    let kids = p?.children.borrow().clone();
+    let at = kids.iter().position(|c| std::rc::Rc::ptr_eq(c, n))?;
+    kids[..at].iter().rev().find(|c| match &c.data {
+        NodeData::Text { contents } => !contents.borrow().trim().is_empty(),
+        NodeData::Comment { .. } => false,
+        _ => true,
+    }).filter(|c| matches!(c.data, NodeData::Element { .. })).cloned()
 }
 
 /// Language from `language-x` / `lang-x` / `highlight-source-x` classes or a
@@ -2034,13 +2053,13 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width, share)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body).map(|(a, s, w)| (a, s, w, None))) {
+        if off.file && let Some((alt, src, width, share, side)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None, None) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body).map(|(a, s, w)| (a, s, w, None, None))) {
             let caption = (off.alt && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
                 BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None, share },
                 RichText::default(),
             );
-            b.align = crate::model::Align::Center;
+            b.align = side.unwrap_or(crate::model::Align::Center);
             out.push(b);
             i += 1;
             continue;
@@ -2216,8 +2235,10 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
 
 /// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
 /// READMEs and some editors write a picture: its alt, src and width in px
-/// (`auto`, percentages and the height are left to the picture itself).
-fn html_image_line(s: &str) -> Option<(String, String, Option<f32>, Option<f32>)> {
+/// (`auto`, percentages and the height are left to the picture itself), and its
+/// `align="left"` / `"right"` (as our own Markdown writes a picture set to one side, #763).
+#[allow(clippy::type_complexity)]
+fn html_image_line(s: &str) -> Option<(String, String, Option<f32>, Option<f32>, Option<crate::model::Align>)> {
     if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s.ends_with('>') { return None; }
     let dom = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut s.as_bytes()).ok()?;
     let body = find(&dom.document, "body")?;
@@ -2225,7 +2246,9 @@ fn html_image_line(s: &str) -> Option<(String, String, Option<f32>, Option<f32>)
     let [img] = &kids[..] else { return None };
     if tag(img).as_deref() != Some("img") { return None; }
     let src = attr(img, "src")?.trim().to_string();
-    (!src.is_empty()).then(|| (attr(img, "alt").unwrap_or_default().trim().to_string(), src, width_px(img), width_share(img)))
+    use crate::model::Align;
+    let side = attr(img, "align").and_then(|a| match a.trim().to_ascii_lowercase().as_str() { "left" => Some(Align::Left), "right" => Some(Align::Right), "center" | "middle" => Some(Align::Center), _ => None });
+    (!src.is_empty()).then(|| (attr(img, "alt").unwrap_or_default().trim().to_string(), src, width_px(img), width_share(img), side))
 }
 
 /// `width="50%"` (as our own Markdown writes a picture set to 50%): its share of the column.
@@ -2515,8 +2538,10 @@ pub(crate) fn math_at(prev: Option<char>, rest: &str) -> Option<(usize, usize)> 
     None
 }
 
+/// (Chinese and the like run on without spaces: `标题$x^2$` is an equation, as Pandoc and
+/// Obsidian read it, #752; only an ASCII letter or digit next to a `$` makes it words)
 pub(crate) fn math_boundary(c: Option<char>) -> bool {
-    c.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation() || "，。；：！？、（）【】《》“”‘’".contains(c))
+    c.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation() || !c.is_ascii())
 }
 
 pub fn markdown_equation_source(src: &str) -> String {
@@ -3293,6 +3318,13 @@ mod tests {
         // MathJax 2's script, and MathML alone with its annotation.
         let x = xml("<p>设 <script type=\"math/tex\">x_1</script>，则</p><script type=\"math/tex; mode=display\">y=2</script><p><math display=\"block\"><semantics><mi>z</mi><annotation encoding=\"TeX\">z</annotation></semantics></math></p>");
         assert_eq!(x, "<title></title>\n<p>设 <latex>x_1</latex>，则</p>\n<p align=\"center\"><latex>y=2</latex></p>\n<p align=\"center\"><latex>z</latex></p>\n");
+    }
+
+    #[test]
+    fn citation_marks_with_nothing_in_them_leave_nothing() {
+        // Gemini's answer: an empty `<sup>` for each citation, its sources chip a `<div>` (a button) inside the `<p>`
+        let x = xml("<p>主要事务如下：<source-footnote><sup class=\"superscript\" data-turn-source-index=\"1\"><!----></sup></source-footnote><sources-carousel-inline>   <source-inline-chip><div class=\"source-inline-chip-container\"><button><span class=\"source-title\">中国新闻网</span></button></div></source-inline-chip></sources-carousel-inline></p><p>x<sup>2</sup></p>");
+        assert_eq!(x, "<title></title>\n<p>主要事务如下：</p>\n<p>x(2)</p>\n");
     }
 
     #[test]
