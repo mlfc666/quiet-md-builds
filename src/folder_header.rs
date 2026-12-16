@@ -37,7 +37,8 @@ impl Workspace {
         let display = icon_btn("page-view", shown.icon()).relative().has_popup().selected(view_open).child(self.folder_page.track("page-view"))
             .when(!view_open, |d| d.tip(tr("显示", "View"), None))
             .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.folder_page.view_menu = !view_open; w.folder_page.sort_sub = false; cx.notify(); }))
-            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| { w.folder_page.view_menu = !view_open; w.folder_page.sort_sub = false; cx.notify(); })));
+            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| { w.folder_page.view_menu = !view_open; w.folder_page.sort_sub = false; cx.notify(); })))
+            .on_key_down(crate::design::menu::arrows_open(cx.listener(|w, _, _, cx| { w.folder_page.view_menu = true; w.folder_page.sort_sub = false; cx.notify(); })));
         // the folder's "…": its sidebar row's menu (`folder_row_menu`), 批量管理 first
         let more = {
             let (id, open) = (folder.to_string(), self.row_menu.as_ref().is_some_and(|m| m.from.as_deref() == Some(TB_MORE)));
@@ -91,7 +92,8 @@ impl Workspace {
     }
 
     /// The sort rows, shared by the sort dropdown and 显示: the orders, then 升序 / 降序 for
-    /// the automatic ones, then 文件夹优先.
+    /// the automatic ones, then 文件夹优先. Radio and checkbox rows: a pick keeps the menu open
+    /// (Base UI's `Menu.RadioItem` / `CheckboxItem`, `closeOnClick` off).
     pub(crate) fn sort_rows(&self, mut menu: Popover, cx: &mut Context<Self>) -> Popover {
         // #732: on a folder inside a top-level folder the rows are the order its page shows and set
         // that folder's own (文件夹级排序), not the default every folder follows; the top-level
@@ -102,7 +104,7 @@ impl Workspace {
         for (index, order) in crate::folder_page::SORTS.into_iter().enumerate() {
             let g = SharedString::from(format!("page-order-{index}"));
             menu = menu.child(MenuItem::new(g).label(crate::settings::label(order.label())).checked(self.folder_page.sort == order)
-                .on_click(cx.listener(move |w, _, _, cx| { w.folder_page.view_menu = false; w.sort_by(order, cx) })));
+                .on_click(cx.listener(move |w, _, _, cx| w.sort_by(order, cx))));
         }
         if self.folder_page.sort.directional() {
             menu = menu.child(MenuSeparator::new());
@@ -111,8 +113,6 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, _, cx| {
                         w.folder_page.sort_dir = dir;
                         w.save_page_view();
-                       
-                        w.folder_page.view_menu = false;
                         w.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         w.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         cx.notify();
@@ -121,7 +121,7 @@ impl Workspace {
         }
         menu = menu.child(MenuSeparator::new()).child(MenuItem::new("page-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.folder_page.folders_first && self.folder_page.sort != PageSort::Manual)
             .when(self.folder_page.sort == PageSort::Manual, |d| d.opacity(0.4))
-            .on_click(cx.listener(|w, _, _, cx| { if w.folder_page.sort == PageSort::Manual { return; } w.folder_page.folders_first = !w.folder_page.folders_first; w.save_page_view(); w.folder_page.view_menu = false; cx.notify(); })));
+            .on_click(cx.listener(|w, _, _, cx| { if w.folder_page.sort == PageSort::Manual { return; } w.folder_page.folders_first = !w.folder_page.folders_first; w.save_page_view(); cx.notify(); })));
         // 文件夹级排序: the open folder's own sort, in a submenu (`folder_sort_sub`)
         if self.folder_current.is_some() {
             menu = menu.child(self.folder_sort_row("page-folder-sort", tr("仅此文件夹", "This folder only"), self.folder_page.sort_sub, crate::folder_page::view_sort_sub(), cx));
@@ -171,15 +171,11 @@ impl Workspace {
         let folder = self.folder_current.clone().unwrap_or_default();
         let current = if phone { if self.phone_list() { PageView::List } else { PageView::Grid } }
             else { self.page_view(&folder, &self.level_entries(Some(&folder)), cx).unwrap_or(PageView::Masonry) };
-        // 瀑布流's settings change the page behind the open menu; picking another view closes it
+        // a view picked shows behind the open menu, which keeps it (a radio row) and turns to its options
         let view = |id: &'static str, label: &'static str, v: PageView| {
             let f = folder.clone();
             MenuItem::new(id).icon(v.icon()).label(label).checked(current == v)
-                .on_click(cx.listener(move |w, _, _, cx| {
-                    w.set_page_view(&f, v);
-                    if v != PageView::Masonry { w.folder_page.view_menu = false; }
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |w, _, _, cx| { w.set_page_view(&f, v); cx.notify(); }))
         };
         let masonry = current == PageView::Masonry;
         let menu = Popover::new("view-menu").menu().w(px(if masonry { crate::design::menu_w::LG } else { crate::design::menu_w::SM }))

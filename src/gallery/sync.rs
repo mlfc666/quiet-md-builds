@@ -71,7 +71,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let now = fdl_core::remote::cloud::now();
     let picked = g.at(("sync-state", 0)).min(STATES.len() - 1);
     // two rows, Quiet's service and a server of one's own: one would run past the window
-    let (mut seg, mut own) = (Segmented::new(), Segmented::new());
+    let (mut seg, mut own) = (Segmented::new("sync-states"), Segmented::new("sync-own-states"));
     for (i, (key, label)) in STATES.iter().enumerate() {
         let s = Segment::new(("sync-st", i), *label).selected(picked == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-state", 0), i); }));
         if key.starts_with("own-") { own = own.child(s) } else { seg = seg.child(s) }
@@ -79,7 +79,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     // the home, or one of its pages (the folded rows open on the home)
     const SUBS: [(Option<page::Sub>, &str); 7] = [(None, "首页"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据"), (Some(page::Sub::Conflicts), "待确认的改动"), (Some(page::Sub::Encryption), "端到端加密")];
     let sub = g.at(("sync-sub", 0)).min(SUBS.len() - 1);
-    let mut subs = Segmented::new();
+    let mut subs = Segmented::new("sync-subs");
     for (i, (_, label)) in SUBS.iter().enumerate() {
         subs = subs.child(Segment::new(("sync-sub", i), *label).selected(sub == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-sub", 0), i); })));
     }

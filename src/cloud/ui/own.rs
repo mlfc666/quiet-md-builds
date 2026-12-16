@@ -92,7 +92,7 @@ pub fn shows_chooser(s: &CloudStatus) -> bool {
 /// 「Quiet 账号 / 自己的服务器」.
 pub fn chooser(s: &CloudStatus, on: &OnAct) -> Div {
     let own = s.server.is_some() || choosing(s);
-    div().w_full().flex().justify_center().child(Segmented::new().named("sync-server")
+    div().w_full().flex().justify_center().child(Segmented::new("sync-server")
         .child(Segment::new(("sync-server", 0usize), tr("Quiet 账号", "Quiet account")).selected(!own).on_click(send(on, Act::UseOfficial)))
         .child(Segment::new(("sync-server", 1usize), tr("自己的服务器", "Your own server")).selected(own).on_click(send(on, Act::UseOwn))))
 }

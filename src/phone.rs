@@ -116,6 +116,11 @@ fn stays_open(x: f32, vel: f32, open: f32) -> bool {
 /// A let-go row faster than this (pt/s) was flung.
 const ROW_FLING: f32 = 200.;
 
+impl Phone {
+    /// Puts away the long-press card, a menu row on it having done its work.
+    pub(crate) fn drop_held(&mut self) { self.held = None }
+}
+
 fn ease(t: f32) -> f32 { 1. - (1. - t).powi(3) }
 
 /// `(value now, still moving)` of a `(since, from, to)` animation.
@@ -703,6 +708,7 @@ impl Workspace {
         let mut rows: Vec<AnyElement> = vec![];
         rows.push(item("ph-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::settings::text("从“置顶”移除") } else { crate::settings::text("添加到“置顶”") })
             .on_click(done(|w, id, _, cx| w.toggle_pin(id, cx), &doc)).into_any_element());
+        rows.push(self.lock_row("ph-lock", &e.id, cx).into_any_element());
         rows.push(MenuSeparator::new().into_any_element());
         if !folder {
             rows.push(item("ph-copy", "copy", crate::settings::text("创建副本")).on_click(done(|w, id, window, cx| w.duplicate_doc(id, window, cx), &doc)).into_any_element());

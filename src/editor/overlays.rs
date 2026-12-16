@@ -329,7 +329,7 @@ impl Editor {
         self.probed(Probe::Point(p)).map(|b| (b.origin, b.size.height))
     }
 
-    pub(super) fn block_rect(&self, id: BlockId) -> Option<Bounds<Pixels>> {
+    pub(crate) fn block_rect(&self, id: BlockId) -> Option<Bounds<Pixels>> {
         self.probed(Probe::Block(id))
     }
 
@@ -921,7 +921,8 @@ impl Editor {
                 }
             }))
         };
-        let mut m = Popover::new("block-menu").menu().w(px(MENU_W));
+        // modal (Base UI): a press outside, its handle too, only closes it, as the handle's second click did
+        let mut m = Popover::new("block-menu").menu().w(px(MENU_W)).modal(super::view::on_editor(cx, |e, cx| { e.menu = None; e.core.clear_block_sel(); cx.notify(); }));
         let mut turn = shape.turn_items();
         if self.markdown { turn.retain(|t| !matches!((t.kind)(), BlockKind::Callout { .. })); }
         if !turn.is_empty() {
@@ -1009,8 +1010,8 @@ impl Editor {
                 };
                 Some(crate::design::beside_in(
                     MENU_W,
-                    indent_y - PAD,
-                    4.,
+                    indent_y - crate::design::menu::SUB_RISE,
+                    crate::design::menu::SUB_GAP,
                     Popover::new("bm-indent-sub")
                         .menu()
                         .submenu()
@@ -1034,7 +1035,7 @@ impl Editor {
                 } else {
                     self.color_panel(Some(block), cx).into_any_element()
                 };
-                Some(crate::design::beside_in(MENU_W, color_y - PAD, 4., div().relative().child(p).child(crate::design::submenu_area())))
+                Some(crate::design::beside_in(MENU_W, color_y - crate::design::menu::SUB_RISE, crate::design::menu::SUB_GAP, div().relative().child(p).child(crate::design::submenu_area())))
             }
             _ => None,
         };
@@ -1622,7 +1623,7 @@ impl Editor {
         let align = self.current_align();
         let mark_btn = |id: &'static str, ic: &'static str, tip: &'static str, keys: &'static str, md: Option<&'static str>, mark: Mark, get: fn(&Marks) -> bool| {
             let active = self.mark_active(get);
-            Toggle::new(id).editor_icon(ic).pressed(active)
+            Toggle::tool(id).editor_icon(ic).pressed(active)
                 .tip_md(tip, Some(keys), md)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1692,7 +1693,7 @@ impl Editor {
             .when(on(Tool::Underline), |d| d.child(mark_btn("tb-u", "underline", crate::settings::text("下划线"), crate::shortcuts::hint("editor::Underline", "⌘ + U"), Some(crate::settings::text("~文本~ 空格")), Mark::Underline, |m| m.underline)))
             .when(on(Tool::Link), |d| d.child(
                 // 链接 makes one, so it is never pressed; a toggle for its size
-                Toggle::new("tb-link")
+                Toggle::tool("tb-link")
                     .editor_icon("link")
                     .tip_above(crate::settings::text("链接"), Some(crate::shortcuts::hint("editor::Link", "⌘ + K")))
                     .on_mouse_down(
@@ -1706,7 +1707,7 @@ impl Editor {
             .when(on(Tool::Code), |d| d.child(mark_btn("tb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code)))
             .when(on(Tool::Equation), |d| d.child(
                 // 转为公式 acts, it is never pressed; a toggle for its size, as 链接
-                Toggle::new("tb-equation")
+                Toggle::tool("tb-equation")
                     .editor_icon("sigma")
                     .tip_md(crate::settings::text("转为公式"), None, Some(crate::settings::text("$$文字$$")))
                     .on_mouse_down(
@@ -1737,7 +1738,7 @@ impl Editor {
             )
             .when(on(Tool::Comment), |d| d.child(
                 // 评论 (comments.md 5): a card for a new comment beside the page
-                Toggle::new("tb-comment")
+                Toggle::tool("tb-comment")
                     .editor_icon("comment")
                     .tip_above(crate::settings::text("评论"), Some(crate::shortcuts::hint("editor::AddComment", "⌘ + Option + M")))
                     .on_mouse_down(
@@ -1968,7 +1969,7 @@ impl Editor {
         };
         let mark_btn = |id: &'static str, ic: &'static str, tip: &'static str, keys: &'static str, md: Option<&'static str>, mark: Mark, get: fn(&Marks) -> bool| {
             let active = self.mark_active(get);
-            Toggle::new(id).editor_icon(ic).pressed(active)
+            Toggle::tool(id).editor_icon(ic).pressed(active)
                 .tip_md(tip, Some(keys), md)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2040,7 +2041,7 @@ impl Editor {
             .child(mark_btn("ttb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code))
             .child(
                 // 转为公式, as on the text toolbar: each selected cell's words (Feishu's)
-                Toggle::new("ttb-equation")
+                Toggle::tool("ttb-equation")
                     .editor_icon("sigma")
                     .tip_md(crate::settings::text("转为公式"), None, Some(crate::settings::text("$$文字$$")))
                     .on_mouse_down(
@@ -2248,7 +2249,7 @@ impl Editor {
                     row_off(id, ic, label).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 }
             };
-            crate::design::beside_in(MENU_W, 0., 4., Popover::new("bm-indent-sub")
+            crate::design::beside_in(MENU_W, 0., crate::design::menu::SUB_GAP, Popover::new("bm-indent-sub")
                 .menu()
                 .submenu()
                 .w(px(MENU_W))

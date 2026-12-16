@@ -1,11 +1,11 @@
-//! 设置 › 更新日志: every version's notes, newest first, and 回滚 to the two versions before this
-//! one. The notes are compiled in (`assets/releases/<version>.md`, the 中文 and English halves of
+//! 设置 › 更新日志: every version's notes, newest first, and 回滚 to the version before this one
+//! (one, the user's call of 2026-12-16; it offered the two before). The notes are compiled in (`assets/releases/<version>.md`, the 中文 and English halves of
 //! the release's `dist/notes-<version>.md` with its date), so the page reads offline; a Chinese
 //! interface reads the Chinese half, every other the English one.
 //!
-//! 回滚 stands first, a group of two rows. The look of the list follows a changelog's quiet form (shadcn's, Linear's): a version and its date as a
+//! 回滚 stands first, a group of one row. The look of the list follows a changelog's quiet form (shadcn's, Linear's): a version and its date as a
 //! small heading, a muted outline badge on the current one, the points as a list. The newest
-//! stands open (its notes are long: the two rollback rows stay in sight below it), the rest fold
+//! stands open (its notes are long: the rollback row stays in sight above it), the rest fold
 //! to one line each and open on a click. Only the newest `PAGE_SIZE` versions show at first;
 //! 「更早的版本」 loads the next page of `PAGE_SIZE` below them.
 
@@ -84,6 +84,10 @@ pub fn all() -> &'static [Release] {
 
 /// This version's notes, if they are there.
 pub fn current() -> Option<&'static Release> { all().iter().find(|r| r.version == VERSION) }
+
+/// The one version 回滚 offers: the newest older than `running` (`releases` newest first), none
+/// when there is none. Never another: going back is to the version before, not any.
+fn previous<'a>(releases: &'a [Release], running: &str) -> Option<&'a Release> { releases.iter().find(|r| crate::update::newer(running, r.version)) }
 
 /// Why `version` can't be gone back to, if it can't. A release opens a library only of its own
 /// layout (`format` in its notes, `store::FORMAT` at its tag) or an older one: one in a newer
@@ -182,10 +186,12 @@ impl Workspace {
         let library = self.store.library_format();
         let busy = crate::update::rollback_state(cx);
         let size = theme::ui_font();
-        // 回滚: one row each, the version and its date, the button or why not; offered where
-        // an update is (not the web, not iOS)
+        // 回滚: one way back, to the version before this one (the user, 2026-12-16: the list is only
+        // the changelog, 「还是保留一个回滚」): its row above the list, the version and its date, the
+        // button or why not; none when there is no earlier version; offered where an update is
+        // (not the web, not iOS)
         let back: Vec<AnyElement> = if cfg!(any(target_family = "wasm", target_os = "ios")) { vec![] } else {
-            releases.iter().filter(|r| crate::update::newer(VERSION, r.version)).take(2).map(|r| {
+            previous(releases, VERSION).into_iter().map(|r| {
                 let desc = match blocked(r.format, library) {
                     Some(why) => why.into(),
                     None => tr("文档、文件夹和设置都会保留。", "Your documents, folders and settings stay.").into(),
@@ -230,7 +236,7 @@ impl Workspace {
         }
         let g = crate::design::geo();
         div().w_full().flex().flex_col().gap(px(g.section_gap))
-            .when(!back.is_empty(), |d| d.child(crate::settings::group("group-rollback", Some(tr("回滚到旧版本", "Roll back")), back)
+            .when(!back.is_empty(), |d| d.child(crate::settings::group("group-rollback", Some(tr("回到上一版", "Previous version")), back)
                 .when_some(busy.error.clone(), |d, e| d.child(div().px(px(4.)).text_size(px(theme::ui_font_small())).text_color(color::destructive()).child(e)))))
             .child(div().w_full().flex().flex_col().gap(px(g.label_gap))
                 .child(crate::settings::caption(tr("所有版本", "All versions")))
@@ -255,11 +261,11 @@ impl Workspace {
         }
         if !crate::update::can_replace_itself() {
             let url = format!("https://github.com/s1dashu/quiet-md/releases/tag/v{version}");
-            return Button::outline(id).sized(ButtonSize::Sm).label(tr("下载此版本", "Download this version"))
+            return Button::outline(id).sized(ButtonSize::Sm).label(crate::localized_format!("下载上一版（{}）", "Download {}", version))
                 .on_click(move |_, _, cx| { crate::editor::open_link(cx, &url); }).into_any_element();
         }
         let off = blocked(format, library).is_some() || busy.version.is_some();
-        Button::outline(id.clone()).sized(ButtonSize::Sm).label(tr("回滚", "Roll back")).disabled(off)
+        Button::outline(id.clone()).sized(ButtonSize::Sm).label(crate::localized_format!("回到上一版（{}）", "Go back to {}", version)).disabled(off)
             .relative().children(crate::devtools::anchor_probe(id))
             .when(!off, |b| b.on_click(cx.listener(move |w, _, _, cx| { w.confirm = Some(crate::app::Confirm::Rollback(version.to_string())); cx.notify() })))
             .into_any_element()
@@ -268,7 +274,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{blocked, next_shown, page_slice, parse, Release, PAGE_SIZE};
+    use super::{blocked, next_shown, page_slice, parse, previous, Release, PAGE_SIZE};
 
     #[test]
     fn pagination_starts_at_five_and_loads_five_more() {
@@ -318,6 +324,19 @@ mod tests {
         let crlf: &'static str = Box::leak(t.replace('\n', "\r\n").into_boxed_str());
         let w = parse(crlf, true).unwrap();
         assert_eq!((w.version, w.date, w.intro, w.items.len(), w.items[0].text, w.items[0].sub.clone(), w.outro), ("9.9.9", "2026-12-10", vec!["引言"], 2, "**甲**：一", vec!["子"], vec!["感谢贡献者。"]));
+    }
+
+    #[test]
+    fn only_the_version_before_is_offered() {
+        let r = |v: &'static str| Release { version: v, date: "", format: 6, intro: vec![], items: vec![], outro: vec![] };
+        let rs = [r("0.2.13"), r("0.2.12"), r("0.2.11")];
+        assert_eq!(previous(&rs, "0.2.13").map(|r| r.version), Some("0.2.12"));
+        assert_eq!(previous(&rs, "0.2.12").map(|r| r.version), Some("0.2.11"));
+        // the oldest, or the only one, has nothing to go back to
+        assert!(previous(&rs, "0.2.11").is_none());
+        assert!(previous(&rs[..1], "0.2.13").is_none());
+        // a build ahead of its notes goes back to the newest released one
+        assert_eq!(previous(&rs, "0.2.14").map(|r| r.version), Some("0.2.13"));
     }
 
     #[test]

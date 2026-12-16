@@ -470,7 +470,7 @@ fn list(l: &LibrarySpace, o: &SpaceOpen, f: Option<&FolderSync>, on: &OnAct) -> 
     let (lst, kind, sort) = (o.list, o.kind, o.sort);
     let seg = |n: usize, label: String, to: SpaceList| Segment::new((SharedString::from(format!("{id}-view")), n), label).selected(lst == to)
         .on_click({ let on = on.clone(); move |_, w, cx| on(Act::SpaceList(to, if to == SpaceList::Duplicates { None } else { kind }, if to == SpaceList::History || sort != SpaceSort::Versions { sort } else { SpaceSort::Size }), w, cx) });
-    let views = Segmented::new().named(SharedString::from(format!("{id}-views")))
+    let views = Segmented::new(SharedString::from(format!("{id}-views")))
         .child(seg(0, tr("文件", "Files").into(), SpaceList::Files))
         .child(seg(1, tr("历史版本", "History").into(), SpaceList::History))
         .child(seg(2, if l.duplicates.groups > 0 { crate::localized_format!("重复 {}", "Duplicates {}", l.duplicates.groups) } else { tr("重复", "Duplicates").into() }, SpaceList::Duplicates));

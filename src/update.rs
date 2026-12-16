@@ -28,7 +28,8 @@
 //!
 //! 强制更新 (docs/UPDATES.md): `latest/policy.json`, signed with the same key,
 //! may say this version is too old (`min_version`, per platform if need be).
-//! It is read at launch and hourly whether or not 自动检查更新 is on; when it
+//! It is read at launch and hourly while 自动检查更新 is on (#771: with it off,
+//! Quiet does not go online for updates at all, policy and 日活 included); when it
 //! applies, the newest package downloads at once (same verification) and a
 //! dialog that cannot be dismissed offers 立即重启更新. Until the package is
 //! there (offline, a failed download) only a banner shows and the notes stay
@@ -146,7 +147,7 @@ pub fn init(cx: &mut App) {
     cx.background_executor().spawn(async { tidy_renamed() }).detach();
     #[cfg(target_os = "windows")]
     std::thread::spawn(tidy_moved_aside);
-    // The policy, regardless of 自动检查更新: soon after launch, then whenever it is due.
+    // The policy, while 自动检查更新 is on (#771): soon after launch, then whenever it is due.
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(3)).await;
         loop {
@@ -497,7 +498,12 @@ const POLICY_RETRY: Duration = Duration::from_secs(600);
 fn policy_due(cx: &App) -> bool {
     let Some(u) = cx.try_global::<Updater>() else { return false };
     let waiting = u.forced.is_some() && !matches!(u.state, State::Downloading(_) | State::Ready(..) | State::Installing(_));
-    !u.policy_busy && u.policy_last.is_none_or(|t| t.elapsed() >= if waiting { POLICY_RETRY } else { POLICY_EVERY })
+    policy_due_of(crate::settings::prefs().auto_update, u.policy_busy, waiting, u.policy_last.map(|t| t.elapsed()))
+}
+
+/// #771: with 自动检查更新 off the policy is never read on its own, so neither is the 日活 ping that rides on it.
+fn policy_due_of(auto_update: bool, busy: bool, waiting: bool, since_last: Option<Duration>) -> bool {
+    auto_update && !busy && since_last.is_none_or(|d| d >= if waiting { POLICY_RETRY } else { POLICY_EVERY })
 }
 
 /// 重试 in the banner: read the policy again now.
@@ -546,6 +552,55 @@ fn check_policy(cx: &mut App) {
     }).detach();
 }
 
+/// 日活 the way Brave counts it (docs/design/TELEMETRY.md 第 11 节): the first policy read of a UTC day
+/// also asks for `latest/a/<platform>/<flags>/policy.json`, `flags` saying whether this is the copy's
+/// first today (`d`), this ISO week (`w`), this month (`m`). The download site rewrites it to
+/// `latest/policy.json` and its analytics count the paths. No id; sent by every copy that reads the policy,
+/// that is with 自动检查更新 on (#771). Kept: only the day of the last ping the server answered, so a
+/// failed one is sent again an hour later and never twice.
+fn active_ping(base: &str, platform: &str) {
+    let file = active_file();
+    let today = (fdl_core::time::now() / 86400) as i64;
+    let last = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<i64>().ok());
+    let flags = active_flags(last, today);
+    if flags.is_empty() { return }
+    let url = format!("{}/a/{platform}/{flags}/policy.json", base.trim_end_matches('/'));
+    let testing = override_url().is_some() || cfg!(test);
+    let proxy = curl_proxy();
+    let run = |p: Option<&CurlProxy>| curl_via(testing, p).args(["--max-time", "20", "-o"]).arg(if cfg!(windows) { "NUL" } else { "/dev/null" }).arg(&url)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok().and_then(|s| s.code());
+    let mut code = run(proxy.as_ref());
+    if matches!(code, Some(5 | 7 | 97)) && proxy.as_ref().is_some_and(|p| p.direct) { code = run(None) }
+    // 0, or 22: the server answered (with an error status: counted all the same).
+    if matches!(code, Some(0 | 22)) {
+        if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+        let _ = std::fs::write(&file, today.to_string());
+    }
+}
+
+fn active_file() -> PathBuf { updates_dir().with_file_name("active-day") }
+
+/// `d`, `w`, `m` for a first look today, this ISO week (Monday to Sunday), this month (UTC), given the
+/// day (since 1970) of the last one; empty when today was counted already.
+fn active_flags(last: Option<i64>, today: i64) -> String {
+    let monday = |d: i64| d - (d + 3).rem_euclid(7);
+    let month = |d: i64| { let (y, m, _) = civil(d); y * 12 + m };
+    let Some(last) = last.filter(|&l| l <= today) else { return "dwm".into() };
+    [(last != today, 'd'), (monday(last) != monday(today), 'w'), (month(last) != month(today), 'm')].iter().filter(|f| f.0).map(|f| f.1).collect()
+}
+
+/// Year, month, day of `days` since 1970-01-01.
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
 fn policy_comment(policy: &str) -> String {
     use sha2::Digest;
     let hash = sha2::Sha256::digest(policy.as_bytes());
@@ -582,6 +637,7 @@ fn fetch_required() -> Result<Required, Error> {
     let platform = platform().unwrap();
     let key = public_key().ok_or(Error::Unsupported)?;
     let base = override_url().unwrap_or_else(|| BASE.into());
+    active_ping(&base, platform);
     let policy = match curl(&["--max-time", "20", &format!("{}/policy.json", base.trim_end_matches('/'))]) {
         Ok(bytes) => {
             let policy = verify_policy(&bytes, &key);
@@ -1001,17 +1057,23 @@ fn curl_via(testing: bool, proxy: Option<&CurlProxy>) -> Command {
 #[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
 struct CurlProxy { url: String, bypass: String, direct: bool }
 
-/// None when the environment names a proxy (curl takes that one itself) or there is none.
+/// None when there is none. The environment's is passed too, as `remote::proxy` tidied it (#767:
+/// curl read `HTTPS_PROXY=" http://127.0.0.1:7892"` itself and refused the space), skipping NO_PROXY's hosts.
 fn curl_proxy() -> Option<CurlProxy> {
     #[cfg(any(target_family = "wasm", target_os = "ios"))]
     { None }
     #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
-    {
-        use fdl_core::remote::proxy;
-        let r = proxy::route();
-        if r.from == proxy::Source::Env { return None }
-        r.proxies.first().map(|url| CurlProxy { url: url.clone(), bypass: r.bypass.clone(), direct: r.direct })
-    }
+    { curl_proxy_of(&fdl_core::remote::proxy::route(), ["no_proxy", "NO_PROXY"].iter().find_map(|k| std::env::var(k).ok())) }
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+fn curl_proxy_of(r: &fdl_core::remote::proxy::Route, no_proxy: Option<String>) -> Option<CurlProxy> {
+    let env = r.from == fdl_core::remote::proxy::Source::Env;
+    let bypass = match no_proxy.map(|n| n.split(',').map(str::trim).filter(|h| !h.is_empty()).collect::<Vec<_>>().join(",")) {
+        Some(n) if env && !n.is_empty() => n,
+        _ => r.bypass.clone(),
+    };
+    r.proxies.first().map(|url| CurlProxy { url: url.clone(), bypass, direct: r.direct })
 }
 
 /// Whether the automatic check may use the connection: not while offline,
@@ -1452,6 +1514,57 @@ fn start_installer(_: &Path) -> Result<(), String> { Err("unsupported".into()) }
 
 #[cfg(test)]
 mod tests {
+    /// #767: an environment proxy written with a space (`HTTPS_PROXY=" http://127.0.0.1:7892"`) reaches
+    /// curl tidied, as `-x`, with NO_PROXY's hosts as `--noproxy`; curl no longer reads the variable itself.
+    #[test]
+    fn environment_proxy_goes_to_curl_tidied() {
+        use super::{curl_proxy_of, curl_via};
+        use fdl_core::remote::proxy::{Route, Source, url_of};
+        let env = Route { proxies: vec![url_of(" http://127.0.0.1:7892 ")], direct: false, bypass: "localhost,127.0.0.1,::1".into(), from: Source::Env };
+        let p = curl_proxy_of(&env, Some(" example.com , .corp ,".into())).unwrap();
+        assert_eq!((p.url.as_str(), p.bypass.as_str(), p.direct), ("http://127.0.0.1:7892", "example.com,.corp", false));
+        assert_eq!(curl_proxy_of(&env, None).unwrap().bypass, "localhost,127.0.0.1,::1");
+        let args: Vec<String> = curl_via(false, Some(&p)).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w[0] == "-x" && w[1] == "http://127.0.0.1:7892"), "{args:?}");
+        // a setting's or the system's keeps its own bypass list; none: no proxy
+        let set = Route { from: Source::Setting, ..env.clone() };
+        assert_eq!(curl_proxy_of(&set, Some("example.com".into())).unwrap().bypass, "localhost,127.0.0.1,::1");
+        assert!(curl_proxy_of(&Route::direct(), None).is_none());
+    }
+
+    #[test]
+    fn policy_is_never_due_with_automatic_updates_off() {
+        use super::{policy_due_of, POLICY_EVERY, POLICY_RETRY};
+        use std::time::Duration;
+        for waiting in [false, true] { for since in [None, Some(Duration::ZERO), Some(POLICY_EVERY * 24)] {
+            assert!(!policy_due_of(false, false, waiting, since), "#771: off means no policy read nor 日活 ping");
+        } }
+        assert!(policy_due_of(true, false, false, None));
+        assert!(!policy_due_of(true, true, false, None));
+        assert!(!policy_due_of(true, false, false, Some(POLICY_RETRY)));
+        assert!(policy_due_of(true, false, true, Some(POLICY_RETRY)));
+        assert!(policy_due_of(true, false, false, Some(POLICY_EVERY)));
+    }
+
+    #[test]
+    fn active_flags_mark_the_first_look_of_a_day_week_and_month() {
+        use super::{active_flags, civil};
+
+        let day = |y: i64, m: i64, d: i64| (0..30000).find(|&n| civil(n) == (y, m, d)).unwrap();
+        assert_eq!(civil(0), (1970, 1, 1));
+        // 2026-12-16 is a Wednesday.
+        let wed = day(2026, 12, 16);
+        assert_eq!(active_flags(None, wed), "dwm");
+        assert_eq!(active_flags(Some(wed), wed), "");
+        assert_eq!(active_flags(Some(day(2026, 12, 14)), wed), "d"); // Monday, same week
+        assert_eq!(active_flags(Some(day(2026, 12, 13)), wed), "dw"); // Sunday before
+        assert_eq!(active_flags(Some(day(2026, 11, 30)), day(2026, 12, 1)), "dm"); // Mon 30 Nov → Tue 1 Dec
+        assert_eq!(active_flags(Some(day(2026, 12, 31)), day(2027, 1, 1)), "dm"); // Thu → Fri, same ISO week
+        assert_eq!(active_flags(Some(day(2027, 1, 3)), day(2027, 1, 4)), "dw"); // Sunday → Monday
+        // A clock set back: count it as new rather than never again.
+        assert_eq!(active_flags(Some(wed + 5), wed), "dwm");
+    }
+
     use super::{backoff, drop_newer, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
     use std::time::Duration;
 
