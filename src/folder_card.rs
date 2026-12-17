@@ -10,9 +10,9 @@
 //! the folder opens its mouth under it, and a drop slides it in behind the
 //! glass while the folder dips.
 use fdl_core::vfs::PathExt as _;
-use crate::app::{RowMenu, Workspace};
+use crate::app::Workspace; use crate::shell::RowMenu;
 use crate::design::Pointer;
-use crate::settings::display_title;
+use crate::l10n::display_title;
 use crate::sidebar_drag::{Fade, Spring};
 use crate::store::Entry;
 use crate::theme::{self, Theme, craft, ca};
@@ -515,7 +515,7 @@ impl Workspace {
             .when(self.batch.is_none() && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
                 // Outline buttons floating on the tile, round.
                 .child(crate::design::Button::outline(SharedString::from(format!("page-fnew-{id}"))).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)
-                    .tip(crate::settings::tr("新建文档", "New document"), None)
+                    .tip(crate::l10n::tr("新建文档", "New document"), None)
                     .child(crate::design::icon("plus", 16., crate::design::color::muted_foreground()).with_transformation(Transformation::scale(size(0.7 + 0.3 * reveal, 0.7 + 0.3 * reveal))))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.new_child(&new_id, window, cx); })))
@@ -535,7 +535,8 @@ impl Workspace {
                 if w.batch.is_none() { w.arm_card_drag(&id, ev.position, cx); }
                 cx.notify();
             }}))
-            .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if w.batch.is_some() { w.card_click(&open_id, window, cx) } else if ev.modifiers().secondary(cx) { w.open_in_new_tab(&open_id, false, window, cx) } else { w.try_open(&open_id, window, cx); }))
+            .on_mouse_up(MouseButton::Middle, cx.listener({ let id = open_id.clone(); move |w, _, window, cx| if w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
+            .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if w.batch.is_some() { w.card_click(&open_id, window, cx) } else { w.open_in(&open_id, crate::shell::OpenIn::click(&ev.modifiers(), cx), window, cx); }))
             .when(self.batch.is_none(), |d| d
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                     w.row_menu = Some(RowMenu { id: menu_id.clone(), pos: crate::design::menu::at_pointer(ev.position), corner: Anchor::TopLeft, sub: false, batch: false, from: None });
@@ -860,7 +861,7 @@ impl Workspace {
     }
 
     pub(crate) fn render_card_drag_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.view, crate::app::View::Default | crate::app::View::Folder) { self.folder_page.folders.drag = None; return None; }
+        if !matches!(self.view, crate::shell::View::Default | crate::shell::View::Folder) { self.folder_page.folders.drag = None; return None; }
         let now = Instant::now();
         let dt = self.folder_page.folders.drag.as_ref().and_then(|d| d.last).map_or(1. / 120., |t| now.duration_since(t).as_secs_f32().min(0.032));
         // Touch: held near the grid's top or bottom, the grid scrolls under the
@@ -1034,7 +1035,7 @@ impl Workspace {
 
     /// `file_drag_move` from a position and the dragged paths (scripted runs too).
     pub(crate) fn file_drag_at(&mut self, at: Point<Pixels>, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        if !matches!(self.view, crate::app::View::Default | crate::app::View::Folder) { return; }
+        if !matches!(self.view, crate::shell::View::Default | crate::shell::View::Folder) { return; }
         let fresh = self.folder_page.folders.file_drop.as_ref().is_none_or(|d| d.landed.is_some());
         if fresh { self.folder_page.folders.file_drop = Some(FileDrop::new(paths)); }
         let shown = self.level_entries(self.folder_current.as_deref());
@@ -1060,7 +1061,7 @@ impl Workspace {
     }
 
     pub(crate) fn file_drop_paths(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.view, crate::app::View::Default | crate::app::View::Folder) { return; }
+        if !matches!(self.view, crate::shell::View::Default | crate::shell::View::Folder) { return; }
         // The first listing still running: Markdown files and folders open where they are, as from the Finder.
         if self.store.loading() {
             self.folder_page.folders.file_drop = None;
@@ -1069,7 +1070,7 @@ impl Workspace {
             return;
         }
         if self.folder_page.folders.file_drop.is_none() { self.folder_page.folders.file_drop = Some(FileDrop::new(paths)); }
-        let page = if self.view == crate::app::View::Folder { self.folder_current.clone() } else { None };
+        let page = if self.view == crate::shell::View::Folder { self.folder_current.clone() } else { None };
         let Some(d) = self.folder_page.folders.file_drop.as_mut() else { return };
         if d.importable() == 0 {
             d.shake.v += 34.;
@@ -1096,11 +1097,11 @@ impl Workspace {
 
     /// The veil and the tray, over the page while files are dragged in.
     pub(crate) fn render_file_drop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.view, crate::app::View::Default | crate::app::View::Folder) { self.folder_page.folders.file_drop = None; return None; }
+        if !matches!(self.view, crate::shell::View::Default | crate::shell::View::Folder) { self.folder_page.folders.file_drop = None; return None; }
         let dragging = cx.has_active_drag() || crate::devtools::file_drag();
         let target_title = |w: &Self, id: Option<&String>| id.and_then(|id| w.entries.iter().find(|e| &e.id == id)).map(|e| display_title(&e.title))
             .unwrap_or_else(|| w.front_top_name());
-        let page = if self.view == crate::app::View::Folder { self.folder_current.clone() } else { None };
+        let page = if self.view == crate::shell::View::Folder { self.folder_current.clone() } else { None };
         let d = self.folder_page.folders.file_drop.as_ref()?;
         let place = target_title(self, d.landed.clone().flatten().as_ref().or(d.over.as_ref()).or(page.as_ref()));
         let d = self.folder_page.folders.file_drop.as_mut()?;
@@ -1170,9 +1171,9 @@ impl Workspace {
         let accent = Theme::primary();
         let quiet = if reject { 1. } else { 0. };
         let (title, sub) = if reject {
-            (crate::settings::tr("这些文件不能导入", "These files can't be imported").to_string(), crate::settings::tr("支持 Markdown、DocxXML 文件和文件夹", "Markdown, DocxXML files and folders are supported").to_string())
+            (crate::l10n::tr("这些文件不能导入", "These files can't be imported").to_string(), crate::l10n::tr("支持 Markdown、DocxXML 文件和文件夹", "Markdown, DocxXML files and folders are supported").to_string())
         } else if d.landed.is_some() {
-            (crate::localized_format!("已复制到「{}」", "Copied into “{}”", place), crate::settings::tr("原文件没有改动", "The originals are untouched").to_string())
+            (crate::localized_format!("已复制到「{}」", "Copied into “{}”", place), crate::l10n::tr("原文件没有改动", "The originals are untouched").to_string())
         } else {
             // 导入 copies: say so where the drop lands, and that the originals stay as they are.
             let _ = over;

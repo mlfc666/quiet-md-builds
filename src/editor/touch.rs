@@ -152,13 +152,13 @@ pub fn items(read_only: bool, caret: bool) -> &'static [Item] {
 impl Item {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Item::Cut => crate::settings::text("剪切"),
-            Item::Copy => crate::settings::text("复制"),
-            Item::Paste => crate::settings::text("粘贴"),
-            Item::Select => crate::settings::tr("选择", "Select"),
-            Item::SelectAll => crate::settings::text("全选"),
-            Item::Delete => crate::settings::text("删除"),
-            Item::Comment => crate::settings::text("评论"),
+            Item::Cut => crate::l10n::text("剪切"),
+            Item::Copy => crate::l10n::text("复制"),
+            Item::Paste => crate::l10n::text("粘贴"),
+            Item::Select => crate::l10n::tr("选择", "Select"),
+            Item::SelectAll => crate::l10n::text("全选"),
+            Item::Delete => crate::l10n::text("删除"),
+            Item::Comment => crate::l10n::text("评论"),
         }
     }
 }

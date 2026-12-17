@@ -1,8 +1,9 @@
 <h1 align="center">Quiet</h1>
 
 <p align="center">
-  <b>Fast, quiet notes that live on your computer.</b><br>
-  A native notes app built with Rust + GPUI: real folders, Markdown that formats itself, and a whiteboard inside your notes. Free and open source.
+  <b>Quiet — beautiful, lightweight, high-performance local notes, built in Rust.</b><br>
+  <b>Made for people and agents to work together.</b><br>
+  Your notes are plain files on your own computer. Built natively with Rust + GPUI, sync through Quiet or a server of your own, and AI agents read and write your notes with the <code>quiet</code> command. Free and open source.
 </p>
 
 <p align="center">
@@ -62,7 +63,7 @@
 
 ## Why Quiet
 
-**📁 Your notes are just files.** No account, no cloud, and nothing goes over the network by default, apart from the optional update check, anonymous daily usage counts from the app and the `quiet` command line tool (only counts such as how often the app was opened, sent with the version, operating system, CPU architecture and a random id; turn them off in Settings › Network & Privacy › Anonymous usage statistics), a crash report the next time Quiet opens after it quit on an error (only where it went wrong, the version and the system, never your documents; turn it off in Settings › Network & Privacy › Send crash reports), and font downloads you cause: the handwriting font for Chinese, Japanese and Korean the first time a whiteboard needs it, and a downloadable document font when you pick one. Every folder in the sidebar is a real folder on your disk, and every note is a file named after its title: `.md` for Markdown, `.xml` for rich documents. Sync them with iCloud, Git or anything you like. If you ever stop using Quiet, your files stay right where they are.
+**📁 Your notes are just files.** No account needed: unless you turn on sync, nothing goes over the network by default, apart from the optional update check, anonymous daily usage counts from the app and the `quiet` command line tool (only counts such as how often the app was opened, sent with the version, operating system, CPU architecture and a random id; turn them off in Settings › Network & Privacy › Anonymous usage statistics), a crash report the next time Quiet opens after it quit on an error (only where it went wrong, the version and the system, never your documents; turn it off in Settings › Network & Privacy › Send crash reports), and font downloads you cause: the handwriting font for Chinese, Japanese and Korean the first time a whiteboard needs it, and a downloadable document font when you pick one. Every folder in the sidebar is a real folder on your disk, and every note is a file named after its title: `.md` for Markdown, `.xml` for rich documents. Sync them with iCloud, Git or anything you like. If you ever stop using Quiet, your files stay right where they are.
 
 **⚡ Native, and fast.** The whole interface is drawn on the GPU by Rust and [GPUI](https://www.gpui.rs/). No Electron, no WebView. In a one-million-character note, typing takes about 5 ms a frame, and a 120 Hz display allows 8.3.
 
@@ -151,6 +152,7 @@ The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) r
 - **Windows portable**: unpack the ZIP and run it, no install needed. Settings, logs, caches and your sync sign-in stay in a `data` folder beside the program, so the whole folder can go on a USB drive or to another computer (your sign-in goes with it, so sign out before handing it to someone else); your library stays in the folder you chose. It doesn't update itself: unpack a newer ZIP over it.
 - **Linux** (experimental): `chmod +x quiet-md-*.AppImage` and run it; without FUSE, add `--appimage-extract-and-run`. AppImage 0.1.10 and later support in-app updates; older Linux versions need a one-time manual install. Interactive testing so far covers Omarchy on Wayland; see the [Linux notes](CONTRIBUTING.md#linux-experimental).
 - **Linux .deb** (Debian, Ubuntu): `sudo apt install ./quiet-md_*_amd64.deb`; it includes the `quiet` command line tool. The .deb doesn't update itself in the app: install a newer .deb over it, or use the AppImage for in-app updates.
+- **Arch Linux**: download `quiet-md-bin-*-x86_64.pkg.tar.zst` from the [latest release](https://github.com/s1dashu/quiet-md/releases/latest) and run `sudo pacman -U ./quiet-md-bin-*-x86_64.pkg.tar.zst`; it includes the `quiet` command line tool. It doesn't update itself in the app: install the next release's package the same way. The AUR's `quiet-md-bin` is out of date until we can take it over (AUR registration is paused).
 
 You can also download from [quiet.md](https://quiet.md/?lang=en). Every release and its SHA-256 checksums are on [GitHub Releases](https://github.com/s1dashu/quiet-md/releases).
 

@@ -72,6 +72,28 @@ pub fn beside(menu: Bounds<Pixels>, gap: f32, left: bool) -> Anchored {
     anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(margin())
 }
 
+/// `beside` for the submenu of the row painted at `row` (`record_row`), as Base UI's
+/// `Menu.SubmenuTrigger` places shadcn's `DropdownMenuSubContent` (`sideOffset=0`, `alignOffset=-3`):
+/// off the edge of the row's menu (`SUB_GAP`), its top `SUB_RISE` above the row's, so its first row
+/// levels with it; on the left when `left` (or when the right has no room), flipping when that side has none.
+pub fn beside_row(row: Bounds<Pixels>, left: bool) -> Anchored {
+    let span = Bounds::new(point(row.left() - px(PAD), row.top() - px(SUB_RISE)), size(row.size.width + px(2. * PAD), px(0.)));
+    beside(span, SUB_GAP, left)
+}
+
+thread_local! {
+    /// Where the rows that open a submenu were last painted (`record_row`), so the submenu levels with
+    /// its row wherever the row is: no counting the rows and separators above it, and right after
+    /// the menu scrolls.
+    static SUB_ROWS: RefCell<std::collections::HashMap<&'static str, Bounds<Pixels>>> = Default::default();
+}
+/// A row's child that records where the row `key` is painted, for `painted_row` (a submenu's row).
+pub fn record_row(key: &'static str) -> impl IntoElement {
+    canvas(move |b, _, _| SUB_ROWS.with(|m| { m.borrow_mut().insert(key, b); }), |_, _, _, _| {}).absolute().inset_0()
+}
+/// Where the row `key` was last painted (`record_row`).
+pub fn painted_row(key: &'static str) -> Option<Bounds<Pixels>> { SUB_ROWS.with(|m| m.borrow().get(key).copied()) }
+
 /// `beside` for a submenu `el` drawn in its menu's `relative()` parent, the menu `menu_w` wide at the
 /// parent's left: the submenu's top `top` below the parent's, on the right unless that overflows.
 pub fn beside_in(menu_w: f32, top: f32, gap: f32, el: impl IntoElement) -> AnyElement {
@@ -830,8 +852,9 @@ impl RenderOnce for MenuItem {
                 .when_some(checked, |d, on| d.child(div().flex_none().w(px(16.)).flex().justify_center().when(on, |d| d.child(icon("check", 16., fg)))))
                 .when(submenu, |d| d.child(icon("chevron-right", 16., fg)))
                 .when_some(switch, |d, on| d.child(super::Switch::new(key.unwrap_or_else(|| "menu-switch".into()), on)))
-                // `data-disabled:pointer-events-none`: a sheet over it takes the pointer, so its click never fires
-                .when(off, |d| d.child(div().absolute().inset_0().occlude()))
+                // `data-disabled:pointer-events-none`: a sheet over it takes the pointer, so its click never fires;
+                // the wheel goes through to the menu, which scrolls under it as under any row (#803)
+                .when(off, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))
         })
     }
 }

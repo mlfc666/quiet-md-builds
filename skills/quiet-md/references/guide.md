@@ -92,7 +92,7 @@ quiet folders                the folders the app's sidebar lists (name, path, ke
 quiet folders add PATH [--force]     open a folder there, where it is (nothing copied)
 quiet folders remove NAME|PATH|KEY   off the sidebar; its files stay
 quiet folders rename NAME NEW | quiet folders order NAME…   rename on disk; put first, in this order
-quiet open DOC[#REF]         show it in the app, scrolled to that block and selected (launches the app)
+quiet open DOC[#REF]         show it in the app, scrolled to that block and selected (launches the app; stays behind, --focus to come forward)
 quiet open --folder FOLDER | --trash   a folder's page, or the trash;  quiet new … --open: open what it made
 
 quiet table DOC[#REF] [--table T] [--view V] [--where 'FIELD OP VALUE']… [--any] [--sort F[:desc]]… [--group F]…
@@ -304,7 +304,11 @@ folder is refused (`too_broad`).
 `quiet open` hands the app a `quietmd://` link, which only navigates: use it
 to show the user what you wrote (`quiet open 周报#风险` after an insert there).
 It changes nothing in the library. `--dry-run` prints the link without
-opening it.
+opening it. Quiet shows the page where its window is and does not take the
+keyboard or come in front (started behind other windows if it wasn't
+running; the Dock icon or taskbar button signals it), so text the user is
+typing elsewhere is not lost. `--focus` brings Quiet to the front: only when
+the user asks to switch to it.
 
 `quiet render DOC[#REF] --png` draws the document as Quiet shows it into a
 PNG and prints where: check a table's layout, an equation, a Mermaid diagram

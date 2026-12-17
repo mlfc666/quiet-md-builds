@@ -4,7 +4,7 @@
 //! quiet row fills, monochrome page glyphs.
 
 use crate::app::Workspace;
-use crate::settings::display_title;
+use crate::l10n::display_title;
 use crate::store::Entry;
 use crate::design::{Button, ButtonSize, Dialog, Segment, Segmented, Separator, scrim};
 use crate::theme::{self, Theme};
@@ -44,7 +44,7 @@ const PHONE_ROW_H: f32 = 60.;
 fn fold_text(s: &str, case: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if fdl_core::find::is_invisible(c) || c == '\r' { continue; }
+        if fdl_core::editor::find::is_invisible(c) || c == '\r' { continue; }
         let c = if c == '\u{a0}' { ' ' } else { c };
         if case { out.push(c); } else { for l in c.to_lowercase() { out.push(l); } }
     }
@@ -62,9 +62,9 @@ pub(crate) fn clean_query(s: &str, case: bool) -> String {
 /// length-changing case folds (e.g. `İ`), returning exact byte offsets in `hay`.
 fn find_normalized(hay: &str, needle: &str, case: bool) -> Option<Range<usize>> {
     let fold = |c: char| if c == '\u{a0}' { ' ' } else if case { c } else { c.to_lowercase().next().unwrap_or(c) };
-    let q: Vec<char> = needle.chars().filter(|&c| !fdl_core::find::is_invisible(c) && c != '\r').map(fold).collect();
+    let q: Vec<char> = needle.chars().filter(|&c| !fdl_core::editor::find::is_invisible(c) && c != '\r').map(fold).collect();
     if q.is_empty() { return None; }
-    let chars: Vec<(usize, char)> = hay.char_indices().filter(|&(_, c)| !fdl_core::find::is_invisible(c)).collect();
+    let chars: Vec<(usize, char)> = hay.char_indices().filter(|&(_, c)| !fdl_core::editor::find::is_invisible(c)).collect();
     if chars.len() < q.len() { return None; }
     for i in 0..=chars.len() - q.len() {
         if chars[i..i + q.len()].iter().zip(&q).all(|((_, c), k)| fold(*c) == *k) {
@@ -130,7 +130,7 @@ fn find_opt(hay: &str, lower: &str, q: &str, o: SearchOptions, mut from: usize) 
     }
     loop {
         let r = if o.case {
-            if hay[from..].contains(|c| fdl_core::find::is_invisible(c) || c == '\u{a0}') {
+            if hay[from..].contains(|c| fdl_core::editor::find::is_invisible(c) || c == '\u{a0}') {
                 find_normalized(&hay[from..], q, true)
             } else {
                 hay[from..].find(q).map(|i| i..i + q.len())
@@ -357,7 +357,7 @@ pub(crate) fn hit_anchor(body: &str, at: usize, q: &str, o: SearchOptions) -> Op
     let start = body[..m.start].rfind('\n').map_or(0, |i| i + 1);
     let end = body[m.start..].find('\n').map_or(body.len(), |i| m.start + i);
     let line = &body[start..end];
-    let count = |s: &str| fdl_core::find::find_in(&fdl_core::model::RichText::plain(s), &term).len();
+    let count = |s: &str| fdl_core::editor::find::find_in(&fdl_core::model::RichText::plain(s), &term).len();
     let nth = body[..start].split('\n').filter(|l| *l == line).map(count).sum::<usize>() + count(&line[..m.start - start]);
     Some((term, line.to_string(), nth))
 }
@@ -776,10 +776,36 @@ impl Workspace {
             return;
         }
         self.search_open = false;
+        self.search_menu = None;
         if let Some(ed) = &self.editor {
             { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         cx.notify();
+    }
+
+    /// A result row's clicks: plain or ⌘ (`OpenIn::click`), the middle button for a tab behind, a
+    /// right click for its menu.
+    fn result_clicks(&self, d: Stateful<Div>, row: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        d.on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| w.pick_search(row, crate::shell::OpenIn::click(&ev.modifiers(), cx), window, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |w, _, window, cx| w.pick_search(row, crate::shell::OpenIn::Behind, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| { cx.stop_propagation(); w.search_sel = Some(row); w.search_menu = Some((row, ev.position)); cx.notify(); }))
+    }
+
+    /// A result's right-click menu: where to open it, as a sidebar row's menu words and orders it.
+    fn search_result_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::{MenuItem, Popover};
+        use crate::shell::OpenIn;
+        let (row, pos) = self.search_menu?;
+        let go = |id: &'static str, icon: &'static str, label: &'static str, how: OpenIn| MenuItem::new(id).icon(icon).label(label)
+            .on_click(cx.listener(move |w, _, window, cx| w.pick_search(row, how, window, cx)));
+        let menu = Popover::new("search-result-menu").menu().w(px(crate::design::menu_w::SM))
+            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.search_menu = None; cx.notify(); }))
+            .child(go("sr-tab", "plus", crate::l10n::tr("在新标签页中打开", "Open in New Tab"), OpenIn::Tab))
+            .child(go("sr-side", "page-width", crate::l10n::tr("在右侧打开", "Open to the Side"), OpenIn::Side))
+            .when(!cfg!(any(target_family = "wasm", mobile)), |m| m.child(go("sr-window", "copy", crate::l10n::text("在新窗口中打开"), OpenIn::Window)));
+        // over the dialog, in its scrim (already above the window)
+        Some(anchored().anchor(Anchor::TopLeft).position(crate::design::menu::at_pointer(pos)).snap_to_window_with_margin(crate::design::menu::margin())
+            .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu.fit(crate::design::room(pos, Anchor::TopLeft)))).into_any_element())
     }
 
     /// First result is selected; an empty result list has no selection.
@@ -787,7 +813,11 @@ impl Workspace {
         (!self.search_results(cx).is_empty()).then_some(0)
     }
 
-    pub(crate) fn pick_search(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Result `row` picked, opened where `how` says: Enter or a click here (a pinned tab keeps its
+    /// page), ⌘Enter in a new tab; a ⌘ or middle click in a tab behind, the search left open for
+    /// the next (a browser's way).
+    pub(crate) fn pick_search(&mut self, row: usize, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_menu = None;
         let (q, o) = (self.search_query(cx), self.search_options());
         let Some(&(i, at)) = self.search_items(&q).get(row) else { return };
         let e = &self.entries[i];
@@ -797,8 +827,13 @@ impl Workspace {
         // left, as before.
         let at = at.or_else(|| body_hit(e, &q, o).then_some(0));
         let anchor = at.and_then(|at| hit_anchor(&e.body, at, &q, o));
+        if how == crate::shell::OpenIn::Behind {
+            self.open_in(&id, how, window, cx);
+            window.focus(&self.search.focus_handle(cx), cx);
+            return cx.notify();
+        }
         self.close_search(window, cx);
-        self.open(&id, window, cx);
+        self.open_in(&id, how, window, cx);
         if let Some(ed) = &self.editor {
             if let Some((term, line, nth)) = anchor && self.current.as_deref() == Some(id.as_str()) {
                 ed.update(cx, |e, cx| e.reveal_body_hit(&term, Some((&line, nth)), window, cx));
@@ -975,7 +1010,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |w, _, window, cx| w.pick_search(row, window, cx)))
+            .map(|d| self.result_clicks(d, row, cx))
             .child(entry_icon(e))
             .child(result_info(e, crate::entries::path_line(&self.entries.folder_path(&e.id)), q, o, summary, INFO_W, window))
     }
@@ -1002,7 +1037,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |w, _, window, cx| w.pick_search(ix, window, cx)))
+            .map(|d| self.result_clicks(d, ix, cx))
             .child(
                 div()
                     .flex_1()
@@ -1101,9 +1136,9 @@ impl Workspace {
             .child(text);
         let mut path = div().flex_none().flex().items_center().gap(px(4.));
         match &under {
-            None => path = path.child(div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(crate::settings::tr("标签", "Tags"))),
+            None => path = path.child(div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(crate::l10n::tr("标签", "Tags"))),
             Some(u) => {
-                path = path.child(caption("search-tag-root".into(), crate::settings::tr("标签", "Tags").into(), true, String::new()));
+                path = path.child(caption("search-tag-root".into(), crate::l10n::tr("标签", "Tags").into(), true, String::new()));
                 let parts: Vec<&str> = u.split('/').collect();
                 for (k, part) in parts.iter().enumerate() {
                     let to = parts[..=k].join("/");
@@ -1162,11 +1197,11 @@ impl Workspace {
             })
             // Aa / ab / T: 区分大小写, 全词匹配, 只搜标题 — styled as 文档内查找's `.*`.
             .child(div().flex_none().ml(px(8.)).flex().items_center().gap(px(2.))
-                .child(option_toggle("search-case", "Aa", false, o.case, crate::settings::tr("区分大小写", "Match case"))
+                .child(option_toggle("search-case", "Aa", false, o.case, crate::l10n::tr("区分大小写", "Match case"))
                     .on_click(cx.listener(|w, _, window, cx| w.toggle_search_option(|o| o.case = !o.case, window, cx))))
-                .child(option_toggle("search-word", "ab", true, o.word, crate::settings::tr("全词匹配", "Match whole word"))
+                .child(option_toggle("search-word", "ab", true, o.word, crate::l10n::tr("全词匹配", "Match whole word"))
                     .on_click(cx.listener(|w, _, window, cx| w.toggle_search_option(|o| o.word = !o.word, window, cx))))
-                .child(option_toggle("search-title", "T", false, o.title_only, crate::settings::tr("只搜标题", "Titles only"))
+                .child(option_toggle("search-title", "T", false, o.title_only, crate::l10n::tr("只搜标题", "Titles only"))
                     .on_click(cx.listener(|w, _, window, cx| w.toggle_search_option(|o| o.title_only = !o.title_only, window, cx)))));
 
         let mut list = div()
@@ -1193,7 +1228,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(Theme::text_caption())
-                    .child(crate::settings::tr("最近浏览", "Recently viewed")),
+                    .child(crate::l10n::tr("最近浏览", "Recently viewed")),
             );
         }
         if results.is_empty() && !q.is_empty() {
@@ -1205,7 +1240,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(Theme::text_caption())
-                    .child(crate::settings::text("没有找到匹配的结果，尝试其他关键词进行搜索")),
+                    .child(crate::l10n::text("没有找到匹配的结果，尝试其他关键词进行搜索")),
             );
         }
         if q.is_empty() {
@@ -1257,12 +1292,12 @@ impl Workspace {
             .text_color(Theme::text_caption())
             .whitespace_nowrap()
             .overflow_hidden()
-            .child(div().flex_1().min_w_0().overflow_hidden().child(ui_text(crate::settings::tr("支持 ↑↓ 键选择、Enter 键打开", "Use ↑↓ to select, Enter to open"))))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(ui_text(crate::l10n::tr("支持 ↑↓ 键选择、Enter 键打开", "Use ↑↓ to select, Enter to open"))))
             // 搜索范围 (#744): every top-level folder, or the one in front; with one there is no choice.
             .children(self.search_scopes().map(|name| {
                 let here = o.here;
                 Segmented::new("search-scope").flex_none()
-                    .child(Segment::new(("search-scope", 0usize), crate::settings::tr("全部文件夹", "All folders")).selected(!here)
+                    .child(Segment::new(("search-scope", 0usize), crate::l10n::tr("全部文件夹", "All folders")).selected(!here)
                         .on_click(cx.listener(|w, _, window, cx| if w.search_options().here { w.toggle_search_option(|o| o.here = false, window, cx) })))
                     .child(Segment::new(("search-scope", 1usize), name).selected(here)
                         .on_click(cx.listener(|w, _, window, cx| if !w.search_options().here { w.toggle_search_option(|o| o.here = true, window, cx) })))
@@ -1282,12 +1317,14 @@ impl Workspace {
             .child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(self.folder_page.search_scrollbar.render(&self.search_scroll)))
             .child(footer);
 
+        let menu = self.search_result_menu(cx);
         Some(
             deferred(
                 scrim()
                     .id("search-mask")
                     .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.close_search(window, cx)))
-                    .child(modal),
+                    .child(modal)
+                    .children(menu),
             )
             .with_priority(3)
             .into_any_element(),
@@ -1321,14 +1358,14 @@ impl Workspace {
                 cx.notify();
             }))));
         let cancel = div().id("search-cancel").flex_none().h(px(36.)).pl(px(12.)).flex().items_center().cursor_pointer()
-            .text_size(px(16.)).text_color(crate::design::color::foreground()).child(crate::settings::text("取消"))
+            .text_size(px(16.)).text_color(crate::design::color::foreground()).child(crate::l10n::text("取消"))
             .on_click(cx.listener(|w, _, window, cx| w.close_search(window, cx)));
         let mut list = div().id("search-results").flex_1().min_h_0().flex().flex_col().overflow_y_scroll().track_scroll(&self.search_scroll).pb(px(if keyboard > 0. { 8. } else { bottom }));
         if q.is_empty() && !results.is_empty() {
-            list = list.child(div().flex_none().px(px(16.)).pt(px(12.)).pb(px(4.)).text_size(px(13.)).text_color(Theme::text_caption()).child(crate::settings::tr("最近浏览", "Recently viewed")));
+            list = list.child(div().flex_none().px(px(16.)).pt(px(12.)).pb(px(4.)).text_size(px(13.)).text_color(Theme::text_caption()).child(crate::l10n::tr("最近浏览", "Recently viewed")));
         }
         if results.is_empty() && !q.is_empty() {
-            list = list.child(div().flex_none().px(px(16.)).pt(px(16.)).text_size(px(14.)).line_height(px(20.)).text_color(Theme::text_caption()).child(crate::settings::text("没有找到匹配的结果，尝试其他关键词进行搜索")));
+            list = list.child(div().flex_none().px(px(16.)).pt(px(16.)).text_size(px(14.)).line_height(px(20.)).text_color(Theme::text_caption()).child(crate::l10n::text("没有找到匹配的结果，尝试其他关键词进行搜索")));
         }
         for (ix, &i) in results.iter().enumerate() {
             let e = &self.entries[i];
@@ -1338,7 +1375,7 @@ impl Workspace {
                 // As `extra_line`: the folders it is in (a top-level folder: nothing).
                 .unwrap_or_else(|| crate::entries::path_line(&self.entries.folder_path(&e.id)));
             list = list.child(div().id(("search-hit", ix)).flex_none().h(px(PHONE_ROW_H)).pl(px(16.)).flex().items_center().gap(px(12.)).cursor_pointer()
-                .on_click(cx.listener(move |w, _, window, cx| w.pick_search(ix, window, cx)))
+                .on_click(cx.listener(move |w, _, window, cx| w.pick_search(ix, crate::shell::OpenIn::Here, window, cx)))
                 .child(entry_icon(e))
                 .child(div().flex_1().min_w_0().h_full().pr(px(16.)).flex().flex_col().justify_center().border_b_1().border_color(Theme::line_divider())
                     .child(div().text_size(px(16.)).line_height(px(22.)).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis()

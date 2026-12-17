@@ -133,7 +133,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         app_id: Some(crate::APP_ID.into()),
         window_decorations: if cfg!(target_os = "linux") { Some(WindowDecorations::Client) } else { None },
         titlebar: Some(TitlebarOptions {
-            title: Some(crate::settings::text("Quiet · 快速笔记").into()),
+            title: Some(crate::l10n::text("Quiet · 快速笔记").into()),
             appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
             traffic_light_position: Some(crate::focus::lights_at()),
         }),
@@ -348,11 +348,11 @@ fn set(id: u32, combo: &str, cx: &mut App) -> anyhow::Result<()> {
     if combo.is_empty() { let _ = hotkey::install(cx, id, 0, 0, ""); HOTKEY_ERROR.lock().unwrap()[id as usize - 1] = None; return Ok(()); }
     let key = crate::shortcuts::parse_key(combo)?;
     let keys = [("a",0),("s",1),("d",2),("f",3),("h",4),("g",5),("z",6),("x",7),("c",8),("v",9),("b",11),("q",12),("w",13),("e",14),("r",15),("y",16),("t",17),("1",18),("2",19),("3",20),("4",21),("6",22),("5",23),("9",25),("7",26),("8",28),("0",29),("o",31),("u",32),("i",34),("p",35),("l",37),("j",38),("k",40),("n",45),("m",46),("space",49)];
-    let code = keys.iter().find(|(k,_)| *k == key.key).map(|(_,v)| *v).ok_or_else(|| anyhow::anyhow!(crate::settings::tr("全局快捷键请使用字母、数字或空格", "Use a letter, digit or Space for the global shortcut")))?;
+    let code = keys.iter().find(|(k,_)| *k == key.key).map(|(_,v)| *v).ok_or_else(|| anyhow::anyhow!(crate::l10n::tr("全局快捷键请使用字母、数字或空格", "Use a letter, digit or Space for the global shortcut")))?;
     let m = key.modifiers;
     let modifiers = (if m.platform { 1 << 8 } else { 0 }) | (if m.shift { 1 << 9 } else { 0 }) | (if m.alt { 1 << 11 } else { 0 }) | (if m.control { 1 << 12 } else { 0 });
     #[cfg(target_os = "macos")]
-    let r = hotkey::install(cx, id, code, modifiers, combo).map_err(|e| anyhow::anyhow!("{}（{e}）", crate::settings::tr("无法注册这个组合键，可能已被系统或其他应用占用", "This shortcut is taken by macOS or another app")));
+    let r = hotkey::install(cx, id, code, modifiers, combo).map_err(|e| anyhow::anyhow!("{}（{e}）", crate::l10n::tr("无法注册这个组合键，可能已被系统或其他应用占用", "This shortcut is taken by macOS or another app")));
     HOTKEY_ERROR.lock().unwrap()[id as usize - 1] = r.as_ref().err().map(|e| e.to_string());
     r
 }
@@ -362,7 +362,7 @@ pub fn suspend_hotkey() { #[cfg(target_os = "macos")] hotkey::suspend(); *HOTKEY
 #[cfg(not(target_os = "macos"))]
 fn set(id: u32, combo: &str, _: &mut App) -> anyhow::Result<()> {
     if combo.is_empty() { HOTKEY_ERROR.lock().unwrap()[id as usize - 1] = None; return Ok(()); }
-    let error = crate::settings::tr("当前系统暂不支持全局快捷键", "Global shortcuts are not supported on this platform yet");
+    let error = crate::l10n::tr("当前系统暂不支持全局快捷键", "Global shortcuts are not supported on this platform yet");
     HOTKEY_ERROR.lock().unwrap()[id as usize - 1] = Some(error.into());
     Err(anyhow::anyhow!(error))
 }

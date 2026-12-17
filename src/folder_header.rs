@@ -6,7 +6,7 @@ use super::{PageSort, SortDir};
 use crate::app::Workspace;
 use crate::design::{Align, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, hang};
 use crate::design::Pointer;
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::theme::Theme;
 use crate::ui::{TipExt, TitleBarExt};
 use gpui::{prelude::FluentBuilder, *};
@@ -48,7 +48,7 @@ impl Workspace {
                     cx.stop_propagation();
                     let Some(b) = w.folder_page.anchor("tb-more") else { return };
                     let (pos, corner) = hang(b, Align::End, None);
-                    w.row_menu = (!open).then(|| crate::app::RowMenu { id: id.clone(), pos, corner, sub: false, batch: false, from: Some(TB_MORE.into()) });
+                    w.row_menu = (!open).then(|| crate::shell::RowMenu { id: id.clone(), pos, corner, sub: false, batch: false, from: Some(TB_MORE.into()) });
                     cx.notify();
                 }))
         };
@@ -61,7 +61,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |w, _: &ClickEvent, window, cx| { let Some(b) = w.folder_page.anchor("create-folder") else { return }; let pos = hang(b, Align::End, None).0; w.set_create_menu(if open { None } else { Some((parent.clone(), pos, "create-folder".into())) }, window, cx); }))
         };
-        let right = div().relative().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
+        let right = div().relative().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP))
             .child(primary).child(display).child(search).child(more).child(self.folder_page.track("tb-right"));
         crate::trash::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none()).child(right).into_any_element()
     }
@@ -75,18 +75,18 @@ impl Workspace {
         let left = div().flex().items_center().min_w_0()
             .child(div().id("page-batch-all").no_drag().flex_none().ml(px(4.)).size(px(16.)).flex().items_center().justify_center().cursor_control().group("page-batch-all")
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
-                .tip(crate::settings::text("全选"), None)
+                .tip(crate::l10n::text("全选"), None)
                 .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
             .child(div().ml(px(8.)).text_size(px(15.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).whitespace_nowrap()
                 .child(crate::localized_format!("已选 {n} 项", "Selected: {n}")));
         let act = |id: &'static str, ic: &'static str, label: &'static str| Button::ghost(id).icon(ic).no_drag().disabled(n == 0).relative().children(crate::devtools::anchor_probe(id))
-            .when(!compact, |d| d.label(crate::settings::label(label))).when(compact, |d| d.size(px(crate::app::HEADER_ACTIONS_H)).tip(label, None));
+            .when(!compact, |d| d.label(crate::l10n::label(label))).when(compact, |d| d.size(px(crate::design::HEADER_ACTIONS_H)).tip(label, None));
         let right = div().flex_none().flex().items_center().gap(px(2.))
-            .child(act("page-batch-copy", "copy", crate::settings::text("创建副本")).when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_copy(window, cx)))))
-            .child(act("page-batch-move", "folder-input", crate::settings::text("移动到")).when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx)))))
-            .child(act("page-batch-delete", "bin", crate::settings::text("删除")).when(n > 0, |d| d.on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx)))))
+            .child(act("page-batch-copy", "copy", crate::l10n::text("创建副本")).when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_copy(window, cx)))))
+            .child(act("page-batch-move", "folder-input", crate::l10n::text("移动到")).when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx)))))
+            .child(act("page-batch-delete", "bin", crate::l10n::text("删除")).when(n > 0, |d| d.on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx)))))
             .child(Button::secondary("page-batch-exit").sized(ButtonSize::Sm).no_drag().ml(px(6.)).label(tr("完成", "Done")).relative().child(self.folder_page.track("page-batch-exit"))
-                .tip(crate::settings::text("退出批量操作"), None)
+                .tip(crate::l10n::text("退出批量操作"), None)
                 .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })));
         crate::trash::page_header_with(self, left, 18., cx).child(right).into_any_element()
     }
@@ -103,7 +103,7 @@ impl Workspace {
         }
         for (index, order) in crate::folder_page::SORTS.into_iter().enumerate() {
             let g = SharedString::from(format!("page-order-{index}"));
-            menu = menu.child(MenuItem::new(g).label(crate::settings::label(order.label())).checked(self.folder_page.sort == order)
+            menu = menu.child(MenuItem::new(g).label(crate::l10n::label(order.label())).checked(self.folder_page.sort == order)
                 .on_click(cx.listener(move |w, _, _, cx| w.sort_by(order, cx))));
         }
         if self.folder_page.sort.directional() {
@@ -140,7 +140,7 @@ impl Workspace {
         for (index, order) in crate::folder_page::SORTS.into_iter().enumerate() {
             let g = SharedString::from(format!("page-order-{index}"));
             let f = folder.clone();
-            menu = menu.child(MenuItem::new(g).label(crate::settings::label(order.label())).checked(shown.field == order)
+            menu = menu.child(MenuItem::new(g).label(crate::l10n::label(order.label())).checked(shown.field == order)
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.folder_page.view_menu = false;
                     // 手动排序 is everyone's order, as it was
@@ -193,7 +193,7 @@ impl Workspace {
             .when(!phone && current == PageView::List, |m| {
                 let mut m = m.child(MenuSeparator::new()).child(MenuLabel::new(tr("列", "Columns")));
                 for c in crate::folder_page::COLS {
-                    m = m.child(MenuItem::new(SharedString::from(format!("tb-col-{}", c.label()))).label(crate::settings::label(c.label()))
+                    m = m.child(MenuItem::new(SharedString::from(format!("tb-col-{}", c.label()))).label(crate::l10n::label(c.label()))
                         .checked(!self.folder_page.hidden_cols.contains(&c))
                         .on_click(cx.listener(move |w, _, _, cx| {
                             let hidden = &mut w.folder_page.hidden_cols;

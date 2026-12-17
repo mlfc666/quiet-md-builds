@@ -1,8 +1,9 @@
 <h1 align="center">Quiet</h1>
 
 <p align="center">
-  <b>又快又安静的笔记，就放在你自己的电脑上。</b><br>
-  用 Rust + GPUI 原生绘制的笔记应用：真实的文件夹，敲下 Markdown 自动排版，笔记里还有一块白板。免费开源。
+  <b>Quiet，轻量、美观、高性能的 Rust 本地笔记。</b><br>
+  <b>为人与 Agent 协作而生。</b><br>
+  笔记是你自己电脑上的普通文件。用 Rust + GPUI 原生绘制，可以用 Quiet 的云同步，也可以部署到自己的服务器，AI Agent 用 <code>quiet</code> 命令就能读写你的笔记。免费开源。
 </p>
 
 <p align="center">
@@ -47,7 +48,7 @@
 
 ## 为什么是 Quiet
 
-**📁 笔记就是普通文件。** 没有账号，没有云端，默认不联网（以下除外：可选的更新检查；应用和命令行工具 `quiet` 每天发送一次匿名使用次数，只有计数（例如应用打开了几次），外加版本号、操作系统、CPU 架构和一个随机 id，可在「设置 › 网络与隐私 › 匿名使用统计」关闭；Quiet 出错退出后，下次打开时发送一份崩溃报告，只包含出错位置、版本和系统，不含文档内容，可在「设置 › 网络与隐私 › 发送崩溃报告」关闭；白板第一次用到中日韩手写字体、或者你选择可下载的文档字体时，会下载对应的字体文件）。侧栏里的每个文件夹都是磁盘上真实的文件夹，每篇笔记都是一个以标题命名的文件：Markdown 是 `.md`，富文本文档是 `.xml`。用 iCloud、Git 或任何同步工具都行；哪天不用 Quiet 了，文件也还在原地。
+**📁 笔记就是普通文件。** 不用注册账号；不开同步时，默认不联网（以下除外：可选的更新检查；应用和命令行工具 `quiet` 每天发送一次匿名使用次数，只有计数（例如应用打开了几次），外加版本号、操作系统、CPU 架构和一个随机 id，可在「设置 › 网络与隐私 › 匿名使用统计」关闭；Quiet 出错退出后，下次打开时发送一份崩溃报告，只包含出错位置、版本和系统，不含文档内容，可在「设置 › 网络与隐私 › 发送崩溃报告」关闭；白板第一次用到中日韩手写字体、或者你选择可下载的文档字体时，会下载对应的字体文件）。侧栏里的每个文件夹都是磁盘上真实的文件夹，每篇笔记都是一个以标题命名的文件：Markdown 是 `.md`，富文本文档是 `.xml`。用 iCloud、Git 或任何同步工具都行；哪天不用 Quiet 了，文件也还在原地。
 
 **⚡ 原生，而且快。** 整个界面由 Rust 和 [GPUI](https://www.gpui.rs/) 直接用 GPU 绘制，不是 Electron，也不是网页套壳。在一篇 100 万字的笔记里打字，每帧约 5 ms；120 Hz 屏幕给每帧的时间是 8.3 ms。
 
@@ -132,6 +133,7 @@
 - **Windows 便携版**：解压 ZIP 就能用，不用安装。设置、日志、缓存和云同步登录都存在程序旁边的 `data` 文件夹里，整个文件夹可以拷到 U 盘或别的电脑接着用（登录信息也在里面，给别人之前先退出登录）；文档库仍是你选的文件夹。便携版不会自动更新，有新版时下载新的 ZIP 覆盖解压。
 - **Linux**（实验性）：`chmod +x quiet-md-*.AppImage` 后直接运行；没有 FUSE 时加 `--appimage-extract-and-run`。AppImage 从 0.1.10 起支持应用内更新；更早的 Linux 版本需先手动安装本版。目前只在 Omarchy（Wayland）上做过交互测试，详见 [Linux 说明](CONTRIBUTING.md#linux-experimental)。
 - **Linux .deb**（Debian、Ubuntu）：`sudo apt install ./quiet-md_*_amd64.deb`，自带 `quiet` 命令行工具。.deb 版不会在应用内自动更新，装新版 .deb 覆盖即可；想要应用内更新请用 AppImage。
+- **Arch Linux**：从[最新 Release](https://github.com/s1dashu/quiet-md/releases/latest) 下载 `quiet-md-bin-*-x86_64.pkg.tar.zst`，运行 `sudo pacman -U ./quiet-md-bin-*-x86_64.pkg.tar.zst`，自带 `quiet` 命令行工具。它不会在应用内自动更新，新版发布后用同样的方法装新包即可。AUR 上的 `quiet-md-bin` 暂时过期，等 AUR 恢复注册、我们接手后再更新。
 
 也可以在官网 [quiet.md](https://quiet.md) 下载。所有版本和 SHA-256 校验值见 [GitHub Releases](https://github.com/s1dashu/quiet-md/releases)。
 

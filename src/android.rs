@@ -58,7 +58,7 @@ static DOCUMENTS: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// `path` as someone finds it on the phone: 「文件」 › Quiet › … for the app's own storage,
 /// 内部存储 › Documents › Quiet › … for the shared folder; None for a path elsewhere.
 pub fn shown(path: &std::path::Path) -> Option<String> {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     let docs = DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     let rest = path.strip_prefix(&docs).ok()?;
     let start = if docs.starts_with("/storage/") || docs.starts_with("/sdcard") { tr("内部存储 › Documents › Quiet", "Internal storage › Documents › Quiet") } else { tr("「文件」› Quiet", "Files › Quiet") };
@@ -159,7 +159,7 @@ pub(crate) fn install_back() {
             if w.sidebar_open && w.drawer(window) { w.sidebar_open = false; cx.notify(); return true }
             // 设置 and 回收站 aren't places on the page stack: 返回 as their own ← does (回收站 to 设置's
             // list when opened from it, a page of 设置 to the list, the list to where it was opened from).
-            if matches!(w.view, crate::app::View::Settings | crate::app::View::Trash) { w.close_settings(cx); return true }
+            if matches!(w.view, crate::shell::View::Settings | crate::shell::View::Trash) { w.close_settings(cx); return true }
             if w.back_target().is_none() { return false }
             w.go_back(window, cx);
             true
@@ -219,7 +219,7 @@ pub fn open_url(url: &str) {
 
 /// 扫码 (QuietActivity.scanQr): Google's code scanner; a `quietmd://` code read comes back as a link.
 pub fn scan_qr() -> bool {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     let Some((vm, _)) = HOST.get() else { return false };
     let Ok(env) = vm.attach_current_thread() else { return false };
     let (Ok(d), Ok(f)) = (env.new_string(tr("扫码功能正在下载，请稍后再试。", "The scanner is still downloading. Try again in a moment.")), env.new_string(tr("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "The scanner didn’t open. Scan the code on your other device with the system camera instead."))) else { return false };

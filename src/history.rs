@@ -6,7 +6,7 @@
 //! Nothing here writes the previewed text back: the editor is put in reading
 //! mode (`Editor::set_preview`) and `flush` refuses while a preview is up.
 
-use crate::app::{Workspace, HEADER_H};
+use crate::app::Workspace; use crate::design::HEADER_H;
 use crate::editor::core::Core;
 use crate::input::{TextField, TextFieldEvent};
 use crate::theme::{self, Theme};
@@ -134,9 +134,9 @@ pub(crate) fn day_label(secs: u64) -> SharedString {
     let now = crate::time::now();
     let day = day_key(secs);
     if day == day_key(now) {
-        crate::settings::tr("今天", "Today").into()
+        crate::l10n::tr("今天", "Today").into()
     } else if day == day_key(now.saturating_sub(86_400)) {
-        crate::settings::tr("昨天", "Yesterday").into()
+        crate::l10n::tr("昨天", "Yesterday").into()
     } else {
         format_date(secs).into()
     }
@@ -150,16 +150,16 @@ pub(crate) fn hhmm(secs: u64) -> String {
 /// `+12 行 −3 行`, or the note that this is the earliest snapshot.
 fn delta_text(name: &str, delta: &HashMap<String, (usize, usize)>) -> String {
     let text = match delta.get(name).copied() {
-        None => crate::settings::tr("最早的一份", "Earliest").to_string(),
+        None => crate::l10n::tr("最早的一份", "Earliest").to_string(),
         // Same line count, different text (a rewrite inside one line): the
         // version exists, it just cannot be summarised in lines.
-        Some((0, 0)) => crate::settings::tr("与上一份同行数", "Same length").to_string(),
+        Some((0, 0)) => crate::l10n::tr("与上一份同行数", "Same length").to_string(),
         Some((a, 0)) => crate::localized_format!("+{} 行", "+{} lines", a),
         Some((0, r)) => crate::localized_format!("−{} 行", "−{} lines", r),
         Some((a, r)) => crate::localized_format!("+{} 行 −{} 行", "+{} −{} lines", a, r),
     };
     // one line, not "1 lines" (English only: Chinese has no plural)
-    match delta.get(name).copied() { Some((a, r)) if crate::settings::english() && a.max(r) == 1 && a + r <= 1 => text.replace(" lines", " line"), _ => text }
+    match delta.get(name).copied() { Some((a, r)) if crate::l10n::english() && a.max(r) == 1 && a + r <= 1 => text.replace(" lines", " line"), _ => text }
 }
 
 /// The page's snapshots kept here and its cloud versions as one timeline: a save that is in both (a
@@ -339,10 +339,10 @@ impl Workspace {
         let Some(h) = self.history.as_ref() else { return };
         let id = h.id.clone();
         match self.store.save_version_now(&id) {
-            Ok(true) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::tr("已保存当前版本", "Saved a version"), cx),
+            Ok(true) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::l10n::tr("已保存当前版本", "Saved a version"), cx),
             // Identical text never adds a snapshot; say so rather than let the
             // click look broken.
-            Ok(false) => self.show_toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("与最新版本相同", "Same as the newest version"), cx),
+            Ok(false) => self.show_toast_kind(crate::editor_ui::ToastKind::Info, crate::l10n::tr("与最新版本相同", "Same as the newest version"), cx),
             Err(e) => return self.set_history_error(e.to_string(), cx),
         }
         self.refresh_history(window, cx);
@@ -398,9 +398,9 @@ impl Workspace {
     pub(crate) fn offer_undo_external(&mut self, id: &str, before: crate::model::Document, cx: &mut Context<Self>) {
         if !fdl_core::vfs::mirrored() { return }
         let (id, ws) = (id.to_string(), cx.entity().downgrade());
-        self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Info, crate::settings::tr("这篇在别处改过，已载入", "Changed elsewhere, reloaded"))
-            .action(crate::settings::tr("撤销", "Undo"), move |window, cx| { let _ = ws.update(cx, |w, cx| if w.current.as_deref() == Some(id.as_str()) {
-                w.put_back(&id, before.clone(), crate::settings::tr("已撤销那次改动", "Undid that change"), window, cx) }); }), cx);
+        self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Info, crate::l10n::tr("这篇在别处改过，已载入", "Changed elsewhere, reloaded"))
+            .action(crate::l10n::tr("撤销", "Undo"), move |window, cx| { let _ = ws.update(cx, |w, cx| if w.current.as_deref() == Some(id.as_str()) {
+                w.put_back(&id, before.clone(), crate::l10n::tr("已撤销那次改动", "Undid that change"), window, cx) }); }), cx);
     }
 
     fn restore_to(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -412,7 +412,7 @@ impl Workspace {
             Ok(d) => d,
             Err(e) => return self.set_history_error(e.to_string(), cx),
         };
-        self.put_back(id, doc, crate::settings::tr("已恢复到所选版本", "Restored that version"), window, cx);
+        self.put_back(id, doc, crate::l10n::tr("已恢复到所选版本", "Restored that version"), window, cx);
     }
 
     /// `doc` as `id`'s text, saved and shown.
@@ -423,8 +423,8 @@ impl Workspace {
         self.exit_preview(cx);
         self.history = None;
         if self.store.save(id, &doc).is_err() {
-            self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Error, crate::settings::tr("恢复失败", "Restore failed"))
-                .description(crate::settings::tr("当前版本保持原样", "The current version stays as it was")), cx);
+            self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Error, crate::l10n::tr("恢复失败", "Restore failed"))
+                .description(crate::l10n::tr("当前版本保持原样", "The current version stays as it was")), cx);
             return;
         }
         if table && let Some(p) = self.store.file_path(id) { crate::table::reload(&p, cx); }
@@ -432,7 +432,7 @@ impl Workspace {
             ed.update(cx, |e, cx| { if e.table_file { e.reset_tables(); } e.receive_document(&Core::new(doc), cx) });
         }
         self.unsaved = false;
-        self.status = crate::app::SaveStatus::Saved;
+        self.status = crate::shell::SaveStatus::Saved;
         self.sync_document(window, cx);
         self.entries.set(self.store.list());
         self.sort();
@@ -445,7 +445,7 @@ impl Workspace {
         if self.is_table(&id) {
             let (label, ms) = meta.unwrap_or_default();
             let tag = label.unwrap_or_else(|| match ms { 0 => String::new(), ms => hhmm(ms / 1000) });
-            let base = self.entries.iter().find(|e| e.id == id).map(|e| crate::settings::display_title(&e.title).to_string()).unwrap_or_default();
+            let base = self.entries.iter().find(|e| e.id == id).map(|e| crate::l10n::display_title(&e.title).to_string()).unwrap_or_default();
             let title = if tag.is_empty() { base } else { crate::localized_format!("{}（{}）", "{} ({})", base, tag) };
             match self.store.copy_table_version(&id, &name, &title) {
                 Ok(new) => {
@@ -464,7 +464,7 @@ impl Workspace {
                 // "的历史版本" says nothing when several exist side by side.
                 let (label, ms) = meta.unwrap_or_default();
                 let tag = label.unwrap_or_else(|| match ms { 0 => String::new(), ms => hhmm(ms / 1000) });
-                let base = crate::settings::display_title(&doc.title.text);
+                let base = crate::l10n::display_title(&doc.title.text);
                 let title = if tag.is_empty() { base.to_string() } else { crate::localized_format!("{}（{}）", "{} ({})", base, tag) };
                 doc.title = crate::model::RichText::plain(title);
                 match self.store.create_from(&doc) {
@@ -491,7 +491,7 @@ impl Workspace {
     pub fn start_version_rename(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(label) = self.history.as_ref().and_then(|h| h.versions.iter().find(|v| v.name == name)).map(|v| v.label.clone().unwrap_or_default()) else { return };
         let field = cx.new(|cx| {
-            let mut f = TextField::new(crate::settings::tr("给这个版本起个名字", "Name this version"), cx);
+            let mut f = TextField::new(crate::l10n::tr("给这个版本起个名字", "Name this version"), cx);
             f.set_text(&label, cx);
             f.select_all_text(cx);
             f
@@ -517,7 +517,7 @@ impl Workspace {
         let text = if save { r.field.read(cx).text.clone() } else { String::new() };
         let label = (!text.trim().is_empty()).then(|| text.trim().to_string());
         if self.store.set_version_label(&id, &r.name, label.as_deref()).is_err() {
-            return self.set_history_error(crate::settings::tr("重命名失败", "Could not rename").to_string(), cx);
+            return self.set_history_error(crate::l10n::tr("重命名失败", "Could not rename").to_string(), cx);
         }
         if let Some(v) = self.history.as_mut().and_then(|h| h.versions.iter_mut().find(|v| v.name == r.name)) {
             v.label = label;
@@ -552,16 +552,16 @@ impl Workspace {
                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(Theme::text()).child(title))
                 // A cloud version has no line counts against the one before it here.
                 .when(cloud.is_none(), |d| d.child(div().flex_none().text_size(px(11.)).text_color(Theme::text_caption())
-                    .child({ let t = crate::localized_format!("+{} 行 −{} 行", "+{} −{} lines", added, removed); if crate::settings::english() && added + removed == 1 { t.replace(" lines", " line") } else { t } })))
+                    .child({ let t = crate::localized_format!("+{} 行 −{} 行", "+{} −{} lines", added, removed); if crate::l10n::english() && added + removed == 1 { t.replace(" lines", " line") } else { t } })))
                 .child(div().flex_1())
                 .child(
                     Button::ghost("history-marks").selected(on).disabled(!has_marks)
                         .when(has_marks, |d| d.on_click(cx.listener(|w, _, _, cx| w.toggle_history_marks(cx))))
-                        .label(crate::settings::tr("显示改动", "Show changes")),
+                        .label(crate::l10n::tr("显示改动", "Show changes")),
                 )
-                .child(Button::outline("history-back").sized(ButtonSize::Tool).label(crate::settings::tr("返回当前", "Back to now"))
+                .child(Button::outline("history-back").sized(ButtonSize::Tool).label(crate::l10n::tr("返回当前", "Back to now"))
                     .on_click(cx.listener(|w, _, _, cx| w.exit_preview(cx))))
-                .child(Button::primary("history-restore").sized(ButtonSize::Tool).label(crate::settings::tr("恢复到此版本", "Restore this version"))
+                .child(Button::primary("history-restore").sized(ButtonSize::Tool).label(crate::l10n::tr("恢复到此版本", "Restore this version"))
                     .on_click(cx.listener(|w, _, window, cx| w.restore_selected(window, cx))))
                 .into_any_element(),
         )
@@ -604,7 +604,7 @@ impl Workspace {
                 Row::Cloud(c) => {
                     let name = r.name();
                     let on = selected.as_deref() == Some(name.as_str());
-                    let who = h.authors.get(&c.commit).map(|a| writers_named(&a.0)).unwrap_or_else(|| if c.device_name == fdl_core::store::device().label() { crate::settings::tr("你", "You").to_string() } else { crate::localized_format!("云端 · {}", "Cloud · {}", c.device_name).to_string() });
+                    let who = h.authors.get(&c.commit).map(|a| writers_named(&a.0)).unwrap_or_else(|| if c.device_name == fdl_core::store::device().label() { crate::l10n::tr("你", "You").to_string() } else { crate::localized_format!("云端 · {}", "Cloud · {}", c.device_name).to_string() });
                     // The newest of a round saved more than once heads it; the rest, opened, sit under it.
                     let n = if member { 1 } else { run(i) };
                     let head = rounds[i].clone().filter(|_| n > 1);
@@ -663,7 +663,7 @@ impl Workspace {
         let tab = |id: &'static str, text: String, on: bool| Segment::new(id, text).selected(on);
         let header = div().flex_none().pt(px(14.)).pb(px(8.)).px(px(14.)).flex().flex_col().gap(px(10.))
             .child(div().flex().items_center().gap(px(8.))
-                .child(div().flex_1().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(crate::settings::tr("版本历史", "Version history")))
+                .child(div().flex_1().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(crate::l10n::tr("版本历史", "Version history")))
                 .child(Button::ghost("history-close").sized(ButtonSize::Xs).icon("x").on_click(cx.listener(|w, _, _, cx| w.close_history(cx)))))
             .child(Segmented::new("history-tabs")
                 .child(tab("history-all", crate::localized_format!("全部 {}", "All {}", all), !h.named_only)
@@ -677,9 +677,9 @@ impl Workspace {
         let cloud_sel = selected.as_deref().is_some_and(|s| cloud_commit(s).is_some());
         let list = if listed.is_empty() {
             if h.versions.is_empty() {
-                empty(crate::settings::tr("还没有历史版本", "No versions yet"), crate::settings::tr("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 编辑 里调。", "A version is kept every 5 minutes as you edit. How many are kept is in Settings › Editing."))
+                empty(crate::l10n::tr("还没有历史版本", "No versions yet"), crate::l10n::tr("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 编辑 里调。", "A version is kept every 5 minutes as you edit. How many are kept is in Settings › Editing."))
             } else {
-                empty(crate::settings::tr("还没有命名版本", "Nothing named yet"), crate::settings::tr("把鼠标移到某一版上，点铅笔给它起个名字。", "Hover a version and click the pencil to name it."))
+                empty(crate::l10n::tr("还没有命名版本", "Nothing named yet"), crate::l10n::tr("把鼠标移到某一版上，点铅笔给它起个名字。", "Hover a version and click the pencil to name it."))
             }.into_any_element()
         } else {
             crate::design::scroll::make_room(div().id("history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h.list_scroll).flex().flex_col().pb(px(6.)), "history-list", dmenu::PAD).children(rows).child(crate::design::scroll::bar_corners("history-list", &h.list_scroll, 0., crate::design::scroll::WINDOW_R)).into_any_element()
@@ -691,18 +691,18 @@ impl Workspace {
             .and_then(|c| h.authors.get(&c.commit)).is_some_and(|a| a.1.is_some());
         let footer = div().flex_none().border_t_1().border_color(Theme::line_divider()).p(px(12.)).flex().items_center().gap(px(4.))
             .when(undo, |d| d
-                .when(round, |d| d.child(Button::outline("history-undo-round").sized(ButtonSize::Tool).disabled(h.past.is_none()).label(crate::settings::tr("撤回这一轮", "Undo this round"))
+                .when(round, |d| d.child(Button::outline("history-undo-round").sized(ButtonSize::Tool).disabled(h.past.is_none()).label(crate::l10n::tr("撤回这一轮", "Undo this round"))
                     .on_click(cx.listener(|w, _, window, cx| w.undo_cloud(true, false, window, cx)))))
                 .child(div().flex_1())
-                .child(Button::outline("history-undo-change").sized(ButtonSize::Tool).label(crate::settings::tr("撤回这次改动", "Undo this change")).disabled(h.past.is_none())
+                .child(Button::outline("history-undo-change").sized(ButtonSize::Tool).label(crate::l10n::tr("撤回这次改动", "Undo this change")).disabled(h.past.is_none())
                     .on_click(cx.listener(|w, _, window, cx| w.undo_cloud(false, false, window, cx)))))
-            .when(!undo && self.store.keeps_history(), |d| d.child(Button::outline("history-snapshot").sized(ButtonSize::Tool).label(crate::settings::tr("保存当前版本", "Save a version"))
+            .when(!undo && self.store.keeps_history(), |d| d.child(Button::outline("history-snapshot").sized(ButtonSize::Tool).label(crate::l10n::tr("保存当前版本", "Save a version"))
                 .on_click(cx.listener(|w, _, window, cx| w.save_version_now(window, cx)))))
             .when(!undo, |d| d.child(div().flex_1()))
             // these act on the version being previewed: shown only while there is one
             .when(has_sel && !cloud_sel, |d| d
-                .child(act("history-copy", crate::settings::tr("另存副本", "Save as copy")).on_click(cx.listener(|w, _, window, cx| w.version_as_copy(window, cx))))
-                .child(Button::destructive("history-delete").sized(ButtonSize::Tool).label(crate::settings::tr("删除", "Delete"))
+                .child(act("history-copy", crate::l10n::tr("另存副本", "Save as copy")).on_click(cx.listener(|w, _, window, cx| w.version_as_copy(window, cx))))
+                .child(Button::destructive("history-delete").sized(ButtonSize::Tool).label(crate::l10n::tr("删除", "Delete"))
                     .on_click(cx.listener(|w, _, window, cx| w.delete_selected_version(window, cx)))));
         Some(
             // Under the header and clear of the bars: the note pads its content by the status bar, which
@@ -713,8 +713,8 @@ impl Workspace {
                 .child(header)
                 // A round edited again since is no failure: a notice (amber dot) with 仍然撤回; anything else, red.
                 .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).child(if h.blocked.is_some() {
-                    crate::design::Notice::new(crate::settings::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history")).title(e).plain()
-                        .action(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
+                    crate::design::Notice::new(crate::l10n::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history")).title(e).plain()
+                        .action(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::l10n::tr("仍然撤回", "Undo anyway"))
                             .on_click(cx.listener(|w, _, window, cx| w.undo_anyway(window, cx))))
                         .into_any_element()
                 } else {
@@ -845,7 +845,7 @@ impl Workspace {
                 if w.history.as_ref().and_then(|h| h.selected.as_deref()) != Some(name.as_str()) { return }
                 let kind = fdl_core::merge_file::Kind::of_name(&rel);
                 let doc = r.ok().and_then(|b| fdl_core::merge_file::parse_doc(&b, kind));
-                let Some(doc) = doc else { return w.set_history_error(crate::settings::tr("这个版本打不开", "This version can’t be opened").to_string(), cx) };
+                let Some(doc) = doc else { return w.set_history_error(crate::l10n::tr("这个版本打不开", "This version can’t be opened").to_string(), cx) };
                 let marks: HashMap<BlockId, Change> = older.and_then(|b| fdl_core::merge_file::parse_doc(&b, kind))
                     .map(|o| fdl_core::changes::block_changes(&o, &doc)).unwrap_or_default().into_iter().collect();
                 if w.preview.is_none() && let Some(ed) = &w.editor {
@@ -876,7 +876,7 @@ impl Workspace {
         if let Some(ed) = self.editor.clone() {
             ed.update(cx, |e, cx| { e.core.replace_document(doc); e.changed(window, cx); });
         }
-        self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::tr("已恢复到所选版本", "Restored that version"), cx);
+        self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::l10n::tr("已恢复到所选版本", "Restored that version"), cx);
     }
 
     /// 撤回这一轮 / 撤回这次改动 on the selected cloud version: what it changed in this page undone,
@@ -907,18 +907,18 @@ impl Workspace {
                 let r = match r { Ok(r) => r, Err(e) => return w.set_history_error(e.to_string(), cx) };
                 if !r.left.is_empty() {
                     if let Some(h) = w.history.as_mut() { h.blocked = Some((round, commit)); }
-                    return w.set_history_error(crate::settings::tr("之后又改过同一段，没能自动撤回", "Edited again since; couldn’t undo it on its own").to_string(), cx);
+                    return w.set_history_error(crate::l10n::tr("之后又改过同一段，没能自动撤回", "Edited again since; couldn’t undo it on its own").to_string(), cx);
                 }
                 let Some((_, bytes)) = r.writes.into_iter().find(|(p, _)| *p == rel) else {
-                    return w.show_toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("这一页已经是撤回后的样子", "This page already reads as it did before"), cx);
+                    return w.show_toast_kind(crate::editor_ui::ToastKind::Info, crate::l10n::tr("这一页已经是撤回后的样子", "This page already reads as it did before"), cx);
                 };
                 let Some(doc) = bytes.and_then(|b| fdl_core::merge_file::parse_doc(&b, fdl_core::merge_file::Kind::of_name(&rel))) else {
-                    return w.set_history_error(crate::settings::tr("这一页是那次新建的，撤回会把它删掉；要删请在文档菜单里删", "This page was made then; undoing would delete it — delete it from the page’s menu").to_string(), cx);
+                    return w.set_history_error(crate::l10n::tr("这一页是那次新建的，撤回会把它删掉；要删请在文档菜单里删", "This page was made then; undoing would delete it — delete it from the page’s menu").to_string(), cx);
                 };
                 w.close_history(cx);
                 if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| { e.core.replace_document(doc); e.changed(window, cx); }); }
                 let who = author.map(|a| writers_named(&a.0)).unwrap_or_default();
-                let msg = if round { crate::localized_format!("已撤回{}的这一轮", "Undid {}’s round", spaced(who.split(" · ").next().unwrap_or(&who))) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
+                let msg = if round { crate::localized_format!("已撤回{}的这一轮", "Undid {}’s round", spaced(who.split(" · ").next().unwrap_or(&who))) } else { crate::l10n::tr("已撤回这次改动", "Undid this change").to_string() };
                 w.show_toast_kind(crate::editor_ui::ToastKind::Success, &msg, cx);
             });
         }).detach();
@@ -939,7 +939,7 @@ impl Workspace {
 /// A name set into Chinese text: a space on each side that meets a Latin letter or digit
 /// (「Claude Code 的一轮」, 「命令行的一轮」); as it is in other languages.
 pub(crate) fn spaced(name: &str) -> String {
-    if crate::settings::english() { return name.to_string() }
+    if crate::l10n::english() { return name.to_string() }
     let latin = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     format!("{}{name}{}", if latin(name.chars().next()) { " " } else { "" }, if latin(name.chars().last()) { " " } else { "" })
 }
@@ -956,14 +956,14 @@ pub(crate) fn here(c: &fdl_core::git_export::Commit, who: String) -> String {
 
 pub(crate) fn writers_named(who: &str) -> String {
     let word = |w: &str| match w {
-        "你" => crate::settings::tr("你", "You").to_string(),
-        "命令行" => crate::settings::tr("命令行", "Command line").to_string(),
-        "同步" => crate::settings::tr("同步", "Sync").to_string(),
-        "另一个程序" | "其他程序" => crate::settings::tr("其他程序", "Another app").to_string(),
+        "你" => crate::l10n::tr("你", "You").to_string(),
+        "命令行" => crate::l10n::tr("命令行", "Command line").to_string(),
+        "同步" => crate::l10n::tr("同步", "Sync").to_string(),
+        "另一个程序" | "其他程序" => crate::l10n::tr("其他程序", "Another app").to_string(),
         w => w.to_string(),
     };
     match who.split_once(" · ") {
-        Some((ws, device)) => format!("{} · {device}", ws.split('、').map(word).collect::<Vec<_>>().join(crate::settings::tr("、", ", "))),
-        None => who.split('、').map(word).collect::<Vec<_>>().join(crate::settings::tr("、", ", ")),
+        Some((ws, device)) => format!("{} · {device}", ws.split('、').map(word).collect::<Vec<_>>().join(crate::l10n::tr("、", ", "))),
+        None => who.split('、').map(word).collect::<Vec<_>>().join(crate::l10n::tr("、", ", ")),
     }
 }

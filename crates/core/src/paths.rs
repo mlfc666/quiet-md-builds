@@ -70,8 +70,48 @@ fn same_part(a: &Component, b: &Component) -> bool {
     }
 }
 
+/// `to` (relative to the library) as written in a file in folder `from`.
+pub fn relative(from: &str, to: &str) -> String {
+    let a: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
+    let b: Vec<&str> = to.split('/').filter(|s| !s.is_empty()).collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<&str> = std::iter::repeat_n("..", a.len() - common).collect();
+    parts.extend(&b[common..]);
+    parts.join("/")
+}
+
+/// A link written in a file in folder `from`, relative to the library;
+/// `None` when it is not a relative path or leaves the library.
+pub fn resolve_href(from: &str, href: &str) -> Option<String> {
+    if href.is_empty() || href.starts_with('/') || href.starts_with('\\') || href.contains("://") || href.starts_with('#') { return None; }
+    let href = href.split(['#', '?']).next().unwrap_or("");
+    let mut parts: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
+    for p in href.split(['/', '\\']) {
+        match p {
+            "" | "." => {}
+            ".." => { parts.pop()?; }
+            p => parts.push(p),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relative_paths() {
+        assert_eq!(relative("", "a.xml"), "a.xml");
+        assert_eq!(relative("工作", "工作/周报.xml"), "周报.xml");
+        assert_eq!(relative("工作/子", "随手记.md"), "../../随手记.md");
+        assert_eq!(relative("工作/子", "工作/其他/b.xml"), "../其他/b.xml");
+        for (from, to) in [("", "a/b.xml"), ("a/b", "a/c/d.xml"), ("x", "y.md")] {
+            assert_eq!(resolve_href(from, &relative(from, to)).as_deref(), Some(to));
+        }
+        assert_eq!(resolve_href("", "../a.xml"), None);
+        assert_eq!(resolve_href("a", "https://x/y"), None);
+        assert_eq!(resolve_href("a", "./b/../c.xml#x"), Some("a/c.xml".into()));
+    }
+
     use super::*;
 
     /// A folder on this system, absolute here.

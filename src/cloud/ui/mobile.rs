@@ -91,7 +91,7 @@ impl Workspace {
         // A phone keeps the buttons under the thumb; a tablet's tall screen keeps them with the words, the whole centred.
         let phone = self.phone(window);
         // Chinese and Japanese run the links into the sentence; other languages space them.
-        let spaced = !matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja);
+        let spaced = !matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw | crate::l10n::Lang::Ja);
         let button = |p: Provider, cx: &mut Context<Self>| {
             let (bg, fg) = p.colors().unwrap_or((color::background(), color::foreground()));
             div().id(p.id()).w(px(col)).h(px(52.)).flex_none().rounded(px(14.)).flex().items_center().justify_center().gap(px(10.))

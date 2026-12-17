@@ -901,6 +901,15 @@ fn open_hands_over_a_link() {
     let links = std::fs::read_to_string(&caught).unwrap();
     assert_eq!(links.lines().count(), 2);
     assert!(matches!(fdl_core::app_url::Target::parse(links.lines().last().unwrap()), Ok(fdl_core::app_url::Target::Doc { .. })));
+    // Quiet stays behind unless --focus (2026-12-18: an agent opening a page must not take the keyboard).
+    assert!(links.lines().all(fdl_core::app_url::background), "{links}");
+    let front = ok(&["--json", "open", "Plan#3", "--focus"]);
+    assert_eq!(front["focus"], true);
+    assert!(!fdl_core::app_url::background(front["url"].as_str().unwrap()));
+    assert_eq!(parse(&front), parse(&launched));
+    let o = run(&["new", "Fresh 2", "--in", "Work", "--open", "--focus"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!fdl_core::app_url::background(std::fs::read_to_string(&caught).unwrap().lines().last().unwrap()));
 }
 
 /// `load` is the operation lib.doc uses; `open`, its old name, still works for now and says so.

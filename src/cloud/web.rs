@@ -467,7 +467,7 @@ fn list_folders(opened: &[Opened]) {
 fn save_shell(folders: Vec<String>, user: Option<&User>) {
     // Signing out: localStorage has just been cleared, and the next visit mustn't take the account's name from it.
     if leaving() { return }
-    let shell = serde_json::json!({ "folders": folders, "signin": crate::settings::tr("登录", "Sign in"), "user": user.map(|u| serde_json::json!({ "name": u.name, "email": u.email, "picture": u.picture })) });
+    let shell = serde_json::json!({ "folders": folders, "signin": crate::l10n::tr("登录", "Sign in"), "user": user.map(|u| serde_json::json!({ "name": u.name, "email": u.email, "picture": u.picture })) });
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) { let _ = s.set_item("quiet.shell", &shell.to_string()); }
 }
 
@@ -515,8 +515,8 @@ pub fn pump(cx: &mut App) {
         if take_settings_wanted() { let _ = h.update(cx, |ws, _, cx| ws.open_settings(crate::settings::Page::Sync, cx)); }
         if let Some((kind, text)) = linked { let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(kind, text), cx)); }
         if take_query(SIGNED_OUT_ELSEWHERE) {
-            let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::settings::tr("这个浏览器已在别处退出登录", "This browser was signed out elsewhere"))
-                .description(crate::settings::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off.")), cx));
+            let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::l10n::tr("这个浏览器已在别处退出登录", "This browser was signed out elsewhere"))
+                .description(crate::l10n::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off.")), cx));
         }
     }
     // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
@@ -646,7 +646,7 @@ fn rebuild(cx: &mut App) {
         let p = p.borrow();
         // A server of one's own has no account to show (its one user is `Quiet`): the server, by its address.
         let user = p.user.as_ref().map(|u| match &p.server {
-            Some(srv) => User { name: crate::settings::tr("自己的服务器", "Your own server").into(), email: super::ui::own::host(&srv.base), picture: None, ..u.clone() },
+            Some(srv) => User { name: crate::l10n::tr("自己的服务器", "Your own server").into(), email: super::ui::own::host(&srv.base), picture: None, ..u.clone() },
             None => u.clone(),
         });
         let account = match &user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
@@ -1047,7 +1047,7 @@ thread_local! {
 /// opened here by the worker; signed out, a folder of this browser. The window opens it once listed.
 pub fn new_folder(name: &str) {
     let name: String = name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
-    let name = if name.is_empty() || name.starts_with('.') { crate::settings::tr("未命名文件夹", "Untitled folder").to_string() } else { name };
+    let name = if name.is_empty() || name.starts_with('.') { crate::l10n::tr("未命名文件夹", "Untitled folder").to_string() } else { name };
     if PAGE.with(|p| p.borrow().user.is_none()) {
         let taken = |n: &str| Path::new(LOCAL_ROOT).join(n).fs_exists();
         let name = if taken(&name) { (2..).map(|i| format!("{name} {i}")).find(|n| !taken(n)).unwrap_or_default() } else { name };
@@ -1070,7 +1070,7 @@ pub fn new_folder(name: &str) {
     });
 }
 
-fn made_failed() -> String { crate::settings::tr("新建文件夹失败", "Couldn’t create the folder").to_string() }
+fn made_failed() -> String { crate::l10n::tr("新建文件夹失败", "Couldn’t create the folder").to_string() }
 
 /// The folder `new_folder` made opens once the sidebar has it; a failure (of that, or of another action here) is said.
 fn open_made(cx: &mut App) {
@@ -1220,7 +1220,7 @@ pub fn connect(text: &str, _cx: &mut App) {
         return own_failed(super::ui::own::not_a_link());
     };
     if PAGE.with(|p| p.borrow().user.is_some()) {
-        return own_failed(crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server."));
+        return own_failed(crate::l10n::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server."));
     }
     set_setup(Some(Setup::Connecting));
     let host = super::ui::own::host(&c.base);
@@ -1239,13 +1239,13 @@ fn connect_error(e: &str, host: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(e).unwrap_or_default();
     let message = v.get("message").and_then(|m| m.as_str()).unwrap_or(e).to_string();
     match v.get("kind").and_then(|k| k.as_str()) {
-        Some("auth") => crate::settings::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
+        Some("auth") => crate::l10n::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
         // A network error, or the server's CORS not letting this page in (the browser says no more).
         Some("offline") => {
             let m = crate::localized_format!("连不上 {}。检查地址是否正确；如果服务器设置了 ALLOWED_ORIGINS，要把 https://app.quiet.md 加进去。", "Can’t reach {}. Check the address; if the server sets ALLOWED_ORIGINS, it needs to include https://app.quiet.md.", host);
-            if host.ends_with(".workers.dev") { format!("{m}{}", crate::settings::tr("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " workers.dev addresses are unreliable in some regions (such as mainland China); a domain of your own for the server helps.")) } else { m }
+            if host.ends_with(".workers.dev") { format!("{m}{}", crate::l10n::tr("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " workers.dev addresses are unreliable in some regions (such as mainland China); a domain of your own for the server helps.")) } else { m }
         }
-        Some("signed_in") => crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server.").into(),
+        Some("signed_in") => crate::l10n::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server.").into(),
         _ => message,
     }
 }
@@ -1258,7 +1258,7 @@ pub fn pair_device(_cx: &mut App) {
     wasm_bindgen_futures::spawn_local(async {
         match call("POST", "/v1/pair", None).await.and_then(|v| serde_json::from_value::<api::PairCode>(v).map_err(|e| e.to_string())) {
             Ok(p) => set_setup(Some(Setup::Link { app_link: app_link(&p.link), link: p.link, expires: Some(p.expires), key: false })),
-            Err(e) => toast_failed(crate::settings::tr("没能生成配对链接", "Couldn’t make a link"), e),
+            Err(e) => toast_failed(crate::l10n::tr("没能生成配对链接", "Couldn’t make a link"), e),
         }
     });
 }
@@ -1268,7 +1268,7 @@ pub fn rotate_key(_cx: &mut App) {
     wasm_bindgen_futures::spawn_local(async {
         match call("POST", "/v1/selfhost/key", None).await.and_then(|v| serde_json::from_value::<api::NewKey>(v).map_err(|e| e.to_string())) {
             Ok(k) => set_setup(Some(Setup::Link { app_link: app_link(&k.link), link: k.link, expires: None, key: true })),
-            Err(e) => toast_failed(crate::settings::tr("没能更换密钥", "Couldn’t change the key"), e),
+            Err(e) => toast_failed(crate::l10n::tr("没能更换密钥", "Couldn’t change the key"), e),
         }
     });
 }

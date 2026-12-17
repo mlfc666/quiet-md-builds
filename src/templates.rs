@@ -6,14 +6,14 @@
 
 use crate::app::Workspace;
 use crate::design::MenuItem;
-use crate::settings::tr;
+use crate::l10n::tr;
 use gpui::*;
 
 /// What a templates folder is called when Quiet makes one: one of `template::FOLDER_NAMES`.
 pub(crate) fn folder_name() -> &'static str { tr("模板", "Templates") }
 
 /// Weekdays in Chinese for a Chinese interface.
-fn zh() -> bool { matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw) }
+fn zh() -> bool { matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw) }
 
 impl Workspace {
     /// The templates for a page made in `parent`: (id, title, kind's mark).
@@ -24,7 +24,7 @@ impl Workspace {
             let kind = if e.meta.folder.is_some() && e.note.is_none() { "folder" } else if e.meta.kind == fdl_core::store::DocKind::Board { "board" }
                 else if e.meta.kind == fdl_core::store::DocKind::Table { "datatable" } else if e.meta.markdown { "markdown" } else { "doc" };
             let title = if e.meta.folder.is_some() { e.meta.folder.clone().unwrap_or_default() } else { e.title.clone() };
-            Some((id, crate::settings::display_title(&title), kind))
+            Some((id, crate::l10n::display_title(&title), kind))
         }).collect()
     }
 
@@ -70,14 +70,14 @@ impl Workspace {
                 if let Some(p) = &parent { self.expanded.insert(p.clone()); }
                 self.reveal_in_tree(&new);
                 let folder = self.entries.iter().any(|e| e.id == new && e.meta.folder.is_some() && e.note.is_none());
-                if folder { self.open_folder(&new, window, cx); } else {
+                if folder { self.open(&new, window, cx); } else {
                     self.open(&new, window, cx);
                     if let Some(ed) = &self.editor { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
                 }
             }
-            Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("从模板新建失败：{}", "Could not make a page from the template: {}", crate::settings::diagnostic(&e.to_string())), cx),
+            Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("从模板新建失败：{}", "Could not make a page from the template: {}", crate::l10n::diagnostic(&e.to_string())), cx),
         }
-        for w in self.store.take_warnings() { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::settings::diagnostic(&w), cx); }
+        for w in self.store.take_warnings() { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::l10n::diagnostic(&w), cx); }
         self.remember_files(file_before, tr("从模板新建", "New from template"));
         cx.notify();
     }
@@ -93,10 +93,10 @@ impl Workspace {
                 self.entries.set(self.store.list());
                 self.sort();
                 self.reveal_in_tree(&t);
-                self.open_folder(&t, window, cx);
+                self.open(&t, window, cx);
             }
             Ok(None) => {}
-            Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::settings::diagnostic(&e.to_string()), cx),
+            Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx),
         }
         if made { self.remember_files(file_before, tr("新建文件夹", "New folder")); }
         cx.notify();
@@ -115,9 +115,9 @@ impl Workspace {
                 self.sort();
                 self.show_toast(tr("已存为模板，在「新建 › 从模板新建」里使用", "Saved as a template: find it under New › From Template"), cx);
             }
-            Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("存为模板失败：{}", "Could not save as a template: {}", crate::settings::diagnostic(&e.to_string())), cx),
+            Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("存为模板失败：{}", "Could not save as a template: {}", crate::l10n::diagnostic(&e.to_string())), cx),
         }
-        for w in self.store.take_warnings() { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::settings::diagnostic(&w), cx); }
+        for w in self.store.take_warnings() { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::l10n::diagnostic(&w), cx); }
         self.remember_files(file_before, tr("存为模板", "Save as template"));
         cx.notify();
     }

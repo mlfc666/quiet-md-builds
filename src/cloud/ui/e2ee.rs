@@ -26,11 +26,11 @@ fn recover_link(on: &OnAct) -> AnyElement {
         .relative().children(crate::devtools::anchor_probe("sync-e2ee-recover")).into_any_element()
 }
 
-pub fn several_text() -> String { crate::settings::tr("有多个设备同时请求加入，为了安全没有允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none was let in, to be safe. Cancel on the new device and ask again.").into() }
+pub fn several_text() -> String { crate::l10n::tr("有多个设备同时请求加入，为了安全没有允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none was let in, to be safe. Cancel on the new device and ask again.").into() }
 
 /// What a pairing or a recovery that stopped says to the person (its error, from the engine).
 pub(crate) fn stopped_text(e: &str) -> String {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     // The web worker's errors come as the engine's `Error` says them: what it says inside is the same.
     let e = e.strip_prefix("end-to-end encrypted, locked here: ").unwrap_or(e);
     if e.starts_with("password: ") { tr("恢复密码不对，请再输一次。", "That recovery password isn’t right. Try again.").into() }

@@ -145,7 +145,7 @@ fn present() -> bool {
 
         let Some(label) = Retained::<AnyObject>::from_raw(msg_send![label_cls, new]) else { return false };
         let label = &*label;
-        let words = crate::settings::tr("扫描另一台设备上的二维码", "Scan the QR code on your other device");
+        let words = crate::l10n::tr("扫描另一台设备上的二维码", "Scan the QR code on your other device");
         let _: () = msg_send![label, setText: &*NSString::from_str(words)];
         let white: *mut AnyObject = msg_send![color, whiteColor];
         let _: () = msg_send![label, setTextColor: white];

@@ -9,7 +9,7 @@ use crate::app::Workspace;
 use crate::cloud::Cloud;
 use crate::design::{Button, ButtonSize, Field, FieldSize, Spinner, color, geo};
 use crate::input::{TextField, TextFieldEvent};
-use crate::settings::tr;
+use crate::l10n::tr;
 use fdl_core::git_export::OtherHistory;
 use fdl_core::git_push::{Diverged, Refused};
 use fdl_core::mirror::{self, Mirror};
@@ -61,7 +61,7 @@ fn failure(e: &anyhow::Error) -> Failure {
             Refused::NotFound => tr("找不到这个仓库：地址不对，或者令牌看不到它。", "Repository not found: the address is wrong, or the token can’t see it."),
         }.into(), force: false }
     } else {
-        Failure { text: crate::localized_format!("没推上去：{}", "Couldn’t push: {}", crate::settings::diagnostic(&format!("{e:#}"))), force: false }
+        Failure { text: crate::localized_format!("没推上去：{}", "Couldn’t push: {}", crate::l10n::diagnostic(&format!("{e:#}"))), force: false }
     }
 }
 

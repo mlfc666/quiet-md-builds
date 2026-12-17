@@ -51,7 +51,7 @@ pub use field::{Field, FieldError, FieldGroup, FieldSize, Label, Textarea};
 pub use scroll::ScrollBar;
 #[allow(unused_imports)]
 pub use status::{Avatar, Notice, Progress, Spinner, StatusDot};
-pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, menu_has_focus, beside_in, hang, room, sub_hover, sub_move, submenu_area};
+pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, beside_row, record_row, painted_row, menu_has_focus, beside_in, hang, room, sub_hover, sub_move, submenu_area};
 pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleGroup, ToggleSize, Toolbar};
 
 /// The pointer over a control (docs/design/DESIGN_SYSTEM.md「指针」): a button, a select's trigger, a
@@ -507,7 +507,7 @@ pub const T: Geo = Geo {
 /// foot: the header's margin round its buttons, so the surface lines up with them. At the top it
 /// starts at the header's foot (that margin is already above it). The 数据库's sheet and the board's
 /// floating controls (menu, tool bar, styles panel, zoom, help) both keep to it.
-pub const PAGE_INSET: f32 = (crate::app::HEADER_H - crate::app::HEADER_ACTIONS_H) / 2.;
+pub const PAGE_INSET: f32 = (crate::design::HEADER_H - crate::design::HEADER_ACTIONS_H) / 2.;
 
 /// The geometry (a function, so a later density or step-up can choose): `T` on touch.
 pub fn geo() -> &'static Geo { if touch() { &T } else { &G } }
@@ -585,3 +585,18 @@ pub mod shadow {
         vec![ring(rgbaf(0, 0, 0, 0.08), 0.5), s(rgbaf(0, 0, 0, 0.18), 24., 48., -12.), s(rgbaf(0, 0, 0, 0.06), 4., 12., -4.)]
     }
 }
+
+// ---- the window header (app.rs draws it; the features line up with it)
+
+/// Header and action group share an 8px top/right inset.
+pub const HEADER_H: f32 = 48.;
+/// The narrowest the main pane (document, folder page, settings) gets and the
+/// window's minimum width: a narrower window hides the sidebar.
+pub const DOC_MIN_W: f32 = 480.;
+/// 44pt on touch (the HIG's smallest target).
+pub(crate) const HEADER_ACTIONS_H: f32 = if touch() { 44. } else { 32. };
+/// The header's left inset beside the sidebar: where the breadcrumbs start, and the board's chrome under them (#526).
+pub(crate) const HEADER_INSET_L: f32 = 18.;
+/// Between the icon buttons of a header row: a folder page's (搜索 … "+") and the sidebar's
+/// (添加文件夹, the toggle). 2, the folder header's spacing since #421.
+pub(crate) const HEADER_ACTIONS_GAP: f32 = 2.;

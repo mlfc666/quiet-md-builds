@@ -219,7 +219,7 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
         None => (text, rich),
     };
     let (text, rich) = match label(&doc.title) {
-        (t, None) => (crate::settings::display_title(&t), None),
+        (t, None) => (crate::l10n::display_title(&t), None),
         l => l,
     };
     let (text, rich) = lead(doc.icon.clone(), (text, rich));
@@ -282,6 +282,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         line_select: false,
         highlight: None,
         found: vec![],
+        kept: vec![],
         spelling: vec![],
         comments: vec![],
         eq_counter: 0,
@@ -344,7 +345,7 @@ fn rich_cut(e: &CatEntry, rich: &RichText, strong: bool, avail: f32, window: &mu
 impl Editor {
     /// The text column's max width: a theme sets 标准 (max-width); 较宽 / 全宽 stay.
     pub(super) fn column_max(&self) -> Option<f32> {
-        match self.page_width.unwrap_or_else(crate::settings::page_width) {
+        match self.page_width.unwrap_or_else(crate::prefs::page_width) {
             crate::store::PageWidth::Standard => Some(crate::editor_theme::style().num("page.width")),
             w => w.max(),
         }
@@ -396,7 +397,7 @@ impl Editor {
         let column = if self.comment_column() { super::comments::COLUMN } else { 0. };
         let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
-        let p = crate::settings::prefs();
+        let p = crate::prefs::prefs();
         let shown = !p.hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
         self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
@@ -579,7 +580,7 @@ impl Editor {
                 if *on && ed.hover.take().is_some() { cx.notify(); }
             })))
             .child(icon(if pinned { "catalogue-collapse" } else { "catalogue-list" }, 16., crate::design::color::muted_foreground()))
-            .tip_label(if pinned { crate::settings::text("收起目录") } else { crate::settings::text("展开目录") }.into(), TipSide::Above)
+            .tip_label(if pinned { crate::l10n::text("收起目录") } else { crate::l10n::text("展开目录") }.into(), TipSide::Above)
             .on_click(cx.listener(move |ed, _, _, cx| ed.set_cat_pinned(!pinned, cx)));
         // When unpinned, wrap the toggle in `deferred` with priority 2 (above block handles at 1)
         // so a handle on a narrow margin never covers or blocks the 展开目录 button (#781).
@@ -649,7 +650,7 @@ impl Editor {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Named, as a panel is: 目录.
                     .child(div().h(px(44.)).pl(px(24.)).flex().items_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
-                        .child(crate::settings::tr("目录", "Outline")))
+                        .child(crate::l10n::tr("目录", "Outline")))
                     // Clipped under the header: a scrolled row doesn't show above it.
                     .child(div().overflow_hidden().child(body))),
         )).with_priority(3).into_any_element()

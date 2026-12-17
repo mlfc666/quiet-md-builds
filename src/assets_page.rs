@@ -8,7 +8,7 @@
 
 use crate::app::Workspace;
 use crate::design::{Button, ButtonSize, Dialog, Segment, Segmented, color, scrim};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::ui::TipExt as _;
 use fdl_core::asset_users::AssetFile;
 use gpui::{prelude::FluentBuilder, *};
@@ -62,7 +62,7 @@ impl Workspace {
         let name = self.folder_name(&key);
         // the documents of this folder by where they are, to name and open the ones using a file
         let known: Vec<(String, PathBuf, String)> = self.entries.iter().filter(|e| e.top == key)
-            .filter_map(|e| Some((e.id.clone(), self.store.file_path(&e.id)?, crate::settings::display_title(&e.title)))).collect();
+            .filter_map(|e| Some((e.id.clone(), self.store.file_path(&e.id)?, crate::l10n::display_title(&e.title)))).collect();
         let (live, outside) = self.sweep_inputs(cx);
         self.assets_page = Some(AssetsPage { key: key.clone(), root: root.clone(), name, files: vec![], unused: None, filter: 0, shown: PAGE, scroll: ScrollHandle::new() });
         window.focus(&self.focus, cx);

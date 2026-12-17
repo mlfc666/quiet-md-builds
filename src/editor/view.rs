@@ -35,13 +35,16 @@ pub enum EditorEvent {
     Search(String),
     /// 展开目录 / 收起目录, remembered per document.
     Catalogue(bool),
-    /// A 子页面列表 item or an @文档 link was clicked.
-    OpenDoc(String),
-    OpenRelative(String),
+    /// A 子页面列表 item or an @文档 link was clicked, where the click asks (`OpenIn`).
+    OpenDoc(String, crate::shell::OpenIn),
+    /// A relative link or a `[[wiki link]]`, from this page's file.
+    OpenRelative(String, crate::shell::OpenIn),
+    /// A page's own link (复制链接) or a path, ⌘-clicked or from the link's menu.
+    FollowLink(String, crate::shell::OpenIn),
     /// An attachment Quiet edits itself (`local_files::opens_here`): in a window of its own.
     OpenFile(std::path::PathBuf),
     /// A 反向引用 line: that document, scrolled to its nth block.
-    OpenDocAt(String, usize),
+    OpenDocAt(String, usize, crate::shell::OpenIn),
     /// The reference list's close button.
     HideRefs,
     /// Switch to 阅读模式 (true) / 编辑模式 (false), e.g. "E" while reading.
@@ -127,6 +130,8 @@ pub enum Menu {
     Add { block: BlockId, selected: usize },
     /// Right-click; `pos` is the page-local point the menu hangs from.
     Ctx { pos: Point<Pixels>, kind: CtxKind, sub: Option<CtxSub> },
+    /// Right-click on a link to a page (in the text, an @文档, a 反向引用 or 子文档 row): 在新标签页中打开….
+    OpenLink { pos: Point<Pixels>, to: super::link::LinkTo },
     /// Handle click.
     Block { block: BlockId, sub: Option<BlockSub> },
     /// Toolbar dropdowns.
@@ -206,7 +211,7 @@ pub struct Editor {
     pub(super) code_rows: HashMap<BlockId, Vec<usize>>,
     /// Slash / "+" menu list (keyboard selection is kept in view).
     pub slash_scroll: ScrollHandle,
-    /// Columns the tiled insert menu took last frame (`settings::insert_tiles`); 0 while it is a list.
+    /// Columns the tiled insert menu took last frame (`crate::prefs::insert_tiles`); 0 while it is a list.
     pub slash_cols: std::cell::Cell<usize>,
     /// The slash menu's scrollbar: when the list last scrolled (or opened) and the offset then.
     pub slash_bar: std::rc::Rc<crate::design::ScrollBar>,
@@ -387,6 +392,8 @@ pub struct Editor {
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
     pub(super) datatables: super::datatable::DataTablesUi,
+    /// Passages of this page attached to an agent's context, ⌘-selected in its panel (agent_note.rs).
+    pub attached: Vec<Selection>,
     /// A standalone 数据库 (`.sqlite`): its table fills the pane.
     pub table_file: bool,
     /// An `.html` page (#438), at this path: read only, never saved, with 在浏览器中打开 under its title.
@@ -772,6 +779,7 @@ impl Editor {
             cd,
             boards: Default::default(),
             datatables: Default::default(),
+            attached: vec![],
             table_file: false,
             html_file: None,
             btn,
@@ -971,7 +979,7 @@ impl Editor {
     pub fn typewriter_changed(&mut self, cx: &mut Context<Self>) {
         self.glide = None;
         self.items_key = None;
-        if crate::settings::typewriter() && self.reveal.is_none() { self.autoscroll = true; }
+        if crate::prefs::typewriter() && self.reveal.is_none() { self.autoscroll = true; }
         cx.notify();
     }
 
@@ -1121,7 +1129,7 @@ impl Editor {
     /// "/", or the "+" panel (the "+" left of a block, 在下方添加), when the pane had room for three
     /// columns last frame.
     pub fn slash_tiled(&self) -> bool {
-        crate::settings::insert_tiles() && self.slash_cols.get() >= 3 && self.slash_grid()
+        crate::prefs::insert_tiles() && self.slash_cols.get() >= 3 && self.slash_grid()
     }
 
     /// The highlighted item of the "/" menu or the "+" panel.
@@ -1515,7 +1523,7 @@ impl Editor {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some(crate::settings::text("插入图片").into()),
+            prompt: Some(crate::l10n::text("插入图片").into()),
             // what a picture block takes (Android's picker then lists pictures only, not every file)
             extensions: Some(super::image::PICKABLE.iter().map(|e| SharedString::from(*e)).collect()),
         });
@@ -1567,7 +1575,7 @@ impl Editor {
     pub(super) fn selection_to_equation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.core.clear_block_sel();
         let Some(p) = self.core.selection_to_equation() else {
-            return self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::text("只有同一段里的文字能转为公式"), cx);
+            return self.toast_kind(crate::editor_ui::ToastKind::Info, crate::l10n::text("只有同一段里的文字能转为公式"), cx);
         };
         self.changed(window, cx);
         self.open_equation_editor(p, window, cx);
@@ -1582,7 +1590,7 @@ impl Editor {
         });
         self.core.clear_block_sel();
         self.core.break_coalescing();
-        self.core.sel = Selection { anchor: p, head: Pos::new(p.block, p.offset + core::EQUATION.len()) };
+        self.core.sel = Selection { anchor: p, head: Pos::new(p.block, p.offset + crate::model::EQUATION.len()) };
         self.dragging = false;
         self.menu = Some(Menu::Equation { block: p.block, offset: p.offset });
         self.focus_equation_field(8, window, cx);
@@ -1605,7 +1613,7 @@ impl Editor {
     fn close_equation_editor(&mut self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Menu::Equation { block, offset }) = self.menu.take() else { return };
         self.core.break_coalescing();
-        let o = if after { offset + core::EQUATION.len() } else { offset };
+        let o = if after { offset + crate::model::EQUATION.len() } else { offset };
         self.core.sel = Selection::caret(Pos::new(block, o));
         window.focus(&self.focus, cx);
         self.restart_blink(window, cx);
@@ -1656,7 +1664,7 @@ impl Editor {
     pub fn apply_color(&mut self, text: Option<Option<ColorName>>, bg: Option<Option<ColorName>>, window: &mut Window, cx: &mut Context<Self>) {
         if self.markdown { return; }
         let name = |c: &Option<Option<ColorName>>| c.as_ref().map(|c| c.as_ref().map(|c| c.0.clone()));
-        crate::settings::remember_last_colors(name(&text), name(&bg));
+        crate::prefs::remember_last_colors(name(&text), name(&bg));
         let (t, b) = (&text, &bg);
         let f = move |m: &mut Marks| {
             if let Some(t) = t {
@@ -2325,7 +2333,7 @@ impl Editor {
         if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
         } else {
-            self.core.backspace_to_title = crate::settings::prefs().backspace_to_title;
+            self.core.backspace_to_title = crate::prefs::prefs().backspace_to_title;
             self.core.delete_word_back();
         }
         self.changed(window, cx);
@@ -2370,7 +2378,7 @@ impl Editor {
         if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
         } else {
-            self.core.backspace_to_title = crate::settings::prefs().backspace_to_title;
+            self.core.backspace_to_title = crate::prefs::prefs().backspace_to_title;
             self.core.delete_to_start();
         }
         self.changed(window, cx);
@@ -2442,9 +2450,9 @@ impl Editor {
             let msg = crate::localized_count!(n, "已为 {} 段正文添加首行缩进", "Indented {} paragraph", "Indented {} paragraphs", n);
             self.toast_kind(crate::editor_ui::ToastKind::Success, &msg, cx);
         } else if self.core.para_indent_count() > 0 {
-            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("所有正文段落已有首行缩进", "All paragraphs are already indented"), cx);
+            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::l10n::tr("所有正文段落已有首行缩进", "All paragraphs are already indented"), cx);
         } else {
-            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("文档中没有可缩进的正文段落", "No paragraphs to indent in this document"), cx);
+            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::l10n::tr("文档中没有可缩进的正文段落", "No paragraphs to indent in this document"), cx);
         }
     }
 
@@ -2617,7 +2625,7 @@ impl Editor {
     fn on_space_cjk(&mut self, _: &k::SpaceCjk, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) || self.read_only { return; }
         let n = self.core.space_document();
-        if n == 0 { return self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("空格都已加好", "Spacing is already right"), cx); }
+        if n == 0 { return self.toast_kind(crate::editor_ui::ToastKind::Info, crate::l10n::tr("空格都已加好", "Spacing is already right"), cx); }
         self.toast_kind(crate::editor_ui::ToastKind::Success, &crate::localized_count!(n, "已加 {} 个空格", "Added {} space", "Added {} spaces", n), cx);
         self.changed_preserving_viewport(window, cx);
     }
@@ -2627,7 +2635,7 @@ impl Editor {
     fn format_json(&mut self, format: JsonFormat, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) || self.read_only || self.marked.is_some() { return; }
         use crate::editor_ui::ToastKind;
-        use crate::settings::tr;
+        use crate::l10n::tr;
         let whole = self.core.sel.is_collapsed();
         match self.core.format_json_selection(format) {
             // A whole block isn't left selected (that would raise the text toolbar): the caret at its start.
@@ -2677,7 +2685,7 @@ impl Editor {
     /// images win over their text fallback; plain text is read as Markdown.
     /// 设置 › 编辑 › 粘贴其他应用的内容 › 只保留文字: other apps' text pastes as ⌘⇧V's.
     fn on_paste(&mut self, _: &k::Paste, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_with(false, crate::settings::prefs().paste_plain, window, cx);
+        self.paste_with(false, crate::prefs::prefs().paste_plain, window, cx);
     }
 
     /// ⌘⇧V 粘贴为纯文本: the characters as they are, no Markdown parsing.
@@ -2937,7 +2945,7 @@ impl Editor {
 
     /// 我的配色's nth (⌃⌥1…8): both its colours, a half it leaves out cleared.
     pub fn apply_color_preset(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(c) = crate::settings::prefs().color_presets.get(i).cloned() else { return };
+        let Some(c) = crate::prefs::prefs().color_presets.get(i).cloned() else { return };
         self.apply_color(Some(c.text.map(ColorName)), Some(c.bg.map(ColorName)), window, cx);
     }
 
@@ -3229,6 +3237,7 @@ impl Editor {
         self.hide_link_card(cx);
         self.link_ui.target = None;
         self.link_ui.click = None;
+        self.link_ui.click_in = crate::shell::OpenIn::click(&ev.modifiers, cx);
         self.btn_press_reset();
         self.gap_press = None;
         self.marquee = None;
@@ -3320,6 +3329,11 @@ impl Editor {
         self.marked = None;
         self.hide_link_card(cx);
         self.cm.ctx_thread = None;
+        // a link to a page: where to open it (Obsidian's link menu)
+        if let Some(to) = self.link_to_at(ev.position) {
+            self.menu = Some(Menu::OpenLink { pos: self.rel(ev.position), to });
+            return cx.notify();
+        }
         if self.read_only {
             // Nothing to change, but what is selected can still be copied.
             let Some((pos, _)) = self.pos_at(ev.position) else { return cx.notify() };
@@ -3863,7 +3877,7 @@ impl Editor {
         }
         self.core.insert_text(&s);
         self.vim.note_inserted_text(&s);
-        if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
+        if crate::prefs::prefs().cjk_spacing { self.core.space_typed(s.len()); }
         self.core.smart_typed(&s);
         self.core.calc_typed(&s);
         self.core.pair_typed(&s);
@@ -3886,7 +3900,7 @@ impl Editor {
 
     /// 设置 › 编辑's typing options, for the `Core` to type with.
     pub(super) fn sync_typing(&mut self) {
-        let p = crate::settings::prefs();
+        let p = crate::prefs::prefs();
         self.core.backspace_to_title = p.backspace_to_title;
         self.core.typing = fdl_core::editor::core::Typing {
             md_shortcuts: p.md_shortcuts,
@@ -4145,7 +4159,7 @@ fn clamp_marquee_box(from: Point<Pixels>, at: Point<Pixels>, view: Bounds<Pixels
 
 /// The (text colour, highlight) last applied in any note.
 pub(crate) fn last_color() -> (Option<ColorName>, Option<ColorName>) {
-    let (t, b) = crate::settings::last_colors();
+    let (t, b) = crate::prefs::last_colors();
     (t.map(ColorName), b.map(ColorName))
 }
 

@@ -247,7 +247,7 @@ impl State {
             News::Look(l) => {
                 let fresh: Vec<String> = l.joins.iter().filter(|j| !self.told.contains(&j.id)).map(|j| j.id.clone()).collect();
                 if !fresh.is_empty() && !self.running() {
-                    after.toast = Some(crate::settings::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
+                    after.toast = Some(crate::l10n::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
                 }
                 self.told.extend(fresh);
                 // keys come some other way meanwhile (another device's escrow, a restart): the asking stops
@@ -264,7 +264,7 @@ impl State {
             News::Joins(j) => {
                 let fresh: Vec<String> = j.iter().filter(|x| !self.told.contains(&x.id)).map(|x| x.id.clone()).collect();
                 if !fresh.is_empty() && !self.running() {
-                    after.toast = Some(crate::settings::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
+                    after.toast = Some(crate::l10n::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
                 }
                 self.told.extend(fresh);
                 self.look.joins = j;
@@ -291,13 +291,13 @@ impl State {
                         self.look.waiting = false;
                         self.reask_at = None;
                         self.ask_failures = 0;
-                        after.toast = Some(crate::settings::tr("现在可以打开同步的文件夹了。", "Your synced folders can be opened here now.").into());
+                        after.toast = Some(crate::l10n::tr("现在可以打开同步的文件夹了。", "Your synced folders can be opened here now.").into());
                         after.refresh = true;
                         after.sync = true;
                     }
                     (Some(_), Ok(name)) => {
                         self.pairing = None;
-                        after.toast = Some(if name.is_empty() { crate::settings::tr("已允许新设备打开同步的文件夹。", "The new device can open your synced folders now.").to_string() }
+                        after.toast = Some(if name.is_empty() { crate::l10n::tr("已允许新设备打开同步的文件夹。", "The new device can open your synced folders now.").to_string() }
                             else { crate::localized_format!("已允许「{}」打开同步的文件夹。", "“{}” can open your synced folders now.", name) });
                         after.refresh = true;
                     }

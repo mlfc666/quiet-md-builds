@@ -57,8 +57,8 @@ fn fragment(blocks: &[Block]) -> String { fdl_core::docxml::serialize(&Document 
 /// 「另一个程序」 (nobody known) and the CLI in the interface's language.
 pub fn outside_name(who: &str) -> String {
     match who {
-        "另一个程序" | "其他程序" => crate::settings::tr("另一个程序", "another app").to_string(),
-        "命令行" => crate::settings::tr("命令行", "the command line").to_string(),
+        "另一个程序" | "其他程序" => crate::l10n::tr("另一个程序", "another app").to_string(),
+        "命令行" => crate::l10n::tr("命令行", "the command line").to_string(),
         w => w.to_string(),
     }
 }

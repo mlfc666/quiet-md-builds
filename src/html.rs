@@ -89,8 +89,8 @@ a { color: $a.color|inherit:#0f5492$; text-decoration: $a.underline:underline$; 
 /// The document as a standalone page, always in the light colours (it is printed or opened elsewhere).
 pub fn to_html(doc: &Document, opts: &Options) -> String { crate::theme::light(|| page(doc, opts)) }
 
-fn html_lang(lang: crate::settings::Lang) -> &'static str {
-    match lang { crate::settings::Lang::Zh => "zh-CN", l => l.code() }
+fn html_lang(lang: crate::l10n::Lang) -> &'static str {
+    match lang { crate::l10n::Lang::Zh => "zh-CN", l => l.code() }
 }
 
 fn first_line_rtl(text: &str) -> bool {
@@ -102,9 +102,9 @@ fn container_rtl(children: &[Block]) -> bool {
 }
 
 fn page(doc: &Document, opts: &Options) -> String {
-    let title = crate::settings::display_title(&doc.title.text);
+    let title = crate::l10n::display_title(&doc.title.text);
     let sheet = sheet(opts.style);
-    let lang = html_lang(crate::settings::lang());
+    let lang = html_lang(crate::l10n::lang());
     let mut out = String::new();
     let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{sheet}</style></head><body>", esc(&title));
     if let Some(c) = &doc.cover
@@ -363,7 +363,7 @@ impl Writer<'_> {
                 match data_uri(src) {
                     Some(uri) => out.push_str(&image(&uri, *width, *height, *crop)),
                     None => {
-                        let _ = write!(out, "<div class=\"raw\">{}</div>", esc(crate::settings::tr("图片不可用", "Image unavailable")));
+                        let _ = write!(out, "<div class=\"raw\">{}</div>", esc(crate::l10n::tr("图片不可用", "Image unavailable")));
                     }
                 }
                 if let Some(c) = caption.as_ref().filter(|c| !c.is_empty()) {
@@ -410,7 +410,7 @@ impl Writer<'_> {
             BlockKind::Countdown(c) => {
                 // The add-on's face as of the export.
                 let left = c.remaining(crate::time::now_ms());
-                let parts = [(left / 86_400, crate::settings::text("天")), (left / 3600 % 24, crate::settings::text("时")), (left / 60 % 60, crate::settings::text("分")), (left % 60, crate::settings::text("秒"))];
+                let parts = [(left / 86_400, crate::l10n::text("天")), (left / 3600 % 24, crate::l10n::text("时")), (left / 60 % 60, crate::l10n::text("分")), (left % 60, crate::l10n::text("秒"))];
                 let _ = write!(out, "<div class=\"countdown\" style=\"--cd:{}\">", esc(&c.color));
                 for (i, (v, unit)) in parts.iter().enumerate() {
                     if i > 0 {
@@ -423,7 +423,7 @@ impl Writer<'_> {
             BlockKind::SubPageList => {
                 out.push_str("<div class=\"subpages\">");
                 for t in self.opts.sub_pages {
-                    let _ = write!(out, "<div dir=\"auto\">📄 {}</div>", esc(&crate::settings::display_title(t)));
+                    let _ = write!(out, "<div dir=\"auto\">📄 {}</div>", esc(&crate::l10n::display_title(t)));
                 }
                 out.push_str("</div>");
             }
@@ -820,9 +820,9 @@ mod tests {
             ..Default::default()
         };
         let h = to_html(&doc, &Options { sub_pages: &[], style: crate::themes::active() });
-        assert!(h.contains(&format!("<html lang=\"{}\">", html_lang(crate::settings::lang()))));
-        assert_eq!(html_lang(crate::settings::Lang::Zh), "zh-CN");
-        assert_eq!(html_lang(crate::settings::Lang::Ar), "ar");
+        assert!(h.contains(&format!("<html lang=\"{}\">", html_lang(crate::l10n::lang()))));
+        assert_eq!(html_lang(crate::l10n::Lang::Zh), "zh-CN");
+        assert_eq!(html_lang(crate::l10n::Lang::Ar), "ar");
         assert!(h.contains("border-inline-start:"));
         assert!(h.contains("padding-inline-start:"));
         assert!(h.contains("margin-inline-end:"));

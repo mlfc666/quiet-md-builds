@@ -20,7 +20,7 @@ pub mod space;
 
 use super::Cloud;
 use crate::app::Workspace;
-use crate::settings::tr;
+use crate::l10n::tr;
 use fdl_core::remote::cloud::status::*;
 use gpui::*;
 use std::path::PathBuf;

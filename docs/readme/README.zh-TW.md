@@ -1,8 +1,9 @@
 <h1 align="center">Quiet</h1>
 
 <p align="center">
-  <b>又快又安靜的筆記，就放在你自己的電腦上。</b><br>
-  以 Rust + GPUI 原生繪製的筆記應用程式：真實的資料夾、輸入 Markdown 即自動排版，筆記裡還有一塊白板。免費且開源。
+  <b>Quiet，輕量、美觀、高效能的 Rust 本地筆記。</b><br>
+  <b>為人與 Agent 協作而生。</b><br>
+  筆記是你自己電腦上的一般檔案。以 Rust + GPUI 原生繪製，可以用 Quiet 的雲端同步，也可以部署到自己的伺服器，AI Agent 用 <code>quiet</code> 指令就能讀寫你的筆記。免費且開源。
 </p>
 
 <p align="center">
@@ -47,7 +48,7 @@
 
 ## 為什麼選擇 Quiet
 
-**📁 筆記就是一般檔案。** 不需要帳號，沒有雲端，預設不連網（以下除外：可選的更新檢查；應用程式和命令列工具 `quiet` 每天傳送一次匿名使用次數，只有計數（例如應用程式開了幾次），另附版本號、作業系統、CPU 架構和一個隨機 ID，沒動過這個開關時預設開啟與否跟著「自動檢查更新」，可在「設定 › 網路與隱私 › 匿名使用統計」關閉；Quiet 出錯結束後，下次開啟時傳送一份當機報告，只包含出錯位置、版本和系統，不含文件內容，可在「設定 › 網路與隱私 › 傳送當機報告」關閉；白板第一次用到中日韓手寫字型、或者你選擇可下載的文件字型時，會下載對應的字型檔）。側邊欄裡的每個資料夾都是磁碟上真實的資料夾，每篇筆記都是以標題命名的檔案：Markdown 為 `.md`，富文字文件為 `.xml`。用 iCloud、Git 或任何同步工具都可以；哪天不再使用 Quiet，檔案也還留在原處。
+**📁 筆記就是一般檔案。** 不用註冊帳號；不開同步時，預設不連網（以下除外：可選的更新檢查；應用程式和命令列工具 `quiet` 每天傳送一次匿名使用次數，只有計數（例如應用程式開了幾次），另附版本號、作業系統、CPU 架構和一個隨機 ID，可在「設定 › 網路與隱私 › 匿名使用統計」關閉；Quiet 出錯結束後，下次開啟時傳送一份當機報告，只包含出錯位置、版本和系統，不含文件內容，可在「設定 › 網路與隱私 › 傳送當機報告」關閉；白板第一次用到中日韓手寫字型、或者你選擇可下載的文件字型時，會下載對應的字型檔）。側邊欄裡的每個資料夾都是磁碟上真實的資料夾，每篇筆記都是以標題命名的檔案：Markdown 為 `.md`，富文字文件為 `.xml`。用 iCloud、Git 或任何同步工具都可以；哪天不再使用 Quiet，檔案也還留在原處。
 
 **⚡ 原生，而且快。** 整個介面由 Rust 與 [GPUI](https://www.gpui.rs/) 直接以 GPU 繪製，不是 Electron，也不是網頁套殼。在一篇 100 萬字的筆記裡打字，每格畫面約 5 ms；120 Hz 螢幕給每格畫面的時間是 8.3 ms。
 
@@ -132,6 +133,7 @@
 - **Windows 免安裝版**：解壓縮 ZIP 就能使用，不必安裝。設定、記錄檔、快取和雲端同步登入都存在程式旁邊的 `data` 資料夾裡，整個資料夾可以帶到隨身碟或別台電腦繼續用（登入資訊也在裡面，交給別人前請先登出）；文件庫仍是你選的資料夾。免安裝版不會自動更新，有新版時下載新的 ZIP 覆蓋解壓縮。
 - **Linux**（實驗性）：執行 `chmod +x quiet-md-*.AppImage` 後即可啟動，若系統未安裝 FUSE 則加上 `--appimage-extract-and-run` 參數。AppImage 0.1.10 以上版本支援應用程式內更新，較舊的 Linux 版本需手動重新安裝一次，目前已在 Wayland 環境下的 Omarchy 完成互動實測，詳情請參閱 [Linux 說明](../../CONTRIBUTING.md#linux-experimental)。
 - **Linux .deb**（Debian、Ubuntu）：`sudo apt install ./quiet-md_*_amd64.deb`，內附 `quiet` 命令列工具。.deb 版不會在應用程式內自動更新，安裝新版 .deb 覆蓋即可；想要應用程式內更新請用 AppImage。
+- **Arch Linux**：從[最新 Release](https://github.com/s1dashu/quiet-md/releases/latest) 下載 `quiet-md-bin-*-x86_64.pkg.tar.zst`，執行 `sudo pacman -U ./quiet-md-bin-*-x86_64.pkg.tar.zst`，內附 `quiet` 命令列工具。它不會在應用程式內自動更新，新版發布後用同樣的方法安裝新套件即可。AUR 上的 `quiet-md-bin` 暫時過期，等 AUR 恢復註冊、我們接手後再更新。
 
 你也可以前往 [quiet.md](https://quiet.md/?lang=zh-Hant) 官方網站下載，所有發行版本與對應的 SHA-256 雜湊值皆公布於 [GitHub Releases](https://github.com/s1dashu/quiet-md/releases)。
 

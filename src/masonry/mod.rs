@@ -25,7 +25,7 @@ pub(crate) use scan::Pic;
 use crate::app::Workspace;
 use crate::design::{self, color, shadow};
 use crate::folder_page::{PageSort, SortDir};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::sidebar_drag::Spring;
 use crate::store::Entry;
 use gpui::{prelude::FluentBuilder, *};

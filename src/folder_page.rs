@@ -2,14 +2,14 @@
 //! tree as cards or a list, in the order 显示 picks. Dressed as 所有文档: a hairline list with quiet
 //! hover fills, white cards and pills, native menus.
 
-use crate::app::{RowMenu, Workspace};
+use crate::app::Workspace; use crate::shell::RowMenu;
 #[path = "thumb_style.rs"]
 mod bs;
 #[path = "thumb_text.rs"]
 mod text_preview;
 #[path = "folder_header.rs"]
 pub(crate) mod header;
-use crate::settings::display_title;
+use crate::l10n::display_title;
 use crate::model::BlockKind;
 use crate::search::doc_icon;
 use crate::store::Entry;
@@ -286,12 +286,12 @@ fn thumb_spec(b: &crate::model::Block, ink: Option<Hsla>, quote: bool) -> crate:
     let mut spec = crate::editor::text::TextSpec::body();
     if let BlockKind::Heading { level, .. } = b.kind && let Some(c) = theme::heading_color(level) { spec.color = c; }
     spec.dim_marks = quote;
-    if quote && !crate::settings::feishu() {
+    if quote && !crate::prefs::feishu() {
         if let Some(c) = theme::style().color("quote.color") { spec.color = c; }
         spec.italic = theme::style().flag("quote.italic");
     }
     if let Some(c) = ink { spec.color = c; }
-    if let BlockKind::Todo { done: true } = b.kind { spec.color = Theme::todo_done(); spec.strike_all = crate::settings::feishu() || theme::style().flag("done.strike"); }
+    if let BlockKind::Todo { done: true } = b.kind { spec.color = Theme::todo_done(); spec.strike_all = crate::prefs::feishu() || theme::style().flag("done.strike"); }
     spec
 }
 
@@ -416,13 +416,13 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
             let mut row = div().flex().justify_center().gap(px(16. * s));
             for (i, value) in [left / 86400, left / 3600 % 24, left / 60 % 60, left % 60].into_iter().enumerate() {
                 row = row.child(div().flex().flex_col().items_center().child(div().size(px(52. * s)).rounded(px(8. * s)).bg(bs::highlight(color)).flex().items_center().justify_center().font_family(theme::MONO_FONT).font_weight(FontWeight::MEDIUM).text_size(px(26. * s)).text_color(ink).child(format!("{value:02}")))
-                    .child(div().mt(px(4. * s)).text_size(px(14. * s)).line_height(px(20. * s)).text_color(Theme::text_caption()).child([crate::settings::text("天"), crate::settings::text("时"), crate::settings::text("分"), crate::settings::text("秒")][i])));
+                    .child(div().mt(px(4. * s)).text_size(px(14. * s)).line_height(px(20. * s)).text_color(Theme::text_caption()).child([crate::l10n::text("天"), crate::l10n::text("时"), crate::l10n::text("分"), crate::l10n::text("秒")][i])));
             }
             return node.py(px(18. * s)).rounded(px(bs::RADIUS * s)).border(px(s)).border_color(Theme::line_border()).bg(bs::code_surface()).child(row).into_any_element();
         }
         BlockKind::SubPageList => {
             node = node.p(px(8. * s)).rounded(px(bs::RADIUS * s)).border(px(s)).border_color(Theme::line_border()).bg(Theme::bg_overlay());
-            if b.children.is_empty() { return node.h(px(96. * s)).justify_center().text_center().text_color(Theme::text_caption()).child(crate::settings::text("目录下暂无子页面")).into_any_element(); }
+            if b.children.is_empty() { return node.h(px(96. * s)).justify_center().text_center().text_color(Theme::text_caption()).child(crate::l10n::text("目录下暂无子页面")).into_any_element(); }
             for child in &b.children { node = node.child(div().py(px(9. * s)).px(px(6. * s)).flex().items_start().gap(px(6. * s)).child(icon("doc", 16. * s, Theme::icon())).child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(child.text.text.clone()))); }
             return node.into_any_element();
         }
@@ -471,7 +471,7 @@ impl SortDir {
     fn key(self) -> &'static str { match self { Self::Asc => "asc", Self::Desc => "desc" } }
     fn of(key: &str) -> Self { if key == "asc" { Self::Asc } else { Self::Desc } }
     pub(crate) fn flip(self) -> Self { match self { Self::Asc => Self::Desc, Self::Desc => Self::Asc } }
-    fn label(self) -> &'static str { crate::settings::tr(if self == Self::Asc { "升序" } else { "降序" }, if self == Self::Asc { "Ascending" } else { "Descending" }) }
+    fn label(self) -> &'static str { crate::l10n::tr(if self == Self::Asc { "升序" } else { "降序" }, if self == Self::Asc { "Ascending" } else { "Descending" }) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -485,7 +485,7 @@ impl PageSort {
 impl PageSort {
     fn label(self) -> &'static str {
         match self {
-            Self::Manual => crate::settings::tr("手动排序", "Manual order"),
+            Self::Manual => crate::l10n::tr("手动排序", "Manual order"),
             Self::Visited => "最近访问时间",
             Self::Modified => "最近修改时间",
             Self::Created => "创建时间",
@@ -922,7 +922,7 @@ impl Workspace {
             Ok(false) => return true,
             Ok(true) => self.entries.set(self.store.list()),
         }
-        if record { self.remember_files(previous, crate::settings::tr("初始化手动排序", "Initialize manual order")); }
+        if record { self.remember_files(previous, crate::l10n::tr("初始化手动排序", "Initialize manual order")); }
         true
     }
 
@@ -957,7 +957,7 @@ impl Workspace {
             .text_color(if sorted { Theme::text() } else { list_header_text() })
             .when(sorted, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(on.is_some(), |d| d.cursor_control().hover(|s| s.bg(Theme::fill_hover())))
-            .child(crate::settings::label(label))
+            .child(crate::l10n::label(label))
             .when(sorted, |d| d.child(sort_glyph(dir, 12.)))
             .when_some(on, |d, field| d.on_click(cx.listener(move |w, _, _, cx| w.sort_open_folder(field, cx))))
     }
@@ -1034,12 +1034,12 @@ impl Workspace {
         let mut sub = Popover::new("folder-sort-sub").menu().submenu().w(px(crate::design::menu_w::SM))
             .keyboard(crate::docmenu::on_ws(cx, move |w, cx| { set(w, false); cx.notify(); }))
             .child(canvas(|b, _, _| SORT_SUB.with(|s| s.set(Some(b))), |_, _, _, _| {}).absolute().inset_0())
-            .child(MenuItem::new("folder-sort-follow").label(crate::settings::tr("跟随全局", "Follow global")).checked(own.is_none())
+            .child(MenuItem::new("folder-sort-follow").label(crate::l10n::tr("跟随全局", "Follow global")).checked(own.is_none())
                 .on_click(cx.listener(move |w, _, _, cx| w.set_folder_sort(&follow, None, cx))))
             .child(MenuSeparator::new());
         for (index, field) in SORTS[1..].iter().copied().enumerate() {
             let f = folder.to_string();
-            sub = sub.child(MenuItem::new(SharedString::from(format!("folder-sort-{index}"))).label(crate::settings::label(field.label()))
+            sub = sub.child(MenuItem::new(SharedString::from(format!("folder-sort-{index}"))).label(crate::l10n::label(field.label()))
                 .checked(own.is_some_and(|s| s.field == field))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     let dir = match w.folder_page.own_sort(&f) { Some(s) if s.field == field => s.dir.flip(), _ => field.default_dir() };
@@ -1062,7 +1062,7 @@ impl Workspace {
         self.row_menu = None;
         self.folder_page.view_menu = false;
         if self.folder_page.sort == PageSort::Manual {
-            self.show_toast(crate::settings::tr("手动排序时，文件夹不能单独排序", "Folders can’t sort on their own while pages are sorted manually"), cx);
+            self.show_toast(crate::l10n::tr("手动排序时，文件夹不能单独排序", "Folders can’t sort on their own while pages are sorted manually"), cx);
         } else { self.folder_page.sort_sheet = Some(folder.to_string()); }
         cx.notify();
     }
@@ -1079,10 +1079,10 @@ impl Workspace {
                 w.set_folder_sort(&f, spec, cx);
             })).into_any_element()
         };
-        let mut rows = vec![pick("folder-sort-follow".into(), crate::settings::tr("跟随全局", "Follow global").into(), own.is_none(), None), MenuSeparator::new().into_any_element()];
+        let mut rows = vec![pick("folder-sort-follow".into(), crate::l10n::tr("跟随全局", "Follow global").into(), own.is_none(), None), MenuSeparator::new().into_any_element()];
         for (index, field) in SORTS[1..].iter().copied().enumerate() {
             let on = own.filter(|s| s.field == field);
-            rows.push(pick(format!("folder-sort-{index}").into(), crate::settings::label(field.label()).into(), on.is_some(), Some(on.unwrap_or(SortSpec { field, dir: field.default_dir() }))));
+            rows.push(pick(format!("folder-sort-{index}").into(), crate::l10n::label(field.label()).into(), on.is_some(), Some(on.unwrap_or(SortSpec { field, dir: field.default_dir() }))));
         }
         if let Some(spec) = own {
             rows.push(MenuSeparator::new().into_any_element());
@@ -1128,7 +1128,7 @@ impl Workspace {
         use std::hash::{Hash, Hasher};
         let mut stamp = rustc_hash::FxHasher::default();
         e.meta.modified.hash(&mut stamp);
-        crate::settings::feishu().hash(&mut stamp);
+        crate::prefs::feishu().hash(&mut stamp);
         // a 数据库's rows live in its file, saved apart from the index: its time is the card's too
         let file_time = (e.meta.kind == crate::store::DocKind::Table).then(|| self.store.file_path(&e.id).and_then(|p| modified(&p))).flatten();
         file_time.hash(&mut stamp);
@@ -1159,7 +1159,7 @@ impl Workspace {
         let mut full_stamp = rustc_hash::FxHasher::default();
         e.meta.modified.hash(&mut full_stamp);
         file_time.hash(&mut full_stamp);
-        crate::settings::feishu().hash(&mut full_stamp);
+        crate::prefs::feishu().hash(&mut full_stamp);
         for child in &children { (&child.id, &child.title, &child.icon).hash(&mut full_stamp); }
         let mut children_stamp = full_stamp.clone();
         cached_tables.hash(&mut full_stamp);
@@ -1374,7 +1374,7 @@ impl Workspace {
         // Nothing here: the illustration in the rows' place, as before the rows were virtual.
         let rows = if entries.is_empty() {
             div().id("page-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&list_scroll.0.borrow().base_handle).px(px(24.)).pb(px(24.))
-                .child(div().pt(px(72.)).child(empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容")))).into_any_element()
+                .child(div().pt(px(72.)).child(empty_state("illus/empty-list.svg", crate::l10n::text("当前列表暂无内容")))).into_any_element()
         } else { uniform_list("page-rows", entries.len(), cx.processor(move |ws, range: std::ops::Range<usize>, _, cx| {
             ws.folder_page.folders.clear_row_bounds();
             range.map(|i| {
@@ -1405,7 +1405,8 @@ impl Workspace {
                     .hover(row_hover)
                     .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.folder_page.hover_row(&key, *on) { cx.notify() }))
                     .when(menu_on, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
-                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in_new_tab(&id, false, window, cx) } else { w.card_click(&id, window, cx) }))
+                    .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id.clone(); move |w, _, window, cx| if w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -1506,7 +1507,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .child(img(crate::trash::illus_for("illus/blank-doc.svg")).size(px(64.)))
-                    .child(div().mt(px(4.)).text_size(px(14.)).line_height(px(22.)).text_color(Theme::text_placeholder()).child(crate::settings::text("空白文档")))
+                    .child(div().mt(px(4.)).text_size(px(14.)).line_height(px(22.)).text_color(Theme::text_placeholder()).child(crate::l10n::text("空白文档")))
             } else {
                 let mut p = div().size_full().p(px(pad)).overflow_hidden().flex().flex_col();
                 p = p.child(div().flex_none().flex().items_start().gap(px(6.)).mb(px(8.)).pl(px(indent))
@@ -1564,7 +1565,8 @@ impl Workspace {
                     .cursor_control()
                     // Inset as the folder card's shadow box is (6 a side, 10 from the top).
                     .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
-                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in_new_tab(&id, false, window, cx) } else { w.card_click(&id, window, cx) }))
+                    .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id.clone(); move |w, _, window, cx| if w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -1591,7 +1593,7 @@ impl Workspace {
     /// native menu row.
     pub(crate) fn render_page_menus(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
-        if !matches!(self.view, crate::app::View::Default | crate::app::View::Folder) {
+        if !matches!(self.view, crate::shell::View::Default | crate::shell::View::Folder) {
             return out;
         }
         let place = |pos: Point<Pixels>, corner: Anchor, menu: Popover| {

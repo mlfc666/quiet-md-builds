@@ -74,6 +74,11 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The layering (docs/ARCHITECTURE.md, Layering): seconds, no build, so once, on the Linux entry.
+      - name: Layering (DSM)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: python3 tools/dsm/dsm.py --check
+
       # Debug profile: only type-checks and lints, so it is much faster than check.py --full's release clippy.
       - name: Clippy
         env:

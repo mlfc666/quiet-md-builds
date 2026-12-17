@@ -56,7 +56,7 @@ impl R<'_> {
             .invisible()
             .group_hover(group.clone(), |s| s.visible())
             .icon("whiteboard")
-            .label(crate::settings::label("编辑"))
+            .label(crate::l10n::label("编辑"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |e, _, window, cx| e.open_board(id, window, cx)));
         div()
@@ -72,7 +72,7 @@ impl R<'_> {
             .overflow_hidden()
             .child(thumb)
             .when(empty, |d| d.child(div().absolute().size_full().flex().items_center().justify_center()
-                .text_size(px(13.)).text_color(Theme::text_placeholder()).child(crate::settings::label("空画板"))))
+                .text_size(px(13.)).text_color(Theme::text_placeholder()).child(crate::l10n::label("空画板"))))
             .child(open_btn)
             .tip_above("双击打开画板", None)
             .on_click(cx.listener(move |e, ev: &ClickEvent, window, cx| {
@@ -85,6 +85,12 @@ impl R<'_> {
 use gpui::prelude::FluentBuilder;
 
 impl Editor {
+    /// The open board, if one is, and the elements selected in it (an agent's context).
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(super) fn board_pick(&self, cx: &App) -> Option<(BlockId, Vec<crate::agent_panel::BoardItem>)> {
+        self.boards.open.as_ref().map(|(id, v, _)| (*id, crate::board::chrome::ask_items(v.read(cx))))
+    }
+
     pub(super) fn open_board(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(BlockKind::Board(bd)) = self.core.block(id).map(|b| b.kind.clone()) else { return };
         let key = self.kept_key(id);
@@ -106,10 +112,6 @@ impl Editor {
             }
             // the window's toast (the document's isn't drawn over the board),
             // once this editor is no longer being updated (the workspace clears its toast)
-            BoardEvent::Ask(items) => {
-                let Some(id) = e.boards.open.as_ref().map(|o| o.0) else { return };
-                e.ask_board(id, items.clone(), window, cx);
-            }
             BoardEvent::Toast(tone, msg) => {
                 let (ws, tone, msg) = (window.root::<crate::app::Workspace>().flatten(), *tone, msg.clone());
                 cx.defer(move |cx| { if let Some(ws) = ws { ws.update(cx, |ws, cx| ws.show_toast_kind(tone, &msg, cx)); } });
@@ -120,7 +122,7 @@ impl Editor {
                 cx.defer(move |cx| {
                     let Some(ws) = ws else { return };
                     let _ = handle.update(cx, |_, window, cx| ws.update(cx, |ws, cx| {
-                        if url.to_ascii_lowercase().starts_with(&format!("{}:", fdl_core::app_url::SCHEME)) { ws.open_link(&url, window, cx) } else { ws.open_relative(&url, window, cx) }
+                        if url.to_ascii_lowercase().starts_with(&format!("{}:", fdl_core::app_url::SCHEME)) { ws.open_link(&url, window, cx) } else { ws.open_relative(&url, crate::shell::OpenIn::Here, window, cx) }
                     }));
                 });
             }

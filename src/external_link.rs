@@ -10,7 +10,7 @@
 //! (`javascript:`, `ms-msdt:`, `shell:` …) never open at all.
 
 use crate::app::{Confirm, Workspace};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::ui::ToastKind;
 use fdl_core::vfs::PathExt as _;
 use gpui::*;
@@ -132,7 +132,7 @@ pub(crate) fn follow(cx: &mut App, url: &str) -> bool {
             let Some(h) = front(cx) else { return false };
             let url = url.to_string();
             // The caller may be updating that window (a click in it): after it is done.
-            cx.defer(move |cx| { let _ = h.update(cx, |w, window, cx| w.follow_link(&url, window, cx)); });
+            cx.defer(move |cx| { let _ = h.update(cx, |w, window, cx| w.follow_link(&url, crate::shell::OpenIn::Here, window, cx)); });
             true
         }
     }
@@ -149,11 +149,13 @@ fn launch(url: &str) -> bool {
 
 impl Workspace {
     /// A path or another app's link (`follow`): what it names opens, or the ask comes up.
-    pub(crate) fn follow_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn follow_link(&mut self, url: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+        // a page's own link (复制链接), straight to it: where `how` says, not through the system
+        if crate::local_files::is_link(url) { return self.open_link_in(url, how, window, cx) }
         match kind(url) {
-            Kind::Path(p) => self.open_local_path(&p, "", window, cx),
+            Kind::Path(p) => self.open_local_path(&p, "", how, window, cx),
             Kind::App(scheme) => {
-                if crate::settings::prefs().link_schemes.contains(&scheme) { self.open_app_link(url, &scheme, cx) }
+                if crate::prefs::prefs().link_schemes.contains(&scheme) { self.open_app_link(url, &scheme, cx) }
                 else { self.confirm = Some(Confirm::OpenApp { url: url.to_string(), scheme, always: false }); cx.notify(); }
             }
             Kind::Web => { crate::editor::open_link(cx, url); }
@@ -164,14 +166,14 @@ impl Workspace {
     /// A file or folder a link names, by its full path (a relative link's, resolved, too): a page
     /// of the library opens as that page, a Markdown file here, a folder in the system's file
     /// manager, a file that would run a program asks first, any other file in its app.
-    pub(crate) fn open_local_path(&mut self, path: &Path, anchor: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_local_path(&mut self, path: &Path, anchor: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = path.fs_canonicalize().ok().filter(|p| p.fs_exists()) else {
             return self.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx);
         };
         // A folder of the library (a Markdown page's `@` mention of one, #471) opens as its page.
         let folder = path.fs_is_dir().then(|| self.entries.iter().find(|e| e.meta.folder.is_some()
             && self.store.folder_dir(Some(&e.id)).and_then(|d| d.fs_canonicalize().ok()).is_some_and(|d| d == path)).map(|e| e.id.clone())).flatten();
-        if let Some(id) = folder { self.open_folder(&id, window, cx); return; }
+        if let Some(id) = folder { self.open_in(&id, how, window, cx); return; }
         let existing = self.entries.iter().find(|e| self.store.file_path(&e.id)
             .is_some_and(|p| p.file_name() == path.file_name() && p.fs_canonicalize().is_ok_and(|p| p == path))).map(|e| e.id.clone());
         if existing.is_none() && !(crate::local_files::is_markdown_path(&path) && path.fs_is_file()) {
@@ -184,7 +186,7 @@ impl Workspace {
         let Some(id) = id else { return };
         self.entries.set(self.store.list());
         self.sort();
-        if self.try_open(&id, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
+        if self.open_in(&id, how, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| {
                 if let Some(id) = crate::markdown::find_heading(&e.core.doc, anchor) { e.scroll_to_block(id, cx); }
             });
@@ -271,7 +273,7 @@ mod tests {
     fn every_language_asks_before_a_link_leaves() {
         const TEXTS: [&str; 9] = ["运行「{}」？", "这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。", "运行",
             "用其他应用打开链接？", "这个链接会交给这台电脑上处理 {}: 链接的应用：{}", "始终允许 {}: 链接", "没有能打开 {}: 链接的应用", "本地文件…", "选择文件或文件夹"];
-        for l in crate::settings::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::settings::Lang::Zh | crate::settings::Lang::En)) {
+        for l in crate::l10n::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::l10n::Lang::Zh | crate::l10n::Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
         }
     }

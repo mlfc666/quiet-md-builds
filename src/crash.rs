@@ -48,7 +48,7 @@ pub(crate) fn on() -> bool {
         if std::env::var_os("FDL_SCRIPT").is_some() || std::env::var_os("QUIET_MD_HOME").is_some() || cfg!(debug_assertions) || cfg!(feature = "devtools") { return false }
         if std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains("dist-preview")) { return false }
     }
-    crate::settings::prefs().crash_reports
+    crate::prefs::prefs().crash_reports
 }
 
 // ---- 面包屑 ----

@@ -16,15 +16,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use crate::time::now;
 use web_time::UNIX_EPOCH;
-#[path = "file_history.rs"] mod file_history;
+mod file_history;
 pub use file_history::{FileState, FileDelta, FileChanges};
-#[path = "layout.rs"] mod layout;
-pub use layout::{file_name_for, relative, resolve, file_link};
-#[path = "shape.rs"] mod shape;
+mod layout;
+pub use layout::{file_name_for, file_link};
+mod shape;
 pub use shape::FolderShape;
 use layout::{parent_rel, base_name, stem_of, join_rel};
-#[path = "migrate.rs"] mod migrate;
-#[path = "meta.rs"] mod meta;
+mod migrate;
+mod meta;
 pub use meta::{Device, DeviceInfo, device, set_device_name, set_device_platform, origins};
 pub use migrate::{MigrationState, ConsentReason, DeviceHint, MigrationReport, RestoreReport, SyncService, sync_of, sync_drive, set_ubiquity_probe};
 
@@ -470,8 +470,8 @@ pub struct Store {
     /// session, so autosaves reuse the copy instead of making another.
     copied: std::cell::RefCell<HashMap<String, HashMap<PathBuf, String>>>,
     /// 评论 of each Markdown page as last read from every device's sidecar
-    /// (`comments::Sidecar`), what this device's next file is stamped against.
-    comment_seen: std::cell::RefCell<HashMap<String, crate::comments::Sidecar>>,
+    /// (`comment_sidecar::Sidecar`), what this device's next file is stamped against.
+    comment_seen: std::cell::RefCell<HashMap<String, crate::comment_sidecar::Sidecar>>,
     /// What `list` parsed from each file, kept while its mtime and size stay
     /// the same: re-reading every document on each window activation stalled
     /// the main thread for seconds on big or iCloud-evicted libraries.
@@ -739,17 +739,11 @@ pub const COMMENTS: &str = "comments";
 /// The hidden folder holding pasted and inserted images and attachments.
 pub const ASSETS: &str = ".assets";
 
-#[path = "folders.rs"]
 mod folders;
-#[path = "subdocs.rs"]
 mod subdocs;
-#[path = "across.rs"]
 mod across;
-#[path = "reid.rs"]
 mod reid;
-#[path = "guide_import.rs"]
 mod guide_import;
-#[path = "lock.rs"]
 mod lock;
 pub use lock::{Locked, LockedBy};
 pub use across::Place;
@@ -2261,7 +2255,7 @@ impl Store {
     /// not moved to folders yet never grows a visible `history/` folder.
     fn history_base(&self) -> PathBuf { self.top_dir.join(INTERNAL) }
 
-    /// `.quiet/comments/`: Markdown pages' 评论, a folder per device (`comments::Sidecar`).
+    /// `.quiet/comments/`: Markdown pages' 评论, a folder per device (`comment_sidecar::Sidecar`).
     fn comments_base(&self) -> PathBuf { self.top_dir.join(INTERNAL).join(COMMENTS) }
 
     /// 所有评论 (comments.md 6): the documents here with threads, as last listed — DocxXML files
@@ -2284,14 +2278,14 @@ impl Store {
     }
 
     /// Every device's sidecar of `id`, as they read.
-    fn comment_files(&self, id: &str) -> Vec<(String, crate::comments::Sidecar)> {
+    fn comment_files(&self, id: &str) -> Vec<(String, crate::comment_sidecar::Sidecar)> {
         let name = format!("{id}.json");
         let mut out = vec![];
         let Ok(devices) = crate::vfs::read_dir(self.comments_base()) else { return out };
         for dev in devices.flatten() {
             let file = dev.path().join(&name);
             let Ok(text) = crate::vfs::read_to_string(&file) else { continue };
-            match serde_json::from_str::<crate::comments::Sidecar>(&text) {
+            match serde_json::from_str::<crate::comment_sidecar::Sidecar>(&text) {
                 Ok(s) => out.push((dev.file_name().to_string_lossy().into_owned(), s)),
                 // Half written by a sync service: read again next time; this device's own is rewritten whole.
                 Err(_) => continue,
@@ -2305,7 +2299,7 @@ impl Store {
     fn read_comments(&self, id: &str, doc: &mut Document) {
         let files = self.comment_files(id);
         if files.is_empty() { self.comment_seen.borrow_mut().remove(id); return }
-        let merged = crate::comments::Sidecar::merged(&files.into_iter().map(|f| f.1).collect::<Vec<_>>());
+        let merged = crate::comment_sidecar::Sidecar::merged(&files.into_iter().map(|f| f.1).collect::<Vec<_>>());
         let (threads, anchors) = merged.threads();
         crate::comments::strip(doc, |_| true);
         crate::comments::apply(doc, &anchors);
@@ -2320,17 +2314,17 @@ impl Store {
         if seen.is_empty() && doc.comments.is_empty() { return Ok(()) }
         let latest = seen.threads.iter().flat_map(|t| [t.quote.1].into_iter().chain(t.anchor.as_ref().map(|a| a.1)).chain(t.solved.as_ref().map(|a| a.1)).chain(t.replies.iter().map(|r| r.text.1))).max().unwrap_or(0);
         let now = crate::time::now_ms().max(latest + 1);
-        let mine = crate::comments::Sidecar::after(&seen, doc, now);
+        let mine = crate::comment_sidecar::Sidecar::after(&seen, doc, now);
         let dir = self.comments_base().join(&self.me.id);
         let file = dir.join(format!("{id}.json"));
-        let old = crate::vfs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<crate::comments::Sidecar>(&t).ok());
+        let old = crate::vfs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<crate::comment_sidecar::Sidecar>(&t).ok());
         // Unchanged but for stamps a field kept: nothing to write.
         let same = old.as_ref().is_some_and(|o| *o == mine);
         if !same {
             crate::vfs::create_dir_all(&dir)?;
             self.write_file(&file, serde_json::to_string_pretty(&mine)?.as_bytes())?;
         }
-        let merged = crate::comments::Sidecar::merged(&[seen, mine]);
+        let merged = crate::comment_sidecar::Sidecar::merged(&[seen, mine]);
         self.comment_seen.borrow_mut().insert(id.to_string(), merged);
         Ok(())
     }
@@ -2522,16 +2516,16 @@ impl Store {
     }
 
     /// Follow a standalone table's id, or attach the id to a legacy path-only block.
-    fn updated_table_ref(&self, t: &crate::table::TableRef) -> Option<crate::table::TableRef> {
+    fn updated_table_ref(&self, t: &crate::table_model::TableRef) -> Option<crate::table_model::TableRef> {
         if let Some(id) = &t.doc_id {
             let m = self.index.get(id).filter(|m| self.standalone_table(m))?;
-            return (m.rel != t.src).then(|| crate::table::TableRef { src: m.rel.clone(), ..t.clone() });
+            return (m.rel != t.src).then(|| crate::table_model::TableRef { src: m.rel.clone(), ..t.clone() });
         }
         if !table_file(Path::new(&t.src)) || crate::paths::parts(&t.src).any(|p| p == ASSETS) { return None }
         let path = crate::paths::resolve(&t.src, &self.top_dir);
         let rel = crate::paths::portable_in(&path, &self.top_dir)?;
         let (id, _) = self.index.iter().find(|(_, m)| m.rel == rel && self.standalone_table(m))?;
-        Some(crate::table::TableRef { doc_id: Some(id.clone()), src: rel, ..t.clone() })
+        Some(crate::table_model::TableRef { doc_id: Some(id.clone()), src: rel, ..t.clone() })
     }
 
     fn update_table_refs(&self, doc: &mut Document) -> bool {
@@ -2595,7 +2589,7 @@ impl Store {
             let Some(l) = i.doc_link().cloned() else { return };
             let Some(href) = docxml::doc_link_href(&i.xml) else { return };
             let by_rel = by_rel.get_or_insert_with(|| self.index.iter().filter(|(_, m)| !m.local() && m.folder.is_none()).map(|(k, m)| (m.rel.as_str(), k.as_str())).collect());
-            if let Some(id) = layout::resolve(dir, &href).and_then(|rel| by_rel.get(rel.as_str()).copied()) {
+            if let Some(id) = crate::paths::resolve_href(dir, &href).and_then(|rel| by_rel.get(rel.as_str()).copied()) {
                 *i = docxml::to_inline(crate::model::InlineKind::DocLink(crate::model::InlineDocLink { id: id.to_string(), title: l.title }));
             }
         });
@@ -2618,7 +2612,7 @@ impl Store {
             let Some(l) = i.doc_link().cloned() else { return };
             if docxml::doc_link_href(&i.xml).is_some() { return; }
             let target = self.index.get(&l.id).or_else(|| self.trash.get(&l.id).map(|t| &t.meta)).filter(|m| !m.local() && m.folder.is_none() && !m.rel.is_empty());
-            if let Some(m) = target { i.xml = docxml::doc_link_href_xml(&layout::relative(dir, &m.rel), &l.title); }
+            if let Some(m) = target { i.xml = docxml::doc_link_href_xml(&crate::paths::relative(dir, &m.rel), &l.title); }
         });
     }
 
@@ -2633,7 +2627,7 @@ impl Store {
         let (dir, markdown) = (self.doc_dir(id), self.is_markdown(id));
         for src in doc.asset_sources() {
             let Some(rel) = crate::paths::portable_in(Path::new(&src), &self.top_dir) else { continue };
-            if markdown { out.push(as_href(&layout::relative(&dir, &rel))); }
+            if markdown { out.push(as_href(&crate::paths::relative(&dir, &rel))); }
             else if !rel.starts_with(".assets/") { out.push(as_href(&format!("{}{rel}", "../".repeat(dir.split('/').filter(|s| !s.is_empty()).count())))); }
         }
         out.sort();
@@ -2807,7 +2801,7 @@ impl Store {
         // Mentions as links relative to the file (a folder's with a closing `/`), as a DocxXML page writes them (#471).
         let from = self.doc_dir(id);
         let mention = |to: &str| self.index.get(to).filter(|m| !m.local() && !m.rel.is_empty())
-            .map(|m| format!("{}{}", layout::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" }));
+            .map(|m| format!("{}{}", crate::paths::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" }));
         let mentions: Option<&dyn Fn(&str) -> Option<String>> = (base.is_none() && !self.flat).then_some(&mention);
         // A file in an Obsidian vault (in this library) puts new attachments where the vault does (#513).
         let attach = dir.and_then(|d| d.ancestors().find(|v| v.starts_with(&self.top_dir) && v.join(".obsidian").fs_is_dir())).map(crate::markdown::Attach::of);
@@ -3050,7 +3044,7 @@ impl Store {
                     let table = table_file(&p);
                     let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
                     let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
-                    let body = if table { crate::table::block_text(&self.top_dir, &crate::table::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
+                    let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
                     let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); }
                     parsed
@@ -3134,7 +3128,7 @@ impl Store {
             let keep_ext = t.to_lowercase().ends_with(".md");
             let bare = |p: String| if keep_ext { p } else { p.strip_suffix(".md").map(str::to_string).unwrap_or(p) };
             let new = if t.starts_with("./") || t.starts_with("../") {
-                let r = layout::relative(new_dir, &now);
+                let r = crate::paths::relative(new_dir, &now);
                 bare(if r.starts_with("..") { r } else { format!("./{r}") })
             } else if t.contains('/') {
                 let base = crate::paths::portable_in(vault, &self.top_dir).unwrap_or_default();
@@ -3154,7 +3148,7 @@ impl Store {
             let (here, dir, parsed) = (affected.contains(k.as_str()), parent_rel(&m.rel), self.parsed.get(k).map(|p| &p.2));
             let to = new_rel.get(k).map_or(dir, |r| parent_rel(r));
             let after = |id: &str| new_rel.get(id).or_else(|| self.index.get(id).map(|m| &m.rel));
-            let mentions = !m.markdown && parsed.is_none_or(|p| p.links.iter().any(|l| self.index.get(&l.target).zip(after(&l.target)).is_some_and(|(t, now)| layout::relative(dir, &t.rel) != layout::relative(to, now))));
+            let mentions = !m.markdown && parsed.is_none_or(|p| p.links.iter().any(|l| self.index.get(&l.target).zip(after(&l.target)).is_some_and(|(t, now)| crate::paths::relative(dir, &t.rel) != crate::paths::relative(to, now))));
             // Links to files and the pictures not in `.assets` (`file_refs`), as paths from the file.
             let files = parsed.is_none_or(|p| p.files.iter().any(|h| if here { layout::rebase_link(dir, to, h, &moved).is_some() } else { layout::link_path(dir, h).is_some_and(|t| moved(&t).is_some()) }));
             let wikis = m.markdown && parsed.is_none_or(|p| p.files.iter().filter_map(|h| h.strip_prefix("quiet-wiki:")).any(|raw| wiki_hit(raw, here))) && updates(k);
@@ -3219,7 +3213,7 @@ impl Store {
                 resourced |= if markdown { crate::paths::portable(at, &from) != crate::paths::portable(new.as_deref().unwrap_or(at), &to) } else { new.is_some() };
                 new.map(|p| p.to_string_lossy().into_owned())
             });
-            let mentioned = !markdown && doc.doc_links().iter().any(|l| self.index.get(&l.target).is_some_and(|t| layout::relative(&was, was_at.get(&l.target).unwrap_or(&t.rel)) != layout::relative(&dir, &t.rel)));
+            let mentioned = !markdown && doc.doc_links().iter().any(|l| self.index.get(&l.target).is_some_and(|t| crate::paths::relative(&was, was_at.get(&l.target).unwrap_or(&t.rel)) != crate::paths::relative(&dir, &t.rel)));
             if !relinked && !resourced && !mentioned { continue; }
             let out = self.serialize_doc(&k, &doc, markdown.then_some(text.as_str()));
             if out == text { continue; }
@@ -3248,8 +3242,8 @@ impl Store {
                 let before = was.get(now.as_str()).copied().unwrap_or(now.as_str());
                 let (from, to) = (parent_rel(before), parent_rel(&now));
                 let r = crate::table::sqlite::rewrite_notes(&self.abs(&now), |href| {
-                    let target = layout::resolve(from, href)?;
-                    let new = layout::relative(to, &moved(&target).unwrap_or(target));
+                    let target = crate::paths::resolve_href(from, href)?;
+                    let new = crate::paths::relative(to, &moved(&target).unwrap_or(target));
                     (new != href).then_some(new)
                 });
                 if let Err(e) = r { self.warnings.push(format!("未能更新数据库中的笔记路径（{now}）：{e}")); }
@@ -3582,7 +3576,7 @@ impl Store {
                     let table = table_file(&p);
                     let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
                     let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
-                    let body = if table { crate::table::block_text(&self.top_dir, &crate::table::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
+                    let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
                     let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); reparsed = true; }
                     parsed
@@ -4159,7 +4153,7 @@ impl Store {
 
     /// A new 画板 in folder `parent`: a `.excalidraw` file named `title`, holding
     /// `board`. Only in the folder layout (the old one is migrated on open).
-    pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> {
+    pub fn create_board_in(&mut self, title: &str, board: &crate::board_model::Board, parent: Option<&str>) -> Result<String> {
         anyhow::ensure!(!self.flat, "旧格式的文档库不能新建画板");
         let id = uuid::Uuid::new_v4().to_string();
         let lock = self.begin_write()?;
@@ -5711,7 +5705,7 @@ mod tests {
     fn a_board_written_outside_is_taken_in() {
         let lib = Lib::new("board-outside");
         let mut s = lib.open();
-        let b = crate::whiteboard::Board::from_file(include_str!("../tests/fixtures/board/all-elements.excalidraw")).unwrap();
+        let b = crate::board_model::Board::from_file(include_str!("../tests/fixtures/board/all-elements.excalidraw")).unwrap();
         let id = s.create_board_in("草图", &b, None).unwrap();
         let file = lib.0.join("草图.excalidraw");
         let d = s.load_for_edit(&id, false).unwrap();
@@ -5747,7 +5741,7 @@ mod tests {
         let lib = Lib::new("board");
         let mut s = lib.open();
         let folder = s.create_folder("草图", None).unwrap();
-        let b = crate::whiteboard::Board::from_file(include_str!("../tests/fixtures/board/all-elements.excalidraw")).unwrap();
+        let b = crate::board_model::Board::from_file(include_str!("../tests/fixtures/board/all-elements.excalidraw")).unwrap();
         let id = s.create_board_in("流程", &b, Some(&folder)).unwrap();
         let file = lib.0.join("草图/流程.excalidraw");
         let text = crate::vfs::read_to_string(&file).unwrap();
@@ -5808,7 +5802,7 @@ mod tests {
         // Older builds cannot open FORMAT 5 at all.
         STAY_4.with(|k| k.set(true));
         let mut s = lib.open();
-        let b = crate::whiteboard::Board::from_file(include_str!("../tests/fixtures/board/all-elements.excalidraw")).unwrap();
+        let b = crate::board_model::Board::from_file(include_str!("../tests/fixtures/board/all-elements.excalidraw")).unwrap();
         let id = s.create_board_in("流程", &b, None).unwrap();
         let mut d = s.load_for_edit(&id, false).unwrap();
         let index = lib.0.join(".quiet/index.json");
@@ -5898,7 +5892,7 @@ mod tests {
         assert_eq!(crate::vfs::read_to_string(lib.0.join("读书.base")).unwrap(), text);
     }
 
-    fn embedded_table(doc: &Document) -> &crate::table::TableRef {
+    fn embedded_table(doc: &Document) -> &crate::table_model::TableRef {
         let crate::model::BlockKind::DataTable(t) = &doc.blocks[0].kind else { panic!("a table block") };
         t
     }
@@ -6268,7 +6262,7 @@ mod tests {
     /// another device's file, and a thread deleted here stays deleted.
     #[test]
     fn markdown_comments_live_beside_the_file() {
-        use crate::comments::{Sidecar, Reply};
+        use crate::comment_sidecar::Sidecar; use crate::comments::Reply;
         use crate::model::RichText;
         let lib = Lib::new("md-comments");
         let text = "# 笔记\n\n第一段有一句要改的话。\n\n第二段。\n";
@@ -8801,7 +8795,7 @@ mod tests {
         let d = s.create_from(&Document { icon: Some("🌱".into()), ..doc("页") }).unwrap();
         let plain = s.create_from(&doc("纯")).unwrap();
         let md = s.create_markdown(&doc("记"), "").unwrap();
-        let b = s.create_board_in("板", &crate::whiteboard::Board::default(), None).unwrap();
+        let b = s.create_board_in("板", &crate::board_model::Board::default(), None).unwrap();
         let t = s.create_table_in("表", &crate::table::Base::blank(0), None).unwrap();
         s.list();
         for id in [&f, &d, &plain, &md, &b, &t] { s.delete(id, None).unwrap(); }
@@ -10252,7 +10246,7 @@ mod tests {
         // Only documents get children: not 画板, not folders without a 正文.
         let f = s.create_folder("夹", None).unwrap();
         assert!(!s.can_have_children(&f) && s.create_child(&f, &doc("x")).is_err());
-        let board = s.create_board_in("板", &crate::whiteboard::Board::default(), None).unwrap();
+        let board = s.create_board_in("板", &crate::board_model::Board::default(), None).unwrap();
         assert!(!s.can_have_children(&board));
         // Nor a Markdown file: it stays where it is, no folder is made.
         let md = s.create_markdown(&doc("笔记"), "").unwrap();
@@ -10359,7 +10353,7 @@ mod tests {
         assert!(s.folder_of_note(&by_rel("双/双.md").id).is_none());
         // A 画板 is never a 正文.
         crate::vfs::create_dir_all(lib.0.join("板")).unwrap();
-        crate::vfs::write(lib.0.join("板/板.excalidraw"), crate::whiteboard::Board::default().file_json()).unwrap();
+        crate::vfs::write(lib.0.join("板/板.excalidraw"), crate::board_model::Board::default().file_json()).unwrap();
         assert!(s.list().iter().find(|e| e.meta.rel == "板").unwrap().note.is_none());
     }
 
@@ -11349,9 +11343,9 @@ mod tests {
         crate::siyuan::import(&mut s, &crate::siyuan::open(&siyuan).unwrap(), None, &Default::default(), &mut crate::siyuan::StaticTables).unwrap();
         s.end_batch().unwrap();
         // A board's pictures, as inserting one keeps it.
-        let mut board = crate::whiteboard::Board::default();
+        let mut board = crate::board_model::Board::default();
         let path = crate::paths::portable_in(&assets.join("p.png"), &lib.0);
-        board.files.insert("f".into(), crate::board::types::FileData { id: "f".into(), mime_type: "image/png".into(), data_url: None, path, created: 0, last_retrieved: None, version: None, extra: Default::default() });
+        board.files.insert("f".into(), crate::board_model::types::FileData { id: "f".into(), mime_type: "image/png".into(), data_url: None, path, created: 0, last_retrieved: None, version: None, extra: Default::default() });
         s.create_board_in("画板", &board, None).unwrap();
         fn files(dir: &Path, out: &mut Vec<PathBuf>) {
             for e in crate::vfs::read_dir(dir).unwrap().flatten() { let p = e.path(); if p.fs_is_dir() { files(&p, out) } else { out.push(p) } }
@@ -11394,7 +11388,7 @@ mod tests {
         let a = s.create_from_in(&linking("甲", &[(&other, "其他")]), Some(&f)).unwrap();
         s.set_width(&a, PageWidth::Wide).unwrap();
         s.create_markdown_in(&doc("笔记"), "---\ntags: [x]\n---\n", Some(&f)).unwrap();
-        s.create_board_in("草图", &crate::whiteboard::Board::default(), Some(&f)).unwrap();
+        s.create_board_in("草图", &crate::board_model::Board::default(), Some(&f)).unwrap();
         s.create_table_in("书单", &crate::table::Base::blank(0), Some(&f)).unwrap();
         let sub = s.create_folder("子夹", Some(&f)).unwrap();
         s.create_from_in(&doc("乙"), Some(&sub)).unwrap();

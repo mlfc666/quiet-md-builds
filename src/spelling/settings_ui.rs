@@ -4,7 +4,7 @@
 use crate::app::Workspace;
 use crate::design::{Button, ButtonSize, Field, FieldSize};
 use crate::input::{TextField, TextFieldEvent};
-use crate::settings::{group, prefs, row, switch, tr};
+use crate::settings::{group, row, switch}; use crate::l10n::tr; use crate::prefs::prefs;
 use crate::theme::Theme;
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;

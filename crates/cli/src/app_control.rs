@@ -171,10 +171,13 @@ pub fn open(s: &mut Session, a: &Args, out: &mut String) -> R<()> {
         (Some(_), Some(_)) => return Err(fail("usage", "quiet open DOC[#REF], or quiet open --folder FOLDER, not both")),
         (None, None) => return Err(fail("usage", "missing a document: quiet open DOC[#REF], --folder FOLDER or --trash")),
     };
-    let url = target.to_url();
+    // Without --focus Quiet shows it where it is, the keyboard staying with whatever has it (an
+    // agent opening a page while the user types elsewhere; 2026-12-18).
+    let focus = a.has("focus");
+    let url = if focus { target.to_url() } else { fdl_core::app_url::in_background(&target.to_url()) };
     let launched = !a.has("dry-run");
-    if launched { launch(&url)?; }
-    *out += &if a.has("json") { format!("{}\n", json!({ "open": shown, "url": url, "launched": launched })) }
+    if launched { launch(&url, focus)?; }
+    *out += &if a.has("json") { format!("{}\n", json!({ "open": shown, "url": url, "launched": launched, "focus": focus })) }
         else { format!("{} {shown} in Quiet\n{url}\n", if launched { "opening" } else { "would open" }) };
     Ok(())
 }
@@ -199,14 +202,16 @@ fn folder_target(s: &Session, spec: &str) -> R<(Target, String)> {
 }
 
 /// Hand `url` to the system, which passes it to Quiet (launching it when it isn't running).
-fn launch(url: &str) -> R<()> {
+/// `focus`: Quiet may come to the front; else macOS starts it behind (`open -g`), and the link's
+/// `bg=1` keeps a running one where it is (Windows and Linux start a copy that hands it over).
+fn launch(url: &str, focus: bool) -> R<()> {
     // Tests: the link is written down in that file instead of handed over.
     if let Some(p) = std::env::var_os("QUIET_MD_OPEN_LOG") {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| fail("launch", e.to_string()))?;
         return writeln!(f, "{url}").map_err(|e| fail("launch", e.to_string()));
     }
-    let mut cmd = if cfg!(target_os = "macos") { std::process::Command::new("open") }
+    let mut cmd = if cfg!(target_os = "macos") { let mut c = std::process::Command::new("open"); if !focus { c.arg("-g"); } c }
         // `start` is cmd's, and cmd reads `&` in the link as a second command: the URL handler instead.
         else if cfg!(windows) { let mut c = std::process::Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c }
         else { std::process::Command::new("xdg-open") };

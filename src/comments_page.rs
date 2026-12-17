@@ -4,7 +4,7 @@
 
 use crate::app::Workspace;
 use crate::design::{Avatar, Dialog, Segment, Segmented, color, scrim};
-use crate::settings::tr;
+use crate::l10n::tr;
 use fdl_core::comments;
 use gpui::{prelude::FluentBuilder, *};
 use std::collections::HashSet;
@@ -75,7 +75,7 @@ impl Workspace {
                     None => crate::tree::Tree::new(&self.entries).subtree(f).into_iter().collect(),
                 };
                 ids.retain(|i| under.contains(i));
-                self.entries.iter().find(|e| &e.id == f).map(|e| crate::settings::display_title(&e.title)).unwrap_or_else(|| self.folder_name(crate::shared_store::top_of_row(f).unwrap_or(f)))
+                self.entries.iter().find(|e| &e.id == f).map(|e| crate::l10n::display_title(&e.title)).unwrap_or_else(|| self.folder_name(crate::shared_store::top_of_row(f).unwrap_or(f)))
             }
             None => String::new(),
         };
@@ -84,7 +84,7 @@ impl Workspace {
             let doc = match &live { Some((l, d)) if *l == id => d.clone(), _ => match self.store.load(&id) { Ok(d) => d, Err(_) => continue } };
             let threads = rows(&doc);
             if threads.is_empty() { continue }
-            let title = self.entries.iter().find(|e| e.id == id).map(|e| crate::settings::display_title(&e.title)).unwrap_or_else(|| crate::settings::display_title(&doc.title.text));
+            let title = self.entries.iter().find(|e| e.id == id).map(|e| crate::l10n::display_title(&e.title)).unwrap_or_else(|| crate::l10n::display_title(&doc.title.text));
             docs.push(DocThreads { id, title, threads });
         }
         docs.sort_by(|a, b| b.threads[0].touched.cmp(&a.threads[0].touched));

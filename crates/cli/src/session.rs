@@ -936,12 +936,12 @@ impl Session {
         let (q, with, regex) = (need(a, "find")?.to_string(), arg(a, "with").unwrap_or("").to_string(), flag(a, "regex"));
         if q.is_empty() { return Err(fail("bad_args", "nothing to find")); }
         if self.docs[i].kind == "board" || self.docs[i].kind == "table" { return Err(fail("bad_kind", format!("{} is a {}: replace text in a document", self.docs[i].path, self.docs[i].kind))); }
-        let n = self.edit(i, |core| fdl_core::find::replace_all(core, &q, &with, regex).map_err(|e| fail("bad_args", format!("{q:?} is no regular expression: {e}"))))?;
+        let n = self.edit(i, |core| fdl_core::editor::find::replace_all(core, &q, &with, regex).map_err(|e| fail("bad_args", format!("{q:?} is no regular expression: {e}"))))?;
         if n > 0 { return Ok(json!({ "path": self.docs[i].path, "replaced": n })); }
         // Text is matched as it reads: `**粗**`, `_斜_`, `` `代码` ``, `[文字](链接)` are their text, styles kept.
         let plain = blocks::inline_text(&q, false).text;
         if !regex && plain != q && !plain.trim().is_empty() {
-            let n = self.edit(i, |core| Ok(fdl_core::find::replace_all(core, &plain, &with, false).unwrap_or(0)))?;
+            let n = self.edit(i, |core| Ok(fdl_core::editor::find::replace_all(core, &plain, &with, false).unwrap_or(0)))?;
             if n > 0 { return Ok(json!({ "path": self.docs[i].path, "replaced": n, "found": plain, "warning": format!("Markdown marks ignored: matched the text {plain:?}, its styles kept") })); }
         }
         // A script's replaceText answers with the count, 0 included.

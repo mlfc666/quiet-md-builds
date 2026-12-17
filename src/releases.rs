@@ -16,7 +16,7 @@ use gpui::*;
 
 use crate::app::Workspace;
 use crate::design::{color, Badge, Button, ButtonSize, Card, Pointer, Separator};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::theme;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -68,7 +68,7 @@ fn card_line(line: &'static str) -> Option<&'static str> {
 /// asset bundle, so an empty read is not cached.
 pub fn all() -> &'static [Release] {
     static READ: [std::sync::OnceLock<Vec<Release>>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    let zh = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
+    let zh = matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw);
     let slot = &READ[zh as usize];
     if let Some(cached) = slot.get() { return cached }
     let mut out: Vec<Release> = crate::assets::all()
@@ -124,7 +124,7 @@ fn next_shown(shown: usize, total: usize) -> usize {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Shape { open: bool, lang: crate::settings::Lang, size: f32, width: f32 }
+struct Shape { open: bool, lang: crate::l10n::Lang, size: f32, width: f32 }
 
 #[derive(Clone, Copy)]
 struct Placed { shape: Shape, top: f32, height: f32 }
@@ -136,7 +136,7 @@ const OVERDRAW: f32 = 800.;
 /// A stand-in (the block not built, its last height kept) checks it still may be: at another width
 /// its height is stale, and moved into the view (what's above it changed) it would show as a gap.
 /// Either way it's forgotten and the page drawn again, building the block.
-fn place(version: &'static str, open: bool, lang: crate::settings::Lang, size: f32, stand_in: bool, handle: &ScrollHandle) -> impl IntoElement {
+fn place(version: &'static str, open: bool, lang: crate::l10n::Lang, size: f32, stand_in: bool, handle: &ScrollHandle) -> impl IntoElement {
     let handle = handle.clone();
     canvas(move |b, window, _| {
         let (area, offset) = (handle.bounds(), f32::from(handle.offset().y));
@@ -205,7 +205,7 @@ impl Workspace {
         // Only the releases in and near the view are built; the rest stand as their last measured
         // height (the page redraws every frame it scrolls, and laying out every version's notes made
         // it stutter). One not measured yet, or whose shape changed, is built and measured.
-        let lang = crate::settings::lang();
+        let lang = crate::l10n::lang();
         let scroll = &self.settings_scroll;
         let (from, to) = { let top = -f32::from(scroll.offset().y); (top - OVERDRAW, top + f32::from(scroll.bounds().size.height) + OVERDRAW) };
         for (i, r) in releases[..n].iter().enumerate() {

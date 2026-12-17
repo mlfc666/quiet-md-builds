@@ -9,7 +9,7 @@ use super::core::{Pos, Selection};
 use super::view::{Editor, EditorEvent};
 use crate::design::{self, color, geo};
 use crate::model::{BlockId, RichText};
-use crate::settings::tr;
+use crate::l10n::tr;
 use fdl_core::editor::vim::{FlashKeyResult, Operator, PendingPrefix, VimKey, VimMode, VimViewCmd};
 use gpui::*;
 use std::ops::Range;
@@ -27,7 +27,7 @@ pub fn bind_keys(cx: &mut App) { cx.bind_keys([KeyBinding::new("cmd-shift-j", To
 impl crate::app::Workspace {
     /// ⌘⇧J: flips 设置's Vim 编辑模式 (preferences.json) and says what it did.
     pub fn toggle_vim(&mut self, cx: &mut Context<Self>) {
-        let on = !crate::settings::vim();
+        let on = !crate::prefs::vim();
         self.set_pref(|p| p.vim = on, cx);
         self.show_toast(if on { tr("Vim 编辑模式已打开", "Vim mode on") } else { tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
     }
@@ -47,14 +47,14 @@ fn sticky_goal(goal: Option<Pixels>, vertical: bool, moved: bool, dollar: bool) 
 }
 
 impl Editor {
-    pub fn vim_enabled(&self) -> bool { crate::settings::vim() && !self.read_only }
+    pub fn vim_enabled(&self) -> bool { crate::prefs::vim() && !self.read_only }
 
     /// The platform input handler is registered (typing reaches `replace_text_in_range`): off Vim,
     /// or in Insert. Elsewhere letters are commands and arrive as key-downs.
     pub(super) fn vim_accepts_text(&self) -> bool { !self.vim_enabled() || (self.vim.mode == VimMode::Insert && !self.vim.flash.active) }
 
     /// 自动切换输入法: outside Insert the system input method steps aside.
-    pub(super) fn vim_wants_ime_off(&self) -> bool { self.vim_enabled() && crate::settings::vim_ime() && !self.vim_accepts_text() && !self.vim_overlay_busy() }
+    pub(super) fn vim_wants_ime_off(&self) -> bool { self.vim_enabled() && crate::prefs::vim_ime() && !self.vim_accepts_text() && !self.vim_overlay_busy() }
 
     pub(super) fn vim_block_caret(&self) -> bool { self.vim_enabled() && (self.vim.mode != VimMode::Insert || self.vim.flash.active) }
 
@@ -168,7 +168,7 @@ impl Editor {
             VimViewCmd::JumpHistory { forward } => window.dispatch_action(if forward { Box::new(crate::nav_history::GoForward) } else { Box::new(crate::nav_history::GoBack) }, cx),
             VimViewCmd::OpenBufferSwitcher => cx.emit(EditorEvent::Search(String::new())),
             VimViewCmd::ToggleCatalogue => { let on = !self.cat_pinned; self.set_cat_pinned(on, cx); }
-            VimViewCmd::ToggleSidebar => window.dispatch_action(Box::new(crate::app::ToggleSidebar), cx),
+            VimViewCmd::ToggleSidebar => window.dispatch_action(Box::new(crate::shell::ToggleSidebar), cx),
             VimViewCmd::ToggleShortcuts => window.dispatch_action(Box::new(crate::modes::ToggleShortcuts), cx),
         }
         true

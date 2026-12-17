@@ -46,7 +46,7 @@ quiet set DOC#REF --text '…' | --done  change one block
 quiet replace-text DOC FIND WITH       every hit of a text, as it reads (bold, links… keep their style)
 quiet run script.js                    a JavaScript script against `lib`: many steps, one transaction
 quiet folders add PATH                 put a folder in the app's sidebar (where it is); folders remove NAME
-quiet open DOC#REF                     show the user a document in the app, at that block
+quiet open DOC#REF                     show the user a document in the app, at that block, without taking the keyboard
 quiet window front                     bring Quiet forward (or start it); also size 1280x800, center, fullscreen, status
 quiet render DOC[#REF] --png           draw it into a PNG as Quiet shows it, and look at the picture (--section, --theme dark)
 ```
@@ -120,7 +120,9 @@ history, imports) read `references/guide.md` next to this file, or run
   read the PNG it prints: text output can't show a broken diagram.
 - **`quiet window` needs Quiet running**, but for `front`, which starts it:
   the others fail with `not_running`. Arrange the window only when the user
-  asks; `quiet open` already brings the page forward.
+  asks. `quiet open` shows the page in Quiet's window without bringing it
+  forward or taking the keyboard (the user may be typing elsewhere); add
+  `--focus` only when the user asks to switch to Quiet.
 
 ## Working in someone's library
 

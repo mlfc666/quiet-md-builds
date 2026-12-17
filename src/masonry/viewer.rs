@@ -220,7 +220,7 @@ impl Workspace {
         let white = gpui::white();
         let chrome = (if v.closing { e } else { (e - 0.4) / 0.6 }).clamp(0., 1.);
         let close = div().id("masonry-view-close").absolute()
-            .top(px(if cfg!(any(target_os = "windows", target_os = "linux")) { crate::app::HEADER_H + 12. } else { 20. })).right(px(20.)).size(px(40.)).rounded_full()
+            .top(px(if cfg!(any(target_os = "windows", target_os = "linux")) { crate::design::HEADER_H + 12. } else { 20. })).right(px(20.)).size(px(40.)).rounded_full()
             .bg(theme::rgbaf(0x14, 0x15, 0x17, 0.6)).hover(|s| s.bg(theme::rgbaf(0x30, 0x33, 0x35, 0.75))).border_1().border_color(theme::rgbaf(255, 255, 255, 0.1))
             .flex().items_center().justify_center().cursor_pointer().opacity(chrome).child(icon("x", 20., white))
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| { cx.stop_propagation(); w.close_picture(window, cx); }));
@@ -240,15 +240,15 @@ impl Workspace {
         let pill = div().id("masonry-view-pill").h(px(44.)).px(px(10.)).rounded(px(12.)).bg(theme::rgbaf(0x14, 0x15, 0x17, 0.78)).border_1().border_color(theme::rgbaf(255, 255, 255, 0.1))
             .shadow(crate::design::shadow::popover()).flex().items_center().font_family(theme::ui_family())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(tool("mv-prev", "chevron-left", crate::settings::text("上一张"), ix > 0, |w, window, cx| w.picture_go(-1, window, cx)))
+            .child(tool("mv-prev", "chevron-left", crate::l10n::text("上一张"), ix > 0, |w, window, cx| w.picture_go(-1, window, cx)))
             .child(label(format!("{}/{}", ix + 1, n), 0.))
-            .child(tool("mv-next", "chevron-right", crate::settings::text("下一张"), ix + 1 < n, |w, window, cx| w.picture_go(1, window, cx)))
+            .child(tool("mv-next", "chevron-right", crate::l10n::text("下一张"), ix + 1 < n, |w, window, cx| w.picture_go(1, window, cx)))
             .child(sep())
-            .child(tool("mv-out", "zoom-out", crate::settings::text("缩小"), v.zoom > 1.001, |w, _, cx| w.picture_zoom(1. / 1.25, cx)))
+            .child(tool("mv-out", "zoom-out", crate::l10n::text("缩小"), v.zoom > 1.001, |w, _, cx| w.picture_zoom(1. / 1.25, cx)))
             .child(label(format!("{}%", (fit(cur, vw, vh).0 * v.zoom * 100.).round() as i32), 44.))
-            .child(tool("mv-in", "zoom-in", crate::settings::text("放大"), v.zoom < 8. - 1e-3, |w, _, cx| w.picture_zoom(1.25, cx)))
-            .child(if v.zoom > 1.01 { tool("mv-size", "fit-page", crate::settings::text("适应页面"), true, |w, window, cx| w.picture_toggle(window, cx)) }
-                else { tool("mv-size", "one-to-one", crate::settings::text("原始尺寸"), true, |w, window, cx| w.picture_toggle(window, cx)) })
+            .child(tool("mv-in", "zoom-in", crate::l10n::text("放大"), v.zoom < 8. - 1e-3, |w, _, cx| w.picture_zoom(1.25, cx)))
+            .child(if v.zoom > 1.01 { tool("mv-size", "fit-page", crate::l10n::text("适应页面"), true, |w, window, cx| w.picture_toggle(window, cx)) }
+                else { tool("mv-size", "one-to-one", crate::l10n::text("原始尺寸"), true, |w, window, cx| w.picture_toggle(window, cx)) })
             .child(sep())
             .child(div().id("mv-reveal").size(px(28.)).mx(px(4.)).rounded(px(ROW_RADIUS)).flex().items_center().justify_center().tip_above(crate::local_folders::show_in_files(), None)
                 .child(icon("folder", 18., white)).cursor_pointer().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16)))

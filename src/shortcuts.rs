@@ -1,7 +1,7 @@
 use gpui::*;
 use gpui::prelude::FluentBuilder;
 use std::collections::BTreeMap;
-use crate::{app::Workspace, settings::tr, theme::Theme};
+use crate::{app::Workspace, l10n::tr, theme::Theme};
 
 pub struct Shortcuts { base: Vec<KeyBinding>, custom: BTreeMap<String, String> }
 impl Global for Shortcuts {}
@@ -50,8 +50,8 @@ pub fn init(cx: &mut App) {
     let base = if mac() || again { base } else { base.into_iter().filter_map(pc_binding).collect() };
     let mut custom = fdl_core::vfs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // Older builds' 快速新建笔记 switch, left off: its key cleared instead, once.
-    let mut p = crate::settings::prefs();
-    if migrate_quick_switch(&mut custom, p.quick_hotkey) && write(&custom).is_ok() { p.quick_hotkey = true; let _ = crate::settings::save(&p); }
+    let mut p = crate::prefs::prefs();
+    if migrate_quick_switch(&mut custom, p.quick_hotkey) && write(&custom).is_ok() { p.quick_hotkey = true; let _ = crate::prefs::save(&p); }
     let custom = yield_to_custom(&base, custom);
     cx.set_global(Shortcuts { base, custom });
     rebuild(cx);
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(keys(KeyBinding::new("alt-left", GoBack, None)), ["alt-left"]);
         assert_eq!(keys(KeyBinding::new("alt-right", GoForward, None)), ["alt-right"]);
         assert_eq!(keys(KeyBinding::new("alt-up", crate::nav_history::GoUp, None)), ["alt-up"]);
-        assert_eq!(keys(KeyBinding::new("cmd-alt-b", crate::app::ToggleSidebar, None)), ["ctrl-alt-b"]);
+        assert_eq!(keys(KeyBinding::new("cmd-alt-b", crate::shell::ToggleSidebar, None)), ["ctrl-alt-b"]);
         for words in [KeyBinding::new("alt-left", crate::editor::keymap::WordLeft, Some("Editor")), KeyBinding::new("alt-right", crate::input::WordRight, Some("TextField"))] {
             assert_ne!(pc_binding(words).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["alt-left"]);
         }

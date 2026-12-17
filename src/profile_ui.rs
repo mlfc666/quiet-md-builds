@@ -3,7 +3,7 @@
 
 use crate::app::Workspace;
 use crate::design::{color, Avatar, Button, ButtonSize, Dialog};
-use crate::settings::{row, tr};
+use crate::settings::row; use crate::l10n::tr;
 use gpui::*;
 use std::cell::Cell;
 use std::path::PathBuf;

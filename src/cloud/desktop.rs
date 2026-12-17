@@ -30,7 +30,7 @@ pub fn init(cx: &mut App) {
     // off the main thread now so the first request needn't wait; each request asks for it (`remote::proxy`).
     #[cfg(not(target_os = "ios"))]
     {
-        fdl_core::remote::proxy::set_override(Some(crate::settings::prefs().sync_proxy.clone()));
+        fdl_core::remote::proxy::set_override(Some(crate::prefs::prefs().sync_proxy.clone()));
         cx.background_spawn(async { fdl_core::remote::proxy::route() }).detach();
     }
     cx.spawn(async move |cx| {
@@ -886,7 +886,7 @@ pub fn download_export(id: &str, cx: &mut App) {
     let id = id.to_string();
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-export-link", move |api| {
         let x = api.export(&id)?;
-        Ok(Some(Event::ExportLink(x.url.ok_or_else(|| crate::settings::tr("这份导出已经过期，请重新导出。", "This export has expired; make a new one.").to_string()))))
+        Ok(Some(Event::ExportLink(x.url.ok_or_else(|| crate::l10n::tr("这份导出已经过期，请重新导出。", "This export has expired; make a new one.").to_string()))))
     });
 }
 
@@ -1139,7 +1139,7 @@ pub fn connect(text: &str, cx: &mut App) {
             let cloudflare = !super::sync_first() && Home::for_base(&base).cloudflare_token().is_some();
             return setup(Some(Setup::Address { base, cloudflare }), cx);
         }
-        let message = if super::sync_first() { crate::settings::tr("剪贴板里没有服务器的连接链接。在已经连上的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码；或者在那里点「复制链接」，再回来点「使用自己的服务器」。", "There’s no server connection link on the clipboard. On a computer that’s connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera; or choose Copy Link there, then come back and tap Use Your Own Server.") } else { super::ui::own::not_a_link() };
+        let message = if super::sync_first() { crate::l10n::tr("剪贴板里没有服务器的连接链接。在已经连上的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码；或者在那里点「复制链接」，再回来点「使用自己的服务器」。", "There’s no server connection link on the clipboard. On a computer that’s connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera; or choose Copy Link there, then come back and tap Use Your Own Server.") } else { super::ui::own::not_a_link() };
         return setup(Some(Setup::Failed { message: message.into() }), cx);
     };
     let Some(rt) = the(cx) else { return };
@@ -1155,7 +1155,7 @@ pub fn connect(text: &str, cx: &mut App) {
 
 fn connect_error(e: &Error, base: &str) -> String {
     match e {
-        Error::Auth(_) => crate::settings::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
+        Error::Auth(_) => crate::l10n::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
         Error::Offline(m) => super::ui::page::own_unreachable_text(&super::ui::own::host(base), m, !cfg!(target_os = "ios")),
         e => e.to_string(),
     }
@@ -1210,8 +1210,8 @@ pub fn recover(token: Option<&str>, base: &str, cx: &mut App) {
 
 fn recover_error(e: &Error) -> String {
     match e {
-        Error::Auth(_) => crate::settings::tr("Cloudflare 没有接受这个令牌。点「重新打开 Cloudflare」再做一个。", "Cloudflare didn’t accept that token. Choose Open Cloudflare Again and make another.").into(),
-        Error::NotFound(_) => crate::settings::tr("在这个令牌能访问的 Cloudflare 账号里，没找到这个地址的服务器。登录部署这台服务器的那个 Cloudflare 账号，再做一个令牌。", "No server at this address in the Cloudflare account this token reaches. Sign in to the Cloudflare account you deployed it with, and make another token.").into(),
+        Error::Auth(_) => crate::l10n::tr("Cloudflare 没有接受这个令牌。点「重新打开 Cloudflare」再做一个。", "Cloudflare didn’t accept that token. Choose Open Cloudflare Again and make another.").into(),
+        Error::NotFound(_) => crate::l10n::tr("在这个令牌能访问的 Cloudflare 账号里，没找到这个地址的服务器。登录部署这台服务器的那个 Cloudflare 账号，再做一个令牌。", "No server at this address in the Cloudflare account this token reaches. Sign in to the Cloudflare account you deployed it with, and make another token.").into(),
         e => e.to_string(),
     }
 }
@@ -1243,7 +1243,7 @@ pub fn upgrade_server(cx: &mut App) {
     use fdl_core::remote::cloud::deploy;
     let Some(rt) = the(cx) else { return };
     let home = rt.home.clone();
-    let Some(token) = home.cloudflare_token() else { return toast(cx, crate::design::ToastTone::Error, crate::settings::tr("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "This computer has no Cloudflare token saved. Upgrade from the computer that deployed it, or with quiet sync upgrade-server.").into()) };
+    let Some(token) = home.cloudflare_token() else { return toast(cx, crate::design::ToastTone::Error, crate::l10n::tr("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "This computer has no Cloudflare token saved. Upgrade from the computer that deployed it, or with quiet sync upgrade-server.").into()) };
     let Some(name) = deploy::worker_name(&home.base).or_else(|| home.load().worker.clone()) else { return };
     let (http, own, tx) = (rt.http_to(deploy::API), rt.http.clone(), rt.events.clone());
     runtime::background("cloud-upgrade", move || {

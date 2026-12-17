@@ -10,8 +10,10 @@ pub mod app_url;
 pub mod asset_users;
 pub mod block_ref;
 pub mod board;
+pub mod board_model;
 pub mod changes;
 pub mod clip_html;
+pub mod comment_sidecar;
 pub mod comments;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod control;
@@ -25,7 +27,6 @@ pub mod editor;
 pub mod emoji;
 pub mod file_ids;
 pub mod file_diff;
-pub mod find;
 #[cfg(not(target_family = "wasm"))]
 pub mod git_export;
 #[cfg(not(target_family = "wasm"))]
@@ -43,6 +44,7 @@ pub mod merge_file;
 #[cfg(not(target_family = "wasm"))]
 pub mod mirror;
 pub mod objects;
+pub mod order_key;
 pub mod model;
 pub mod natural;
 pub mod palette;
@@ -61,6 +63,7 @@ pub mod spell;
 pub mod store;
 pub mod sync_base;
 pub mod table;
+pub mod table_model;
 pub mod template;
 pub mod time;
 pub mod versions;

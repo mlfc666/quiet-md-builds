@@ -32,7 +32,7 @@ static PICKED: std::sync::Mutex<(Vec<Cmd>, Option<std::task::Waker>)> = std::syn
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// Closing the last window leaves Quiet running here (the icon is up and the switch on).
-pub fn keeps_running() -> bool { SHOWN.load(Ordering::Acquire) && crate::settings::prefs().close_to_tray }
+pub fn keeps_running() -> bool { SHOWN.load(Ordering::Acquire) && crate::prefs::prefs().close_to_tray }
 
 fn send(cmd: Cmd) {
     let Ok(mut p) = PICKED.lock() else { return };
@@ -61,7 +61,7 @@ pub fn init(cx: &mut App) {
 /// The icon follows 设置 › 通用's switch.
 pub fn sync() {
     if !SUPPORTED || crate::devtools::scripted() { return }
-    let want = crate::settings::prefs().close_to_tray;
+    let want = crate::prefs::prefs().close_to_tray;
     if want && !SHOWN.load(Ordering::Acquire) {
         let up = imp::add();
         crate::logging::write(if up { "tray: icon up" } else { "tray: no system tray; closing the last window quits" });
@@ -80,11 +80,11 @@ pub fn update_ready(ready: bool) {
 
 /// The last window closed and Quiet stays: the first time, a notice says where it went.
 pub fn left_running(cx: &mut App) {
-    let mut p = crate::settings::prefs();
+    let mut p = crate::prefs::prefs();
     if p.tray_hinted { return }
     p.tray_hinted = true;
-    if let Err(e) = crate::settings::save(&p) { crate::logging::write(&format!("tray: {e}")) }
-    use crate::settings::tr;
+    if let Err(e) = crate::prefs::save(&p) { crate::logging::write(&format!("tray: {e}")) }
+    use crate::l10n::tr;
     notify(tr("Quiet 仍在后台运行", "Quiet is still running"), tr("可在系统托盘中找到。", "You can find it in the system tray."), cx);
 }
 
@@ -120,7 +120,7 @@ fn handle(cmd: Cmd, cx: &mut App) {
 
 /// The menu's items, in order: (command, label). 重启以更新 only while a package waits.
 fn items() -> Vec<(Cmd, &'static str)> {
-    use crate::settings::tr;
+    use crate::l10n::tr;
     let mut v = vec![(Cmd::Open, tr("打开 Quiet", "Open Quiet")), (Cmd::NewDoc, tr("新建文档", "New Document"))];
     if UPDATE.load(Ordering::Acquire) { v.push((Cmd::Update, tr("重启以更新", "Restart to Update"))) }
     v.push((Cmd::Quit, tr("退出 Quiet", "Quit Quiet")));

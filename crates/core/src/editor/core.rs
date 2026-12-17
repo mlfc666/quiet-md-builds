@@ -391,7 +391,7 @@ fn doc_bytes(doc: &Document) -> usize {
         // A board is shared between snapshots until it changes; counted once
         // per snapshot all the same (a rough budget).
         if let BlockKind::Board(bd) = &b.kind {
-            n += bd.elements.len() * std::mem::size_of::<crate::board::types::Element>();
+            n += bd.elements.len() * std::mem::size_of::<crate::board_model::types::Element>();
         }
     });
     n
@@ -404,8 +404,6 @@ impl Snapshot {
     }
 }
 
-/// The object replacement character standing for an equation.
-pub const EQUATION: &str = "\u{fffc}";
 
 /// A plain paragraph's first-line indent: two full-width spaces kept as body
 /// text, so Markdown, reading mode and export all show the same thing.
@@ -1565,7 +1563,7 @@ impl Core {
     /// changes), as one undo step. False when nothing changed.
     /// `join`: the open board saving as it's edited — every change after
     /// the session's first joins its undo step.
-    pub fn set_board(&mut self, id: BlockId, bd: crate::whiteboard::Board, join: bool) -> bool {
+    pub fn set_board(&mut self, id: BlockId, bd: crate::board_model::Board, join: bool) -> bool {
         if !matches!(self.kind_of(id), Some(BlockKind::Board(b)) if **b != bd) {
             return false;
         }
@@ -1584,7 +1582,7 @@ impl Core {
     }
 
     /// 数据表: which table and view block `id` shows, and its height. False when nothing changed.
-    pub fn set_table_ref(&mut self, id: BlockId, t: crate::table::TableRef) -> bool {
+    pub fn set_table_ref(&mut self, id: BlockId, t: crate::table_model::TableRef) -> bool {
         if !matches!(self.kind_of(id), Some(BlockKind::DataTable(old)) if *old != t) { return false; }
         self.checkpoint(EditKind::Other);
         self.break_coalescing();

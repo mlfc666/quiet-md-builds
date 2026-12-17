@@ -188,7 +188,7 @@ impl Workspace {
         if !files_take_undo(self.rename.is_some() || self.search_open || self.move_dlg.is_some(), doc_keys) { return (None, None) }
         let name = |r: &Record, redo: bool| {
             // one page or folder: its title too
-            let title = match &r.entries[..] { [(a, b)] => b.as_ref().or(a.as_ref()).map(|e| crate::settings::display_title(&e.title)), _ => None };
+            let title = match &r.entries[..] { [(a, b)] => b.as_ref().or(a.as_ref()).map(|e| crate::l10n::display_title(&e.title)), _ => None };
             match (title, redo) {
                 (Some(t), false) => crate::localized_format!("撤销{}「{}」", "Undo {} “{}”", r.label, t),
                 (Some(t), true) => crate::localized_format!("重做{}「{}」", "Redo {} “{}”", r.label, t),
@@ -232,7 +232,7 @@ impl Workspace {
             if redo { self.file_history.redo.pop(); self.file_history.undo.push(record.clone()); }
             else { self.file_history.undo.pop(); self.file_history.redo.push(record.clone()); }
             match done {
-                Ok(()) => self.show_toast(&format!("{}{}", if redo { crate::settings::tr("已重做：", "Redone: ") } else { crate::settings::tr("已撤销：", "Undone: ") }, record.label), cx),
+                Ok(()) => self.show_toast(&format!("{}{}", if redo { crate::l10n::tr("已重做：", "Redone: ") } else { crate::l10n::tr("已撤销：", "Undone: ") }, record.label), cx),
                 Err(e) => { self.file_history.requests.clear(); self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx); }
             }
             self.sort();
@@ -243,7 +243,7 @@ impl Workspace {
         for c in &record.changes {
             let content = c.before.is_none() || c.after.is_none() || c.before.as_ref().zip(c.after.as_ref()).is_some_and(|(a,b)| a.title != b.title);
             if content && !self.document_peers(&c.id, window, cx).is_empty() {
-                self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("请先关闭正在编辑这些文档的其他窗口", "Close other windows editing these documents first"), cx);
+                self.show_toast_kind(crate::ui::ToastKind::Error, crate::l10n::tr("请先关闭正在编辑这些文档的其他窗口", "Close other windows editing these documents first"), cx);
                 self.file_history.requests.clear(); return;
             }
         }
@@ -327,7 +327,7 @@ impl Workspace {
                         w.trash = w.store.list_trash();
                         w.batch = None; w.row_menu = None;
                         w.sync_sub_pages(cx);
-                        w.show_toast(&format!("{}{}", if redo { crate::settings::tr("已重做：", "Redone: ") } else { crate::settings::tr("已撤销：", "Undone: ") }, record.label), cx);
+                        w.show_toast(&format!("{}{}", if redo { crate::l10n::tr("已重做：", "Redone: ") } else { crate::l10n::tr("已撤销：", "Undone: ") }, record.label), cx);
                     }
                     Err(e) => {
                         w.entries.set(if entries.is_empty() && !previous.is_empty() { previous } else { entries });

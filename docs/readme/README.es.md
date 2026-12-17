@@ -1,8 +1,9 @@
 <h1 align="center">Quiet</h1>
 
 <p align="center">
-  <b>Notas rápidas y tranquilas que viven en tu ordenador.</b><br>
-  Una app de notas nativa hecha con Rust + GPUI: carpetas de verdad, Markdown que se formatea solo y una pizarra dentro de tus notas. Gratis y de código abierto.
+  <b>Quiet: notas locales bonitas, ligeras y de alto rendimiento, hechas en Rust.</b><br>
+  <b>Hecha para que personas y agentes trabajen juntos.</b><br>
+  Tus notas son archivos normales en tu propio ordenador. Nativa, hecha con Rust + GPUI; sincroniza con Quiet o con un servidor propio, y los agentes de IA leen y escriben tus notas con el comando <code>quiet</code>. Gratis y de código abierto.
 </p>
 
 <p align="center">
@@ -47,7 +48,7 @@
 
 ## Por qué Quiet
 
-**📁 Tus notas son archivos, sin más.** Sin cuenta, sin nube y, por defecto, nada sale a la red (salvo la comprobación opcional de actualizaciones, los recuentos de uso anónimos que la app y la herramienta de línea de comandos `quiet` envían una vez al día —solo recuentos, como cuántas veces se abrió la app, enviados con la versión, el sistema operativo, la arquitectura de CPU y un id aleatorio; mientras no lo cambies, están activados o no según Buscar actualizaciones automáticamente; se desactivan en Ajustes › Red y privacidad › Estadísticas de uso anónimas—, un informe de fallo la próxima vez que Quiet se abre tras cerrarse por un error —solo dónde falló, la versión y el sistema, nunca tus documentos; se desactiva en Ajustes › Red y privacidad › Enviar informes de fallos— y las fuentes que tú provocas: la manuscrita para chino, japonés y coreano la primera vez que una pizarra la necesita, y una fuente de documento descargable cuando la eliges). Cada carpeta de la barra lateral es una carpeta real de tu disco, y cada nota es un archivo con el nombre de su título: `.md` para Markdown y `.xml` para documentos enriquecidos. Sincronízalas con iCloud, Git o lo que prefieras. Si algún día dejas Quiet, tus archivos siguen exactamente donde estaban.
+**📁 Tus notas son archivos, sin más.** No necesitas cuenta: si no activas la sincronización, por defecto nada sale a la red (salvo la comprobación opcional de actualizaciones, los recuentos de uso anónimos que la app y la herramienta de línea de comandos `quiet` envían una vez al día —solo recuentos, como cuántas veces se abrió la app, enviados con la versión, el sistema operativo, la arquitectura de CPU y un id aleatorio; se desactivan en Ajustes › Red y privacidad › Estadísticas de uso anónimas—, un informe de fallo la próxima vez que Quiet se abre tras cerrarse por un error —solo dónde falló, la versión y el sistema, nunca tus documentos; se desactiva en Ajustes › Red y privacidad › Enviar informes de fallos— y las fuentes que tú provocas: la manuscrita para chino, japonés y coreano la primera vez que una pizarra la necesita, y una fuente de documento descargable cuando la eliges). Cada carpeta de la barra lateral es una carpeta real de tu disco, y cada nota es un archivo con el nombre de su título: `.md` para Markdown y `.xml` para documentos enriquecidos. Sincronízalas con iCloud, Git o lo que prefieras. Si algún día dejas Quiet, tus archivos siguen exactamente donde estaban.
 
 **⚡ Nativa, y rápida.** Toda la interfaz la dibujan en la GPU Rust y [GPUI](https://www.gpui.rs/). Sin Electron, sin WebView. En una nota de un millón de caracteres, escribir cuesta unos 5 ms por fotograma, y una pantalla de 120 Hz da 8,3.
 
@@ -132,6 +133,7 @@ Importar desde otra app… (en el menú Archivo) busca en el ordenador tus bibli
 - **Windows portable**: descomprime el ZIP y ejecútala, sin instalar nada. Los ajustes, los registros, las cachés y tu sesión de sincronización se guardan en una carpeta `data` junto al programa, así que puedes llevar la carpeta entera en un USB o a otro ordenador (tu sesión va con ella: ciérrala antes de dársela a otra persona); tu biblioteca sigue en la carpeta que elegiste. No se actualiza sola: descomprime un ZIP más reciente encima.
 - **Linux** (experimental): `chmod +x quiet-md-*.AppImage` y ejecútala; sin FUSE, añade `--appimage-extract-and-run`. La AppImage admite actualizaciones desde la app a partir de la 0.1.10; las versiones de Linux anteriores necesitan una instalación manual una sola vez. Por ahora solo se ha probado a mano en Omarchy con Wayland; consulta las [notas para Linux](../../CONTRIBUTING.md#linux-experimental).
 - **Linux .deb** (Debian, Ubuntu): `sudo apt install ./quiet-md_*_amd64.deb`; incluye la herramienta de línea de comandos `quiet`. El .deb no se actualiza desde la app: instala un .deb más reciente encima, o usa la AppImage para las actualizaciones desde la app.
+- **Arch Linux**: descarga `quiet-md-bin-*-x86_64.pkg.tar.zst` de la [última versión](https://github.com/s1dashu/quiet-md/releases/latest) y ejecuta `sudo pacman -U ./quiet-md-bin-*-x86_64.pkg.tar.zst`; incluye la herramienta de línea de comandos `quiet`. No se actualiza desde la app: instala el paquete de la siguiente versión de la misma forma. El `quiet-md-bin` del AUR está desactualizado hasta que podamos hacernos cargo de él (el registro en el AUR está en pausa).
 
 También puedes descargarla desde [quiet.md](https://quiet.md/?lang=en). Todas las versiones y sus sumas SHA-256 están en [GitHub Releases](https://github.com/s1dashu/quiet-md/releases).
 

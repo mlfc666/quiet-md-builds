@@ -9,9 +9,9 @@
 //! Only `theme::compact` panes come here; every other window draws folder
 //! pages as before (`folders.rs`, `folder_page.rs`).
 
-use crate::app::{RowMenu, Workspace};
+use crate::app::Workspace; use crate::shell::RowMenu;
 use crate::design::{MenuItem, MenuSeparator, color};
-use crate::settings::{display_title, tr};
+use crate::l10n::{display_title, tr};
 use crate::store::Entry;
 use crate::theme::{self, Theme};
 use crate::ui::{icon, list_line, ui_text};
@@ -706,22 +706,22 @@ impl Workspace {
             cx.listener(move |w: &mut Workspace, _: &ClickEvent, window, cx| { w.phone.held = None; f(w, &id, window, cx); cx.notify(); })
         };
         let mut rows: Vec<AnyElement> = vec![];
-        rows.push(item("ph-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::settings::text("从“置顶”移除") } else { crate::settings::text("添加到“置顶”") })
+        rows.push(item("ph-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::l10n::text("从“置顶”移除") } else { crate::l10n::text("添加到“置顶”") })
             .on_click(done(|w, id, _, cx| w.toggle_pin(id, cx), &doc)).into_any_element());
         rows.push(self.lock_row("ph-lock", &e.id, cx).into_any_element());
         rows.push(MenuSeparator::new().into_any_element());
         if !folder {
-            rows.push(item("ph-copy", "copy", crate::settings::text("创建副本")).on_click(done(|w, id, window, cx| w.duplicate_doc(id, window, cx), &doc)).into_any_element());
+            rows.push(item("ph-copy", "copy", crate::l10n::text("创建副本")).on_click(done(|w, id, window, cx| w.duplicate_doc(id, window, cx), &doc)).into_any_element());
         }
         if self.can_save_as_template(&e.id) {
-            rows.push(item("ph-template", "template", crate::settings::tr("存为模板", "Save as Template")).on_click(done(|w, id, _, cx| w.save_as_template(id, cx), &e.id)).into_any_element());
+            rows.push(item("ph-template", "template", crate::l10n::tr("存为模板", "Save as Template")).on_click(done(|w, id, _, cx| w.save_as_template(id, cx), &e.id)).into_any_element());
         }
-        rows.push(item("ph-move", "folder-input", crate::settings::text("移动到")).on_click(done(|w, id, window, cx| w.open_move(vec![id.to_string()], window, cx), &e.id)).into_any_element());
-        rows.push(item("ph-rename", "pen-line", crate::settings::text("重命名")).on_click(done(|w, id, window, cx| w.start_rename(id, window, cx), &e.id)).into_any_element());
+        rows.push(item("ph-move", "folder-input", crate::l10n::text("移动到")).on_click(done(|w, id, window, cx| w.open_move(vec![id.to_string()], window, cx), &e.id)).into_any_element());
+        rows.push(item("ph-rename", "pen-line", crate::l10n::text("重命名")).on_click(done(|w, id, window, cx| w.start_rename(id, window, cx), &e.id)).into_any_element());
         // 文件夹级排序, as a folder's row menu has it
-        if folder { rows.push(item("ph-sort", "sort-down", crate::settings::text("排序")).on_click(done(|w, id, _, cx| w.open_folder_sort(id, cx), &e.id)).into_any_element()); }
+        if folder { rows.push(item("ph-sort", "sort-down", crate::l10n::text("排序")).on_click(done(|w, id, _, cx| w.open_folder_sort(id, cx), &e.id)).into_any_element()); }
         rows.push(MenuSeparator::new().into_any_element());
-        rows.push(item("ph-del", "bin", crate::settings::text("删除")).destructive(true).on_click(done(|w, id, _, cx| w.ask_delete(id, cx), &e.id)).into_any_element());
+        rows.push(item("ph-del", "bin", crate::l10n::text("删除")).destructive(true).on_click(done(|w, id, _, cx| w.ask_delete(id, cx), &e.id)).into_any_element());
         let menu_h = rows.len() as f32 * crate::design::T.tool_h + 16.;
         let menu = div().id("phone-held-menu").w(px(250.)).py(px(6.)).px(px(6.)).rounded(px(14.)).bg(color::popover()).shadow(crate::design::shadow::popover()).occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(rows);
@@ -917,8 +917,8 @@ impl Workspace {
     /// A tap on the status bar: the list or the document goes back to its top.
     pub(crate) fn scroll_to_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.view {
-            crate::app::View::Doc => if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| { e.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) }); cx.notify(); }) },
-            crate::app::View::Folder if self.phone_pages(window) => {
+            crate::shell::View::Doc => if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| { e.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) }); cx.notify(); }) },
+            crate::shell::View::Folder if self.phone_pages(window) => {
                 let scroll = self.phone_scroll_handle();
                 let y = -f32::from(scroll.offset().y);
                 // To the large title; from there, on to the search field.

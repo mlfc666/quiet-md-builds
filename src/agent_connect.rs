@@ -6,7 +6,7 @@
 
 use crate::app::Workspace;
 use crate::design::{Badge, Button, color, geo};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::ui::ToastKind;
 use gpui::{prelude::FluentBuilder, *};
 // Only macOS installs the CLI from this page.

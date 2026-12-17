@@ -6,7 +6,7 @@
 
 use fdl_core::vfs::PathExt as _;
 use crate::app::Workspace;
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::ui::ToastKind;
 use gpui::*;
 use std::path::PathBuf;
@@ -65,7 +65,7 @@ impl Workspace {
         for p in &md {
             match self.store.open_local(p) {
                 Ok(id) => if !opened.contains(&id) { opened.push(id) },
-                Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),
+                Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::l10n::diagnostic(&e.to_string())), cx),
             }
         }
         self.entries.set(self.store.list());
@@ -89,14 +89,17 @@ impl Workspace {
                 let here = window.window_handle();
                 cx.defer(move |cx| show_opened(id, here, Landing::Tab, cx));
             }
-            Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),
+            Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::l10n::diagnostic(&e.to_string())), cx),
         }
         cx.notify();
     }
 
     /// A `quietmd://` link another program handed over (`quiet open`): what it names is
     /// shown here, or a toast says why not. Links only navigate (`fdl_core::app_url`).
-    pub(crate) fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) { self.open_link_in(url, crate::shell::OpenIn::Here, window, cx) }
+
+    /// `open_link`, the page it names where `how` says (a link in a note ⌘-clicked: a tab behind).
+    pub(crate) fn open_link_in(&mut self, url: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
         use fdl_core::app_url::Target;
         crate::logging::write(&format!("link {url}"));
         // The Home Screen's long-press menu (`home_shortcuts`), which no link can name.
@@ -122,7 +125,7 @@ impl Workspace {
             Ok(Target::Doc { doc, block, comment, element, .. }) => {
                 // By id, which is unique across the top-level folders (W14).
                 if !self.entries.iter().any(|e| e.id == doc && e.meta.folder.is_none()) { return missing(self, tr("找不到这篇文档：它可能已被移走或删除，或者所在的文件夹不在侧栏里", "Document not found: it may have been moved or deleted, or its folder isn't in the sidebar"), cx) }
-                if !self.try_open(&doc, window, cx) { return }
+                if !self.open_in(&doc, how, window, cx) { return }
                 // 评论's 复制链接: the thread picked in the pane, or 历史评论 opened on a solved one
                 if let Some(c) = comment {
                     let found = self.editor.clone().is_some_and(|ed| ed.update(cx, |e, cx| e.show_comment_link(&c, cx)));
@@ -151,9 +154,9 @@ impl Workspace {
                     Some(_) => return missing(self, tr("找不到这个文件夹：它可能已被移走或删除", "Folder not found: it may have been moved or deleted"), cx),
                     None => crate::shared_store::top_row(&top),
                 };
-                self.open_folder(&id, window, cx);
+                self.open_in(&id, how, window, cx);
             }
-            Ok(Target::Trash) => self.show_view(crate::app::View::Trash, cx),
+            Ok(Target::Trash) => self.show_view(crate::shell::View::Trash, cx),
             // A connection link (a QR code scanned): Settings › Sync asks before connecting.
             Ok(Target::Sync { connect }) => {
                 if let Some(link) = connect { crate::cloud::Cloud::offer(&link, cx) }
@@ -189,7 +192,7 @@ impl Workspace {
     /// `[[page]]`): a document of the library, or a Markdown file, opens
     /// here; any other file opens in its app, a folder in the system's file
     /// manager, and a file that would run a program asks first (`external_link`).
-    pub(crate) fn open_relative(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_relative(&mut self, url: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.current.as_deref().and_then(|id| self.store.file_path(id)) else { return };
         // A move may have just rewritten the link on disk.
         let url = &self.follow_moved_links(cx).and_then(|m| m.get(url).cloned()).unwrap_or_else(|| url.to_string());
@@ -209,13 +212,13 @@ impl Workspace {
                 (if name.is_empty() { source.clone() } else { dir.join(&name) }, crate::markdown::percent_decode(anchor))
             }
         };
-        self.open_local_path(&path, &anchor, window, cx);
+        self.open_local_path(&path, &anchor, how, window, cx);
     }
 
 }
 
 /// A `quietmd://` link (`fdl_core::app_url`), as the system hands it over.
-fn is_link(s: &str) -> bool { s.get(..fdl_core::app_url::SCHEME.len() + 3).is_some_and(|p| p.eq_ignore_ascii_case(&format!("{}://", fdl_core::app_url::SCHEME))) }
+pub(crate) fn is_link(s: &str) -> bool { s.get(..fdl_core::app_url::SCHEME.len() + 3).is_some_and(|p| p.eq_ignore_ascii_case(&format!("{}://", fdl_core::app_url::SCHEME))) }
 
 /// Opening it would run something (an app, a script, an installer): a link
 /// in a note someone sent must not do so unasked (`external_link`), and an
@@ -250,8 +253,11 @@ impl Incoming {
 
     fn push_args(&self, args: Vec<String>) {
         let (links, paths): (Vec<String>, Vec<String>) = args.into_iter().partition(|a| is_link(a) || a.starts_with("file://"));
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| (is_markdown_path(p) && p.fs_is_file()) || p.fs_is_dir()).collect();
+        let any = !paths.is_empty();
         self.push_urls(links);
-        self.0.borrow_mut().0.extend(paths.into_iter().map(PathBuf::from).filter(|p| (is_markdown_path(p) && p.fs_is_file()) || p.fs_is_dir()));
+        self.0.borrow_mut().0.extend(paths);
+        if any { BEHIND.set(false) }
     }
 
     /// What a copy running opens instead (`single_instance`): the files, by full paths (its
@@ -268,11 +274,16 @@ impl Incoming {
         let (links, files): (Vec<String>, Vec<String>) = urls.into_iter().partition(|u| is_link(u) || crate::home_shortcuts::is_shortcut(u));
         let paths = files.iter().filter_map(|u| u.strip_prefix("file://")).map(|p| PathBuf::from(crate::markdown::percent_decode(p.trim_end_matches('/'))));
         let mut q = self.0.borrow_mut();
-        q.0.extend(paths.filter(|p| is_markdown_path(p) || p.fs_is_dir()));
+        let paths: Vec<PathBuf> = paths.filter(|p| is_markdown_path(p) || p.fs_is_dir()).collect();
+        if !paths.is_empty() || !links.is_empty() { BEHIND.set(paths.is_empty() && links.iter().all(|l| fdl_core::app_url::background(l))); }
+        q.0.extend(paths);
         q.1.extend(links);
         drop(q);
         arrived();
     }
+
+    /// Everything waiting is a link that asks to stay behind (`fdl_core::app_url::background`).
+    fn behind(&self) -> bool { let q = self.0.borrow(); q.0.is_empty() && !q.1.is_empty() && q.1.iter().all(|l| fdl_core::app_url::background(l)) }
 
     /// Hand waiting files and links to the window in front (a main or a document window, not a
     /// quick note's), now and whenever more arrive, once it has listed its folders.
@@ -294,14 +305,17 @@ impl Incoming {
             if waiting {
                 cx.update(|cx| {
                     let target = front_window(cx);
+                    let behind = self.behind();
                     // No window at all (each closed, the app still running): the main window, which
-                    // takes them once it has listed its folders.
-                    let Some(target) = target else { cold.set(true); crate::open_main_window(crate::devtools::scripted(), None, cx); return };
+                    // takes them once it has listed its folders; behind the user's, for a link that asks so.
+                    let Some(target) = target else { cold.set(true); if behind { open_behind() } crate::open_main_window(crate::devtools::scripted(), None, cx); return };
                     let _ = target.update(cx, |w, window, cx| {
                         // Files and links wait for the folders to be listed: what they name may be in one,
                         // and the tabs the window had come back first (`open_start`), the files' beside them.
                         if w.starting() { cold.set(true); return }
-                        bring_forward(window, cx);
+                        // `quiet open` without --focus: shown where the window is, the keyboard left
+                        // where it is (the user may be typing in another app); the Dock or taskbar says so.
+                        if behind { nudge(window) } else { bring_forward(window, cx) }
                         let paths = std::mem::take(&mut self.0.borrow_mut().0);
                         // Quiet already running: each file a window of its own (browser-like, the user's
                         // call, 2026-12-15); the window just started for them (the app launched, or its
@@ -342,6 +356,46 @@ fn bring_forward(window: &mut Window, cx: &mut App) {
     window.activate_window();
 }
 
+thread_local! {
+    /// The latest files and links that came were only links asking to stay behind.
+    static BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The next main window opens without the keyboard (`open_behind`).
+    static OPEN_BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether what the system handed over last asked to stay behind: a launch for it does not
+/// activate the app (`main`), as macOS's `open -g` does not.
+pub(crate) fn came_behind() -> bool { BEHIND.get() }
+
+/// The next main window opens without taking the keyboard (a launch, or a window reopened, for a
+/// link that asks to stay behind).
+pub(crate) fn open_behind() { OPEN_BEHIND.set(true) }
+
+/// Whether the main window being opened is to stay behind; asked once per window.
+pub(crate) fn opening_behind() -> bool { OPEN_BEHIND.replace(false) }
+
+/// Something was shown in `window` without bringing it forward: the Dock icon bounces once
+/// (macOS, only while Quiet is not the app in front), the taskbar button flashes until the window
+/// is looked at (Windows). Linux: nothing, rather than ask for the keyboard.
+#[allow(unused_variables)]
+fn nudge(window: &Window) {
+    #[cfg(target_os = "macos")]
+    if !crate::devtools::scripted() { unsafe {
+        use objc::{class, msg_send, sel, sel_impl, runtime::Object};
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let _: isize = msg_send![app, requestUserAttention: 10isize]; // NSInformationalRequest
+    } }
+    #[cfg(windows)]
+    if !crate::devtools::scripted() {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY}};
+        let Ok(h) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::Win32(h) = h.as_raw() else { return };
+        let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: HWND(h.hwnd.get() as _), dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: 0, dwTimeout: 0 };
+        unsafe { let _ = FlashWindowEx(&info); }
+    }
+}
+
 /// Where a file opened goes when no tab shows it yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Landing {
@@ -370,8 +424,8 @@ fn show_opened(id: String, here: AnyWindowHandle, to: Landing, cx: &mut App) {
     }
     let Some(h) = here.downcast::<Workspace>() else { return };
     let _ = h.update(cx, |w, window, cx| match to {
-        Landing::Tab => { w.open_in_new_tab(&id, true, window, cx); bring_forward(window, cx); }
-        Landing::Here => { if w.try_open(&id, window, cx) { w.focus_page(window, cx); } bring_forward(window, cx); }
+        Landing::Tab => { w.open_in(&id, crate::shell::OpenIn::Tab, window, cx); bring_forward(window, cx); }
+        Landing::Here => { if w.open_in(&id, crate::shell::OpenIn::Here, window, cx) { w.focus_page(window, cx); } bring_forward(window, cx); }
         Landing::Window => cx.defer(move |cx| { let opener = main_opener(here, cx); crate::quick_note::open_document(Some(id), opener, cx) }),
     });
 }
@@ -411,6 +465,25 @@ fn next_arrival() -> impl std::future::Future<Output = ()> {
 
 #[cfg(test)]
 mod tests {
+    /// `quiet open` without --focus: links asking to stay behind are told apart, so neither a launch
+    /// for them nor their delivery activates the app (`came_behind`, `Incoming::behind`).
+    #[test]
+    fn links_asking_to_stay_behind_do_not_activate() {
+        let url = fdl_core::app_url::in_background("quietmd://open?doc=d");
+        let q = super::Incoming::default();
+        q.push_urls(vec![url.clone()]);
+        assert!(q.behind() && super::came_behind());
+        q.push_urls(vec!["quietmd://open?doc=e".into()]);
+        assert!(!q.behind() && !super::came_behind(), "a link without bg=1 comes forward");
+        let q = super::Incoming::default();
+        q.push_urls(vec![url]);
+        assert!(q.behind());
+        q.push_args(vec![std::env::temp_dir().to_string_lossy().into_owned()]);
+        assert!(!q.behind() && !super::came_behind(), "a folder opened from outside comes forward");
+        super::open_behind();
+        assert!(super::opening_behind() && !super::opening_behind(), "once per window");
+    }
+
     #[test]
     fn programs_only_show() {
         for p in ["a/报告.pdf", "幻灯片.PPTX", "页.html", "表.xlsx"] { assert!(!super::runs_program(std::path::Path::new(p)), "{p}"); }
@@ -421,7 +494,7 @@ mod tests {
     #[test]
     fn every_language_says_why_a_link_did_not_open() {
         const TEXTS: [&str; 5] = ["无法打开链接：{}", "找不到这篇文档：它可能已被移走或删除，或者所在的文件夹不在侧栏里", "已打开文档，但找不到那个块：文档可能已经改过", "找不到这个文件夹：它不在侧栏里", "找不到这个文件夹：它可能已被移走或删除"];
-        for l in crate::settings::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::settings::Lang::Zh | crate::settings::Lang::En)) {
+        for l in crate::l10n::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::l10n::Lang::Zh | crate::l10n::Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
         }
     }

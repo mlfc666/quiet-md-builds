@@ -6,7 +6,7 @@
 
 use crate::app::Workspace;
 use crate::design::{MenuItem, Toast};
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::store::{Locked, LockedBy};
 use crate::ui::{TipExt, ToastKind};
 use gpui::*;
@@ -40,7 +40,7 @@ impl Workspace {
     /// A 「…」 menu's row: 锁定, or 解锁. One locked through its folder shows 解锁 greyed, saying why.
     pub(crate) fn lock_row(&self, key: &'static str, id: &str, cx: &Context<Self>) -> MenuItem {
         let by = self.lock_of(id);
-        let row = MenuItem::new(key).icon(if by.is_some() { "lock-open" } else { "lock" }).label(crate::settings::label(if by.is_some() { tr("解锁", "Unlock") } else { tr("锁定", "Lock") }));
+        let row = MenuItem::new(key).icon(if by.is_some() { "lock-open" } else { "lock" }).label(crate::l10n::label(if by.is_some() { tr("解锁", "Unlock") } else { tr("锁定", "Lock") }));
         match by {
             Some(LockedBy::Own) | None => { let (id, on) = (id.to_string(), by.is_none()); row.on_click(cx.listener(move |w, _, window, cx| w.set_locked(&id, on, window, cx))) }
             Some(_) => row.disabled(true).description(tr("随所在的文件夹锁定", "Locked with its folder")),
@@ -62,7 +62,7 @@ impl Workspace {
                 crate::phone::haptic(crate::phone::Haptic::Selection);
                 self.show_toast(if on { tr("已锁定", "Locked") } else { tr("已解锁", "Unlocked") }, cx);
             }
-            Err(e) => self.show_toast_kind(ToastKind::Error, &message(&e).unwrap_or_else(|| crate::settings::diagnostic(&e.to_string())), cx),
+            Err(e) => self.show_toast_kind(ToastKind::Error, &message(&e).unwrap_or_else(|| crate::l10n::diagnostic(&e.to_string())), cx),
         }
         let _ = window;
         cx.notify();

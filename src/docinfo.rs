@@ -117,7 +117,7 @@ impl Workspace {
                     .justify_between()
                     .border_b_1()
                     .border_color(crate::design::color::border())
-                    .child(div().text_size(px(16.)).line_height(px(20.)).child(crate::settings::tr("文档信息", "Document information"))),
+                    .child(div().text_size(px(16.)).line_height(px(20.)).child(crate::l10n::tr("文档信息", "Document information"))),
             )
             .child(
                 div()
@@ -127,7 +127,7 @@ impl Workspace {
                     .when(!narrow, |d| d.child(
                         div().flex_none().w(px(224.)).h_full().pt(px(12.)).px(px(12.)).border_r_1().border_color(crate::design::color::border()).child(
                             // The one nav item, selected.
-                            crate::design::Button::ghost("doc-info-nav").sized(crate::design::ButtonSize::Sm).w_full().justify_start().icon("list").label(crate::settings::text("信息与数据")).selected(true),
+                            crate::design::Button::ghost("doc-info-nav").sized(crate::design::ButtonSize::Sm).w_full().justify_start().icon("list").label(crate::l10n::text("信息与数据")).selected(true),
                         ),
                     ))
                     .child(
@@ -139,25 +139,25 @@ impl Workspace {
                             .p(px(if narrow { 16. } else { 24. }))
                             .flex()
                             .flex_col()
-                            .child(section(crate::settings::text("概览")))
+                            .child(section(crate::l10n::text("概览")))
                             .child(grid(vec![
-                                tile(crate::settings::text("创建时间"), format_date(info.created), false),
-                                tile(crate::settings::text("最近修改"), format_relative(info.modified), false),
+                                tile(crate::l10n::text("创建时间"), format_date(info.created), false),
+                                tile(crate::l10n::text("最近修改"), format_relative(info.modified), false),
                             ]))
-                            .child(div().mt(px(24.)).child(section(crate::settings::text("文档统计"))))
+                            .child(div().mt(px(24.)).child(section(crate::l10n::text("文档统计"))))
                             .child(grid(vec![
-                                tile(crate::settings::text("总字数"), info.words.to_string(), true),
-                                tile(crate::settings::text("总字符数"), info.chars.to_string(), true),
-                                tile(crate::settings::text("大小"), format_size(info.size), true),
+                                tile(crate::l10n::text("总字数"), info.words.to_string(), true),
+                                tile(crate::l10n::text("总字符数"), info.chars.to_string(), true),
+                                tile(crate::l10n::text("大小"), format_size(info.size), true),
                             ]))
                             // 存储位置: the file itself, edited where it is — what 打开 means, and what 导入 copied into.
-                            .child(div().mt(px(24.)).child(section(crate::settings::tr("存储位置", "Location"))))
+                            .child(div().mt(px(24.)).child(section(crate::l10n::tr("存储位置", "Location"))))
                             .when_some(info.path.clone(), |d, path| d.child(div().mt(px(12.)).map(|d| if narrow { d.w_full() } else { d.w(px(568.)) }).px(px(16.)).py(px(10.)).rounded(px(crate::design::R)).bg(crate::design::color::muted())
                                 .flex().items_center().gap(px(12.))
                                 .child(div().flex_1().min_w_0().flex().flex_col()
                                     .child(div().text_size(px(13.)).line_height(px(20.)).text_color(crate::design::color::foreground()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::ui::tilde(&path)))
                                     .child(div().text_size(px(12.)).line_height(px(18.)).text_color(crate::design::color::muted_foreground())
-                                        .child(if info.local { crate::settings::tr("单独打开的文件：在原位置编辑，改动直接写回这个文件", "Opened on its own: edited where it is, changes go straight back to this file").to_string() }
+                                        .child(if info.local { crate::l10n::tr("单独打开的文件：在原位置编辑，改动直接写回这个文件", "Opened on its own: edited where it is, changes go straight back to this file").to_string() }
                                             else { crate::localized_format!("在「{}」文件夹里：改动直接写入这个文件", "In the “{}” folder: changes go straight into this file", info.place) })))
                                 .when(crate::local_folders::can_reveal(), |d| d.child(crate::design::Button::outline("doc-info-reveal").sized(crate::design::ButtonSize::Sm).label(crate::local_folders::show_in_files())
                                     .on_click(move |_, _, cx| cx.reveal_path(&path)))))),

@@ -4,7 +4,7 @@
 //! Made off the main thread; a toast says where it went, with 在访达中显示.
 
 use crate::app::Workspace;
-use crate::settings::tr;
+use crate::l10n::tr;
 #[cfg(not(target_family = "wasm"))]
 use crate::ui::ToastKind;
 use gpui::*;
@@ -63,7 +63,7 @@ impl Workspace {
                     }
                     Err(err) => {
                         log::warn!("export as zip: {err:#}");
-                        w.show_toast_kind(ToastKind::Error, crate::settings::text("导出失败，请重试"), cx);
+                        w.show_toast_kind(ToastKind::Error, crate::l10n::text("导出失败，请重试"), cx);
                     }
                 }
             });

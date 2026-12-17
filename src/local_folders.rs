@@ -3,9 +3,9 @@
 //! sidebar, edited where it is (a new one is made in the system's open panel); 从侧栏移除
 //! forgets one and leaves every file alone. See docs/design/workspaces.md.
 
-use crate::app::{RowMenu, View, Workspace};
+use crate::app::Workspace; use crate::shell::{RowMenu, View};
 use crate::theme::Theme;
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::ui::ToastKind;
 use fdl_core::top_folders::{AddError, RenameError};
 use fdl_core::shown::Survey;
@@ -24,7 +24,7 @@ pub(crate) fn show_in_files() -> &'static str {
 /// The dialog for a library that couldn't be made at `at` (#660).
 pub(crate) fn library_failed(at: PathBuf, err: &anyhow::Error) -> crate::app::Confirm {
     let denied = err.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
-    crate::app::Confirm::LibraryFailed { at, why: crate::settings::diagnostic(&format!("{err:#}")), denied }
+    crate::app::Confirm::LibraryFailed { at, why: crate::l10n::diagnostic(&format!("{err:#}")), denied }
 }
 
 /// Folders to open: the system open panel, or a scripted answer.
@@ -61,7 +61,7 @@ impl Workspace {
     pub(crate) fn pick_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = crate::devtools::take_pick();
         let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("在这里创建文档库", "Create Library Here").into()), extensions: None }));
-        let chinese = crate::settings::prefs().lang() == crate::settings::Lang::Zh;
+        let chinese = crate::prefs::prefs().lang() == crate::l10n::Lang::Zh;
         cx.spawn_in(window, async move |this, cx| {
             let picked = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
             let Some(dir) = picked.and_then(|d| d.into_iter().next()) else { return };
@@ -174,7 +174,7 @@ impl Workspace {
             AddError::Open(key) => { self.folded_tops.remove(&key); cx.notify(); }
             AddError::TooBroad => self.show_toast_kind(ToastKind::Error, tr("请分别添加文稿、桌面等文件夹", "Add Documents, Desktop and other folders one at a time"), cx),
             AddError::System => self.show_toast_kind(ToastKind::Error, tr("请添加存放笔记的文件夹", "Add the folder your notes are in"), cx),
-            AddError::Other(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("添加文件夹失败", "Adding the folder failed")).description(crate::settings::diagnostic(&e)), cx),
+            AddError::Other(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("添加文件夹失败", "Adding the folder failed")).description(crate::l10n::diagnostic(&e)), cx),
         }
     }
 
@@ -206,7 +206,7 @@ impl Workspace {
             // Its sync goes with it, the cloud's copy as it is: the link left behind kept the cloud folder off
             // 云端的其他文件夹 (synced here already), and the folder added again went up as a second one (#613).
             Ok(()) => if !crate::cloud::web_client() && cx.try_global::<crate::cloud::Cloud>().is_some() && crate::cloud::Cloud::folder(key, cx).is_some_and(|f| f.library.is_some()) { crate::cloud::Cloud::set_folder(key, false, cx) },
-            Err(e) => self.show_toast_kind(ToastKind::Error, &crate::settings::diagnostic(&e.to_string()), cx),
+            Err(e) => self.show_toast_kind(ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx),
         }
         cx.defer(crate::settings::top_switched);
         self.entries.set(self.store.list());
@@ -234,7 +234,7 @@ impl Workspace {
         let retry = key.to_string();
         if !self.leave_folder(key, cx, move |w, window, cx| w.drop_removed_folder(&retry, window, cx)) { return; }
         let _ = window;
-        if let Err(e) = self.store.remove_folder(key) { self.show_toast_kind(ToastKind::Error, &crate::settings::diagnostic(&e.to_string()), cx); return; }
+        if let Err(e) = self.store.remove_folder(key) { self.show_toast_kind(ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx); return; }
         if let Some(docs) = dirs::document_dir() && dir.starts_with(&docs) && dir != docs {
             cx.background_spawn(async move { let _ = std::fs::remove_dir_all(&dir); }).detach();
         }
@@ -284,7 +284,7 @@ impl Workspace {
                     RenameError::Empty => tr("请输入文件夹名", "Enter a folder name").to_string(),
                     RenameError::Denied => tr("改名需要这个文件夹的写入权限", "Renaming needs write access to this folder").to_string(),
                     RenameError::Unavailable | RenameError::Fixed => tr("这个文件夹的名字是固定的", "This folder's name is fixed").to_string(),
-                    RenameError::Other(e) => crate::localized_format!("文件夹改名失败：{}", "Renaming the folder failed: {}", crate::settings::diagnostic(&e)),
+                    RenameError::Other(e) => crate::localized_format!("文件夹改名失败：{}", "Renaming the folder failed: {}", crate::l10n::diagnostic(&e)),
                 };
                 self.show_toast_kind(ToastKind::Error, &msg, cx);
                 let row = crate::shared_store::top_row(key);
@@ -374,7 +374,7 @@ impl Workspace {
                 .child(row("rr-new-doc", "doc", tr("新建文档", "New document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; let md = w.quick_markdown(Some(&doc)); w.create_doc(md, Some(doc.clone()), window, cx); })))
                 .child(row("rr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(Some(folder.clone()), window, cx); }))))
                 // 批量管理 lives here, one top-level folder at a time: its rows check, the others don't.
-                .child(row("rr-batch", "batch", crate::settings::text("批量管理")).on_click(cx.listener(move |w, _, _, cx| {
+                .child(row("rr-batch", "batch", crate::l10n::text("批量管理")).on_click(cx.listener(move |w, _, _, cx| {
                     w.row_menu = None;
                     w.batch = Some(vec![]);
                     w.folder_page.view_menu = false;
@@ -389,7 +389,9 @@ impl Workspace {
                     cx.notify();
                 }))))
                 // as a folder's: its page in a window of its own
-                .when(!cfg!(any(target_family = "wasm", mobile)), |m| m.child(row("rr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx)))))
+                .child(row("rr-tab", "plus", tr("在新标签页中打开", "Open in New Tab")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in(&id, crate::shell::OpenIn::Tab, window, cx); } })))
+                .child(row("rr-side", "page-width", tr("在右侧打开", "Open to the Side")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in(&id, crate::shell::OpenIn::Side, window, cx); } })))
+                .when(!cfg!(any(target_family = "wasm", mobile)), |m| m.child(row("rr-window", "copy", crate::l10n::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| { w.open_in(&win, crate::shell::OpenIn::Window, window, cx); }))))
                 // 所有评论 in it (comments.md 6)
                 .child(row("rr-comments", "comment", tr("查看评论", "Comments")).on_click(cx.listener(move |w, _, window, cx| w.open_comments_page(Some(cm.clone()), window, cx))))
                 // its pictures and attachments, the documents using them and what nothing uses (#586)
@@ -403,12 +405,12 @@ impl Workspace {
                 .when(self.store.folder_top_keeps_name(key), |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).disabled(true).description(tr("这个文件夹保持原名", "This folder keeps its name"))))
                 // 文件夹级排序: how its top level sorts, as a folder's row has it; not in its page's "…",
                 // where 显示 › 仅此文件夹 is the same thing
-                .when(!page, |d| d.child(self.folder_sort_row("rr-sort", crate::settings::text("排序"), m.sub && !missing, sub.clone(), cx)))
+                .when(!page, |d| d.child(self.folder_sort_row("rr-sort", crate::l10n::text("排序"), m.sub && !missing, sub.clone(), cx)))
                 .when(can_reveal(), |m| m.child(row("rr-reveal", "folder", show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&path); cx.notify(); }))))
                 // the folder as one .zip, its pictures inside wherever the library keeps them (folder_zip)
                 .when(crate::folder_zip::offered(), |m| m.child(row("rr-zip", "export", crate::folder_zip::label()).on_click(cx.listener(move |w, _, window, cx| w.export_folder_zip(zip_dir.clone(), window, cx)))))
                 // the top-level folder itself: no path from it to copy
-                .children(crate::copy_path::items(&m.id, false, cx))
+                .children(crate::app::copy_path::items(&m.id, false, cx))
                 // 锁定 / 解锁 the whole top-level folder (lock_ui.rs)
                 .child(self.lock_row("rr-lock", &m.id, cx))
                 .child(crate::design::MenuSeparator::new());
@@ -547,7 +549,7 @@ mod tests {
 
     #[test]
     fn every_language_asks_before_adding_a_big_folder() {
-        for l in crate::settings::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::settings::Lang::Zh | crate::settings::Lang::En)) {
+        for l in crate::l10n::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::l10n::Lang::Zh | crate::l10n::Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
         }
     }
