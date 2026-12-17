@@ -213,6 +213,10 @@ pub struct Preferences {
     /// (a system family name); empty follows the document theme's monospace face.
     #[serde(default)]
     pub code_family: String,
+    /// 外观 › 第二字体: the family a character the document or code font lacks is drawn in
+    /// before the platform's own fallbacks (a system family name); empty leaves them to the platform.
+    #[serde(default)]
+    pub fallback_family: String,
     /// 外观 › 正文字号: "small", "large" or "xlarge"; empty follows the
     /// document theme. Headings, tables and code keep the theme's ratio (themes::doc_len).
     #[serde(default)]
@@ -252,6 +256,8 @@ pub struct Preferences {
     pub recent_ui_fonts: Vec<String>,
     #[serde(default)]
     pub recent_code_fonts: Vec<String>,
+    #[serde(default)]
+    pub recent_fallback_fonts: Vec<String>,
     /// 文档库 › 快速笔记保存到: the folder key quick notes go to; empty,
     /// or a top-level folder that is gone, is the first open top-level folder (2.8).
     #[serde(default, alias = "quick_note_root")]
@@ -431,7 +437,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -565,6 +571,7 @@ fn apply(p: Preferences) {
     themes::set_doc_size(&p.doc_size);
     themes::set_spacing(&p.line_height, &p.para_gap);
     themes::set_code_font(&p.code_family);
+    themes::set_fallback_font(&p.fallback_family);
     theme::set_ui_family(&p.ui_family);
     *PREFS.write().unwrap() = Some(p);
 }
@@ -578,13 +585,15 @@ fn apply(p: Preferences) {
 pub fn check_fonts(cx: &App) {
     crate::fonts::check_cjk_punct(cx);
     let p = prefs();
-    if p.ui_family.trim().is_empty() && p.doc_family.trim().is_empty() && p.code_family.trim().is_empty() { return }
+    if p.ui_family.trim().is_empty() && p.doc_family.trim().is_empty() && p.code_family.trim().is_empty() && p.fallback_family.trim().is_empty() { return }
     crate::fonts::families(cx);
     load_downloaded(&p.doc_family, cx);
     crate::fonts::probe(&p.doc_family, cx);
     crate::fonts::probe(&p.ui_family, cx);
+    crate::fonts::probe(&p.fallback_family, cx);
     themes::set_doc_font(&p.doc_family);
     themes::set_code_font(&p.code_family);
+    themes::set_fallback_font(&p.fallback_family);
     theme::set_ui_family(&p.ui_family);
 }
 
@@ -938,23 +947,24 @@ impl PrefMenu {
     pub(crate) fn id(&self) -> &SharedString { &self.id }
 }
 
-/// Which family a font list picks: the note's text, its code (#495) or the interface's.
+/// Which family a font list picks: the note's text, its code (#495), what stands in for the
+/// characters they lack (第二字体) or the interface's.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum FontTarget { Doc, Code, Ui }
+pub enum FontTarget { Doc, Code, Fallback, Ui }
 
 impl FontTarget {
-    fn key(self) -> &'static str { match self { FontTarget::Doc => "doc", FontTarget::Code => "code", FontTarget::Ui => "ui" } }
+    fn key(self) -> &'static str { match self { FontTarget::Doc => "doc", FontTarget::Code => "code", FontTarget::Fallback => "fallback", FontTarget::Ui => "ui" } }
     /// The family in use ("" follows the theme / the platform).
-    fn current(self) -> String { let p = prefs(); match self { FontTarget::Doc => p.doc_family, FontTarget::Code => p.code_family, FontTarget::Ui => p.ui_family } }
+    fn current(self) -> String { let p = prefs(); match self { FontTarget::Doc => p.doc_family, FontTarget::Code => p.code_family, FontTarget::Fallback => p.fallback_family, FontTarget::Ui => p.ui_family } }
     /// Its 最近使用.
-    fn recent(self, p: &Preferences) -> &Vec<String> { match self { FontTarget::Doc => &p.recent_doc_fonts, FontTarget::Code => &p.recent_code_fonts, FontTarget::Ui => &p.recent_ui_fonts } }
+    fn recent(self, p: &Preferences) -> &Vec<String> { match self { FontTarget::Doc => &p.recent_doc_fonts, FontTarget::Code => &p.recent_code_fonts, FontTarget::Fallback => &p.recent_fallback_fonts, FontTarget::Ui => &p.recent_ui_fonts } }
     /// The first row of the list: put the setting back to the default.
     fn reset_label(self) -> &'static str {
-        match self { FontTarget::Doc | FontTarget::Code => tr("跟随主题", "Theme default"), FontTarget::Ui => tr("跟随系统字体", "System font") }
+        match self { FontTarget::Doc | FontTarget::Code => tr("跟随主题", "Theme default"), FontTarget::Fallback => tr("跟随系统", "System default"), FontTarget::Ui => tr("跟随系统字体", "System font") }
     }
     /// The family `family` is shown in for now (`Workspace::show_font`), or for good.
     fn show(self, family: &str) {
-        match self { FontTarget::Doc => themes::set_doc_font(family), FontTarget::Code => themes::set_code_font(family), FontTarget::Ui => theme::set_ui_family(family) }
+        match self { FontTarget::Doc => themes::set_doc_font(family), FontTarget::Code => themes::set_code_font(family), FontTarget::Fallback => themes::set_fallback_font(family), FontTarget::Ui => theme::set_ui_family(family) }
     }
 }
 
@@ -1659,7 +1669,7 @@ impl Workspace {
                 .child(crate::design::icon("search", 14., crate::design::color::muted_foreground()))
                 .child(div().flex_1().min_w_0().child(menu.field.clone())));
         if phone {
-            let title = match target { FontTarget::Doc => tr("文档字体", "Document font"), FontTarget::Code => tr("代码字体", "Code font"), FontTarget::Ui => tr("界面字体", "Interface font") };
+            let title = match target { FontTarget::Doc => tr("文档字体", "Document font"), FontTarget::Code => tr("代码字体", "Code font"), FontTarget::Fallback => tr("第二字体", "Fallback font"), FontTarget::Ui => tr("界面字体", "Interface font") };
             let body = div().flex().flex_col().child(search).child(div().px(px(menu::PAD)).pb(px(menu::PAD)).child(list)).into_any_element();
             return Some(phone_sheet("font-menu", title.into(), true, body, |w, window, cx| { w.close_font_menu(cx); window.focus(&w.focus, cx); }, window, cx))
         }
@@ -1689,7 +1699,7 @@ impl Workspace {
         window.focus(&self.focus, cx);
         let recent = family.clone();
         self.set_pref(move |p| {
-            let list = match target { FontTarget::Doc => &mut p.recent_doc_fonts, FontTarget::Code => &mut p.recent_code_fonts, FontTarget::Ui => &mut p.recent_ui_fonts };
+            let list = match target { FontTarget::Doc => &mut p.recent_doc_fonts, FontTarget::Code => &mut p.recent_code_fonts, FontTarget::Fallback => &mut p.recent_fallback_fonts, FontTarget::Ui => &mut p.recent_ui_fonts };
             if !recent.is_empty() {
                 list.retain(|f| !f.eq_ignore_ascii_case(&recent));
                 list.insert(0, recent.clone());
@@ -1698,6 +1708,7 @@ impl Workspace {
             match target {
                 FontTarget::Doc => p.doc_family = family,
                 FontTarget::Code => p.code_family = family,
+                FontTarget::Fallback => p.fallback_family = family,
                 FontTarget::Ui => p.ui_family = family,
             }
         }, cx);
@@ -1892,10 +1903,11 @@ impl Workspace {
         if p.doc_family != old.doc_family { crate::fonts::probe(&p.doc_family, cx); }
         if p.ui_family != old.ui_family { crate::fonts::probe(&p.ui_family, cx); }
         if p.code_family != old.code_family { crate::fonts::probe(&p.code_family, cx); }
+        if p.fallback_family != old.fallback_family { crate::fonts::probe(&p.fallback_family, cx); }
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
         let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
         if spelling_changed { crate::spelling::bump(); }
-        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.line_height != old.line_height || p.para_gap != old.para_gap || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
+        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.line_height != old.line_height || p.para_gap != old.para_gap || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.fallback_family != old.fallback_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -2407,6 +2419,10 @@ impl Workspace {
                     // 代码字体 (#495): inline code and code blocks; the theme's monospace face until one is picked.
                     self.font_row(FontTarget::Code, tr("代码字体", "Code font"),
                         tr("行内代码和代码块用这个字体，建议选等宽字体。", "Inline code and code blocks use it; a monospace face suits best."), cx).into_any_element(),
+                    // 第二字体: what the two above lack (a Latin face's Chinese, rare symbols) comes from it
+                    // before the system's own fallbacks.
+                    self.font_row(FontTarget::Fallback, tr("第二字体", "Fallback font"),
+                        tr("文档字体或代码字体缺字时，先用这个字体显示，再交给系统。", "Characters the document or code font lacks use it before the system's own."), cx).into_any_element(),
                     // 正文字号: the note's text, headings and code together (themes::doc_len).
                     // Presets and 自定义: a custom size (12–28pt) steps by 1 under the presets; a size that
                     // is a preset's lights that preset unless 自定义 was picked this time.
@@ -3786,6 +3802,7 @@ mod tests {
         assert_eq!(fonts(&code)[0], "Menlo");
         let old: Preferences = serde_json::from_str("{\"theme\":\"craft\"}").unwrap();
         assert!(old.code_family.is_empty() && old.recent_code_fonts.is_empty(), "older preferences follow the theme");
+        assert!(old.fallback_family.is_empty() && old.recent_fallback_fonts.is_empty(), "older preferences leave fallbacks to the system");
     }
 
     /// A preferences.json from before the font settings reads with both

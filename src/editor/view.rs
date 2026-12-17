@@ -340,6 +340,9 @@ pub struct Editor {
     /// Where the outline floating over the text was drawn last frame (window coords): no block
     /// handle shows under it, and the pointer over it hovers no block.
     pub(super) cat_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where the unpinned 展开目录 button was drawn last frame (window coords): hovering it hides
+    /// any overlapping block handle so the button is always clickable (#781).
+    pub(super) cat_pin_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -721,6 +724,7 @@ impl Editor {
             cat_rows: vec![],
             cat_list_top: Rc::default(),
             cat_rect: Rc::default(),
+            cat_pin_rect: Rc::default(),
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
@@ -3637,8 +3641,9 @@ impl Editor {
         if ev.pressed_button.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
             return;
         }
-        // Over the floating outline: no block under it is hovered (its handle would sit on the panel).
-        if self.cat_rect.get().is_some_and(|r| r.contains(&p)) {
+        // Over the floating outline or the 展开目录 button (#781): no block under it is hovered so
+        // the deferred block handle never sits on top of the outline panel or toggle button.
+        if self.cat_rect.get().is_some_and(|r| r.contains(&p)) || self.cat_pin_rect.get().is_some_and(|r| r.dilate(px(2.)).contains(&p)) {
             if self.hover.take().is_some() { cx.notify(); }
             return;
         }
@@ -3658,6 +3663,10 @@ impl Editor {
         let Some(id) = self.hover else { return };
         if self.dragging || self.block_drag.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
             return;
+        }
+        if self.cat_pin_rect.get().is_some_and(|r| r.dilate(px(2.)).contains(&p)) {
+            self.hover = None;
+            return cx.notify();
         }
         let near = self.block_bounds.borrow().get(&id).is_some_and(|b| {
             Bounds::from_corners(point(b.left() - px(62.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)

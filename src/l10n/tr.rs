@@ -1914,6 +1914,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Notun üstündeki büyük başlık. Gizlendiğinde yalnızca imleç başlıktayken görünür; başlık ve dosya adı korunur."),
     ("代码字体", "Kod yazı tipi"),
     ("行内代码和代码块用这个字体，建议选等宽字体。", "Satır içi kod ve kod blokları bunu kullanır; eş aralıklı bir yazı tipi en uygunudur."),
+    ("第二字体", "Yedek yazı tipi"),
+    ("文档字体或代码字体缺字时，先用这个字体显示，再交给系统。", "Belge ya da kod yazı tipinde olmayan karakterler, sistemdekilerden önce bunu kullanır."),
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Gövde metni ve başlıklar bunu kullanır; kodun kendi yazı tipi aşağıdadır."),
     ("左侧", "Sol"),
     ("右侧", "Sağ"),

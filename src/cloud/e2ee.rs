@@ -463,8 +463,12 @@ pub fn revoke(w: With, device: String) {
 }
 
 /// New devices asking to be let in, looked for off the main thread.
+/// One look at a time, and none while the network is down (`runtime::net_waiting`): offline, a look
+/// waits out its timeouts, and one every 2–10 s left hundreds of threads waiting (12-17).
 pub fn look_for_joins(w: With) {
-    background("cloud-e2ee-joins", move || { let api = w.api(); let _ = w.tx.send(Event::E2ee(News::Joins(joins(&w.home, &api)))); });
+    static BUSY: std::sync::LazyLock<std::sync::Arc<AtomicBool>> = std::sync::LazyLock::new(Default::default);
+    if super::runtime::net_waiting() { return }
+    super::runtime::background_once(&BUSY, "cloud-e2ee-joins", move || { let api = w.api(); let _ = w.tx.send(Event::E2ee(News::Joins(joins(&w.home, &api)))); });
 }
 
 #[cfg(test)]

@@ -1831,6 +1831,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Tiêu đề lớn ở đầu ghi chú. Khi ẩn, nó chỉ hiện khi con trỏ ở trong tiêu đề; tiêu đề và tên tệp vẫn giữ nguyên."),
     ("代码字体", "Phông chữ mã"),
     ("行内代码和代码块用这个字体，建议选等宽字体。", "Dùng cho mã trong dòng và khối mã; nên chọn phông chữ đơn cách."),
+    ("第二字体", "Phông chữ dự phòng"),
+    ("文档字体或代码字体缺字时，先用这个字体显示，再交给系统。", "Ký tự mà phông chữ tài liệu hoặc phông chữ mã thiếu sẽ dùng phông này trước phông của hệ thống."),
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Dùng cho văn bản và tiêu đề; mã có phông chữ riêng ở bên dưới."),
     ("左侧", "Trái"),
     ("右侧", "Phải"),

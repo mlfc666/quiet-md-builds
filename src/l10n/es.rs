@@ -1911,6 +1911,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "El título grande en la parte superior de una nota. Oculto, solo aparece cuando el cursor está en él; el título y el nombre del archivo se mantienen."),
     ("代码字体", "Fuente del código"),
     ("行内代码和代码块用这个字体，建议选等宽字体。", "Se usa en el código en línea y los bloques de código; una fuente monoespaciada es lo más adecuado."),
+    ("第二字体", "Fuente de respaldo"),
+    ("文档字体或代码字体缺字时，先用这个字体显示，再交给系统。", "Los caracteres que faltan en la fuente del documento o del código la usan antes que las del sistema."),
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Se usa en el texto y los títulos; el código tiene la suya más abajo."),
     ("左侧", "Izquierda"),
     ("右侧", "Derecha"),

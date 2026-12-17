@@ -158,7 +158,8 @@ impl Values<'_> {
             }
             Kind::Font => {
                 let f = if key == "pre.font" { st.font(key) } else { themes::doc_font_in(st, key) };
-                (f != base.font(key)).then(|| font_stack(f, key == "pre.font"))
+                // 第二字体 goes into every stack, so one is written out even where the family is the base's
+                (f != base.font(key) || themes::fallback_font().is_some()).then(|| font_stack(f, key == "pre.font"))
             }
             Kind::Len | Kind::Weight => {
                 // the title and headings are one scale: a theme that sizes any of them gives all of their metrics (feishu's
@@ -210,7 +211,9 @@ impl Values<'_> {
         }
         rule("strong", vec![("font-weight", (st.num("strong.weight") != 700.).then(|| css_num(st.num("strong.weight")))), ("color", color("strong.color"))]);
         rule("em", vec![("color", color("em.color"))]);
-        rule("code", vec![("color", color("code.color"))]);
+        // inline code's stack is the template's own; with 第二字体 it takes it as `pre` does
+        let code_font = themes::fallback_font().map(|_| font_stack(st.font("pre.font"), true));
+        rule("code", vec![("color", color("code.color")), ("font-family", code_font)]);
         rule("a", vec![("text-decoration-color", color("a.underline-color"))]);
         rule(".quote", vec![("color", color("quote.color")), ("font-style", st.flag("quote.italic").then(|| "italic".into()))]);
         let hr = |s: &Style| (s.line("hr.style"), s.num("hr.width"), rgba8(s.color("hr.color")));
@@ -229,12 +232,19 @@ fn rgba8(c: Option<Hsla>) -> Option<[u8; 4]> { c.map(|c| { let c = c.to_rgb(); [
 fn scaled(key: &str) -> bool { key.ends_with(".size") && key != "task.size" || key.ends_with(".line") || key == "table.line-height" }
 
 /// Family `f` with fallbacks for what it lacks (CJK, or a monospace face).
-fn font_stack(f: &str, mono: bool) -> String {
+fn font_stack(f: &str, mono: bool) -> String { stack_with(f, mono, themes::fallback_font()) }
+
+fn stack_with(f: &str, mono: bool, second: Option<&str>) -> String {
     let fallback = if mono { "ui-monospace, Menlo, monospace" } else { "-apple-system, \"PingFang SC\", sans-serif" };
-    match f {
+    let stack = match f {
         themes::SYSTEM => fallback.into(),
         ".AppleSystemUIFontMonospaced" => "ui-monospace, \"SF Mono\", Menlo, monospace".into(),
         _ => format!("{}, {fallback}", css_font(f)),
+    };
+    // 第二字体: right after the family, ahead of the platform's own faces, as in the app (`font_for`)
+    match (second, stack.split_once(", ")) {
+        (Some(s), Some((first, rest))) => format!("{first}, {}, {rest}", css_font(s)),
+        _ => stack,
     }
 }
 
@@ -769,6 +779,15 @@ mod tests {
         // its title is craft's size but its headings aren't: the title stays above the h1, as in the editor
         assert!(css.contains("h1.title { font-size: 34px;") && css.contains(".h1 { font-size: 26px;"), "{css}");
         assert!(css.contains("hr{height:0;background:none;border-top:1px solid"));
+    }
+
+    /// 第二字体 sits right after the family in every stack, ahead of the platform's faces (as in the app).
+    #[test]
+    fn second_font_follows_the_family() {
+        assert_eq!(stack_with("Georgia", false, None), "\"Georgia\", -apple-system, \"PingFang SC\", sans-serif");
+        assert_eq!(stack_with("Georgia", false, Some("Songti SC")), "\"Georgia\", \"Songti SC\", -apple-system, \"PingFang SC\", sans-serif");
+        assert_eq!(stack_with(crate::themes::SYSTEM, false, Some("Songti SC")), "-apple-system, \"Songti SC\", \"PingFang SC\", sans-serif");
+        assert_eq!(stack_with("Menlo", true, Some("Songti SC")), "\"Menlo\", \"Songti SC\", ui-monospace, Menlo, monospace");
     }
 
     /// 两端对齐随正文段落导出。

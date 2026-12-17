@@ -5,6 +5,25 @@
 
 pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
 
+/// The tests never reach the system keychain nor this computer's cloud sign-in: `fdl_core` is a plain
+/// dependency here (its `cfg!(test)` is false), so without `QUIET_CLOUD_HOME` a test's cloud home is the
+/// real one and its token goes to the keychain, which asks for the password each time the test binary
+/// is rebuilt (signed anew). Set before `main`, while the process has one thread.
+#[cfg(test)]
+#[used]
+#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static TEST_CLOUD_HOME: extern "C" fn() = {
+    extern "C" fn set() {
+        if std::env::var_os("QUIET_CLOUD_HOME").is_none_or(|v| v.is_empty()) {
+            let home = std::env::temp_dir().join(format!("quiet-test-cloud-{}", std::process::id()));
+            unsafe { std::env::set_var("QUIET_CLOUD_HOME", home) }
+        }
+    }
+    set
+};
+
 mod app;
 mod agent_connect;
 mod agent_panel;

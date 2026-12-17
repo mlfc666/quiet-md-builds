@@ -757,12 +757,16 @@ fn inline_box(ascent: f32, depth: f32, fs: f32, k: f32) -> (f32, [f32; 2]) {
 }
 
 fn font_for(spec: &TextSpec, m: &Marks) -> Font {
-    let family: SharedString = if spec.mono || m.code { theme::mono_font().into() } else if let Some(f) = spec.font { f.into() } else if spec.doc_font { theme::body_font().into() } else { theme::ui_family().into() };
+    let code = spec.mono || m.code;
+    let family: SharedString = if code { theme::mono_font().into() } else if let Some(f) = spec.font { f.into() } else if spec.doc_font { theme::body_font().into() } else { theme::ui_family().into() };
+    // 第二字体: the note's text and code take what their face lacks from it first; the UI's labels don't
+    let second = (spec.doc_font && (code || spec.font.is_none())).then(crate::themes::fallback_font).flatten();
     Font {
         family,
         features: FontFeatures::default(),
         // a field drawn as the UI's own labels (`font` the UI's sans: a table's cell) falls back as they do
-        fallbacks: if spec.font == Some(theme::DOC_UI_FONT) { None } else { Some(FontFallbacks::from_fonts(vec!["PingFang SC".into(), "Apple Color Emoji".into()])) },
+        fallbacks: if spec.font == Some(theme::DOC_UI_FONT) { None }
+            else { Some(FontFallbacks::from_fonts(second.into_iter().map(String::from).chain(["PingFang SC".into(), "Apple Color Emoji".into()]).collect())) },
         weight: if m.bold { bold_weight() } else { spec.weight },
         style: if m.italic || spec.italic { FontStyle::Italic } else { FontStyle::Normal },
     }
@@ -928,17 +932,19 @@ pub fn build_runs(
             if !spec.mono && !m.code {
                 // A family the reader picked keeps the ones it draws itself.
                 let own = crate::fonts::own_glyphs(&font.family);
+                // the Chinese a Latin face lacks comes from 第二字体: so does its punctuation, if it has its own
+                let punct = crate::themes::fallback_font().filter(|f| spec.doc_font && crate::fonts::own_glyphs(f).cjk_punct).or_else(cjk_punct_font);
                 if text.text[a..b].chars().all(is_quote) {
                     // Cut one by one, so `a` is the quote.
                     // In Chinese text the Chinese face's; without one (not
                     // installed here), as in Latin text.
-                    match (chinese_quotes.binary_search(&a).is_ok(), own.cjk_punct, cjk_punct_font()) {
+                    match (chinese_quotes.binary_search(&a).is_ok(), own.cjk_punct, punct) {
                         (true, true, _) => {}
                         (true, false, Some(f)) => font.family = f.into(),
                         _ if !own.quotes => font.family = QUOTE_FONT.into(),
                         _ => {}
                     }
-                } else if !own.cjk_punct && text.text[a..b].chars().all(is_cjk_punct) && let Some(f) = cjk_punct_font() {
+                } else if !own.cjk_punct && text.text[a..b].chars().all(is_cjk_punct) && let Some(f) = punct {
                     font.family = f.into();
                 }
             }
