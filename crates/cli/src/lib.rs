@@ -554,19 +554,20 @@ pub fn main(mut raw: Vec<String>) -> ! {
     // `usage::count` restarts whichever binary this is with `--cli` first.
     if raw.first().map(String::as_str) == Some("--cli") { raw.remove(0); }
     // Titles sort as the app lists them, in its interface language (拼音 in 简体中文).
-    fdl_core::natural::set_language(&library::app_language());
+    fdl_core::api::util::natural::set_language(&library::app_language());
     let json_out = wants_json(&raw);
     if raw.first().map(String::as_str) == Some("__send-usage") { std::process::exit(usage::send()); }
     if raw.first().map(String::as_str) == Some("mcp") { usage::count("mcp", true); std::process::exit(mcp::serve(raw[1..].to_vec())); }
     let name = usage::name(&raw);
     // Who writes: a script, or the CLI in whichever agent runs it (a page open in Quiet whose save
     // merges this change names it).
-    let kind = if raw.first().map(String::as_str) == Some("run") { fdl_core::provenance::ActorKind::Script } else { fdl_core::provenance::ActorKind::Cli };
-    fdl_core::provenance::set_actor(fdl_core::provenance::Actor::cli(kind));
+    let kind = if raw.first().map(String::as_str) == Some("run") { fdl_core::api::util::provenance::ActorKind::Script } else { fdl_core::api::util::provenance::ActorKind::Cli };
+    fdl_core::api::util::provenance::set_actor(fdl_core::api::util::provenance::Actor::cli(kind));
     let mut out = String::new();
     let r = execute(raw, Input(None), &mut out);
     usage::count(&name, r.is_ok());
     print!("{out}");
+    if name != "version" { usage::notice(); }
     if let Err(e) = r {
         if json_out { eprintln!("{}", e.json()); } else { eprintln!("{}", e.text()); }
         std::process::exit(e.exit());
@@ -599,8 +600,9 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
     match cmd.as_str() {
         "help" => { *out += &help::of(a.pos.first().map(String::as_str))?; return Ok(()); }
         // `guide import`: a write like the others, below.
-        "guide" | "skill" if a.pos.first().map(String::as_str) != Some("import") => { *out += GUIDE; return Ok(()); }
-        "version" => { *out += &format!("quiet {}\n", env!("CARGO_PKG_VERSION")); return Ok(()); }
+        // The version first: the guide is this `quiet`'s, whatever a skill file beside an agent says.
+        "guide" | "skill" if a.pos.first().map(String::as_str) != Some("import") => { *out += &format!("quiet {}\n\n{GUIDE}", env!("CARGO_PKG_VERSION")); return Ok(()); }
+        "version" => { *out += &format!("quiet {}\n", env!("CARGO_PKG_VERSION")); if let Some(l) = usage::version_line() { *out += &format!("{l}\n"); } return Ok(()); }
         "telemetry" => { *out += &usage::command(a.pos.first().map(String::as_str))?; return Ok(()); }
         _ if a.has("help") => { *out += &help::of(Some(&cmd))?; return Ok(()); }
         // The sidebar's list, which may be empty: no library to open first.

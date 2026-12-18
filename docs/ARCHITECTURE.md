@@ -37,19 +37,20 @@ Code is arranged in layers, and a module uses only the layers below it (and its 
 
 | Layer | Modules |
 |---|---|
-| Core: foundations | `time`, `lang`, `paths`, `vfs`, `order_key`, `file_ids`, `provenance`, `emoji`, `natural`… |
-| Core: entities | `model` (the document), `table_model` (a 数据表's data), `board_model` (a 画板's), `comments`, `props`, `block_ref`, `app_url`… |
+| Core: foundations | `time`, `lang`, `paths`, `vfs`, `disk` (atomic writes, files still only in iCloud), `app_dirs` (Quiet's own folders, `local_data_dir`), `device` (this computer), `journal`, `hash`, `order_key`, `file_ids`, `provenance`, `emoji`, `natural`… |
+| Core: entities | `model` (the document, its 评论 threads too), `doc_kind` (what a file holds, by its name), `table_model` (a 数据表's data), `board_model` (a 画板's), `object_model` (the objects sync and history store), `library_paths` (where things are in a library folder), `comments`, `props`, `block_ref`, `app_url`… |
 | Core: the board engine | `board` |
-| Core: formats, bytes ⇄ model | `markdown`, `docxml`, `comment_sidecar`, `whiteboard`, `paste`, `clip_html`, `siyuan`, `zip_export`, `diff`… |
+| Core: formats, bytes ⇄ model | `markdown`, `docxml`, `comment_sidecar`, `whiteboard`, `paste`, `diff`, `merge` (three-way merge of documents)… |
 | Core: engines, side by side | `editor` (with `editor::find`), `table` |
-| Core: the library on disk | `store` (with its parts in `store/`), `objects`, `writers`, `meta`, `pins`, `shown`… |
-| Core: sync and history | `merge`, `remote`, `sync_base`, `history_ops`, `git_export`, `mirror`… |
+| Core: the library on disk | `store` (with its parts in `store/`), `objects`, `writers`, `meta`, `pins`, `shown`, `library_files`, `links` (links to files), `merge_file`, `conflict_record`, `zip_export`, `siyuan`, `clip_html`… |
+| Core: sync and history | `remote`, `sync_base`, `history_ops`, `git_export`, `mirror`… |
+| Core: the door | `api`: what the CLI and the web build use, by use case (`api::library`, `doc`, `session`, `table`, `board`, `convert`, `sync`, `render`, `util`). It names each item it lets through, never a whole module of the core, and nothing outside the core reaches past it: `crates/cli/tests/api_only.rs` checks both, for the CLI and `crates/web-sync`. |
 | App: the bottom | `l10n` (the language and its strings), `prefs` (preferences), `shell` (the window's commands and shared words) |
 | App: the design system | `design`, `ui`, `theme`, `themes`, `input`, `fonts`… |
 | App: features, side by side | the editor view, the data table, the board, the sidebar and folders, sync, files (import, export, printing), phone and web, the agent panel |
 | App: the shell | `app` (`Workspace`), `main`, `settings`, `update`, `tray`… |
 
-A use pointing up a layer (red in the matrix), or across between engines side by side, makes a cycle: change one module and the others in it may need changing too. A feature that needs the window to do something sends it a command (an action in `shell.rs`, or an event the shell subscribes to); it doesn't call `Workspace`. A preference change reaches the window through `prefs::on_apply`, which the shell registers (`settings::install`).
+A use pointing up a layer (red in the matrix), or across between engines side by side, makes a cycle: change one module and the others in it may need changing too. The core has none: no use up a layer and no cycle between its modules, layer or not (`largest_cycle_core` is 1). Where a module must hear from one above it in the same layer, it takes a hook the upper one sets: `writers::on_flush`, which `objects::enable` sets so that the folder's history hears of each batch of writes. A feature that needs the window to do something sends it a command (an action in `shell.rs`, or an event the shell subscribes to); it doesn't call `Workspace`. A preference change reaches the window through `prefs::on_apply`, which the shell registers (`settings::install`).
 
 `python3 tools/dsm/dsm.py` prints the numbers (uses up a layer, the largest cycle in the app and in core, the propagation cost: how much of the code a change reaches on average) and the worst pairs; `--module app/x` lists what uses a module and what it uses; `--svg FILE` draws the matrix. `scripts/check.sh` (when Rust or the tool changed) and CI's quick job run `--check`, a ratchet against `tools/dsm/baseline.json`: the counts may only go down, and it names any new use up a layer. After lowering them, write the new baseline with `--update` in the same commit. The patterns that sort modules into layers are at the top of `dsm.py`: a new top-level module goes into one.
 
@@ -259,3 +260,7 @@ A drop or 移动到 into another top-level folder is the same queued write with 
 The queue belongs to the window that made the rename or move. Another window on the same library learns of it when the write has landed and it lists the library again: until then, opening a page of that folder there can fail (its file is no longer where that window's rows say), and opening it again works. Nothing is written to the wrong place meanwhile: every write waits for the library lock and reads the index again under it.
 
 A move or rename writes only the files whose text changes (`Store::relocate`). A mention, a link and a Markdown file's pictures are paths from the file itself, so inside a folder that moves whole, whatever points inside it reads the same afterwards. What is rewritten is what crosses the folder's edge: files outside pointing in, files inside pointing out when their depth changes, and a DocxXML page's pictures named from the library's top through the folder. `relocate` tells which files those are from what `list` parsed (`Parsed::links`, `Parsed::files`) without reading the others. Pictures and attachments are read as paths on disk, so those that moved are pointed at their new place before the file is written.
+
+## Legacy: the E2EE compatibility layer
+
+End-to-end encryption was removed in 0.2.14; sync is now encrypted in transit (TLS) and at rest. What remains lets 0.2.7–0.2.13 keep syncing their encrypted folders until they update, and turns those folders into ordinary ones afterwards: read-only key opening, the sealed object codec and `decrypt_folder` in `crates/core/src/remote/cloud/`, the recovery-code dialog (`src/cloud/e2ee.rs`, `src/cloud/ui/e2ee.rs`), `quiet sync enter-code`, and on the service `/v1/keys/*`, `/encrypt`, `/decrypt`, `/v1/me/old-apps` and the `E2EE` variable. It is removed as a whole in a version the maintainer picks; [cloud-e2ee-removal.md](design/cloud-e2ee-removal.md) §4 lists every piece and the check to run first.

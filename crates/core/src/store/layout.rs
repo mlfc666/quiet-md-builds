@@ -4,37 +4,6 @@
 
 use super::*;
 
-/// Characters no file name may hold on macOS or Windows, and what stands in for them.
-const ILLEGAL: [(char, char); 9] = [('/', '／'), ('\\', '＼'), (':', '：'), ('*', '＊'), ('?', '？'), ('"', '＂'), ('<', '＜'), ('>', '＞'), ('|', '｜')];
-/// Longest name kept, in bytes, before the ` (2)` suffix and the extension.
-const NAME_BYTES: usize = 120;
-
-/// A title as a file or folder name (no extension): illegal characters become
-/// their full-width forms, control characters spaces; no leading `.`, no
-/// trailing dot or space (Windows drops them), Windows device names get a
-/// `_`, and at most 120 bytes. Empty: `model::untitled()`.
-pub fn file_name_for(title: &str) -> String {
-    let mut s: String = title.chars().map(|c| match ILLEGAL.iter().find(|(a, _)| *a == c) {
-        Some((_, b)) => *b,
-        None if c.is_control() => ' ',
-        None => c,
-    }).collect();
-    s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let s = s.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
-    let mut s = if s.is_empty() { crate::model::untitled().to_string() } else { s.to_string() };
-    if s.len() > NAME_BYTES {
-        let mut end = NAME_BYTES;
-        while !s.is_char_boundary(end) { end -= 1; }
-        s.truncate(end);
-        s = s.trim_end_matches(['.', ' ']).to_string();
-    }
-    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0');
-    if reserved { s.insert(stem.len(), '_'); }
-    s
-}
-
 /// Whether `stem` is `base`, or `base` numbered because the name was taken:
 /// `base (2)`, `base (3)` … as made now, or `base 2` as older versions did.
 pub(super) fn name_fits(stem: &str, base: &str) -> bool {
@@ -73,7 +42,7 @@ pub fn file_link(url: &str) -> bool {
 /// leaves the library. `None`: not a file link, or the folder itself.
 pub fn link_path(from: &str, href: &str) -> Option<String> {
     if !file_link(href) { return None; }
-    let path = crate::markdown::percent_decode(href.split(['#', '?']).next().unwrap_or(""));
+    let path = crate::paths::percent_decode(href.split(['#', '?']).next().unwrap_or(""));
     let mut parts: Vec<&str> = from.split('/').filter(|s| !s.is_empty()).collect();
     for p in path.split('/') {
         match p {
@@ -163,9 +132,10 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
             entries.push((name, kind));
         }
         let names: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
-        let git = entries.iter().any(|(n, k)| n == ".git" && k.fs_is_dir());
+        // a repository's own `.git` folder, or a worktree's `.git` file
+        let git = entries.iter().any(|(n, k)| n == ".git" && (k.fs_is_dir() || k.fs_is_file()));
         let ignore = entries.iter().any(|(n, k)| n == ".gitignore" && k.fs_is_file());
-        if git { observe(&dir.join(".git/info/exclude")); }
+        if git && let Some(x) = crate::shown::exclude_of(&dir.join(".git")) { observe(&x); }
         if ignore { observe(&dir.join(".gitignore")); }
         let pushed = crate::shown::Ignore::read(&dir, rel, git, ignore);
         let n_rules = pushed.len();
@@ -175,20 +145,25 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
             if let Some(real) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
                 // Not downloaded: taken by its name, as reading it would download it.
                 let child = join_rel(rel, real);
-                if crate::store::DocKind::of_name(real).is_some() && !crate::shown::ignored(rules, &child, false) { out.pending.push(child); shows = true; }
+                if crate::doc_kind::DocKind::of_name(real).is_some() && !crate::shown::ignored(rules, &child, false) { out.pending.push(child); shows = true; }
                 continue;
             }
             if name.starts_with('.') { continue; }
-            // Symbolic links are not followed: a link to a parent would never end.
+            // Links to folders are not followed: a link to a parent would never end.
             let child = join_rel(rel, &name);
             if kind.fs_is_dir() {
-                if crate::shown::skips_dir(&name, base_name(rel), &names) || crate::shown::ignored(rules, &child, true) { out.skipped.push(child); continue; }
+                if crate::shown::skips_folder(&dir.join(&name), &name, base_name(rel), &names) || crate::shown::ignored(rules, &child, true) { out.skipped.push(child); continue; }
                 match walk(root, &child, rules, ours, out, observe) {
                     (true, _) => { out.dirs.push(child); shows = true; }
                     (false, p) => { pictured |= p; out.empty.push(child); }
                 }
-            } else if kind.fs_is_file() && let Some((k, md)) = crate::store::DocKind::of_name(&name) && !stem_of(&name).is_empty() {
+            } else if kind.fs_is_file() && let Some((k, md)) = crate::doc_kind::DocKind::of_name(&name) && !stem_of(&name).is_empty() {
                 if crate::shown::ignored(rules, &child, false) || !ours(&child, &dir.join(&name), k, md) { out.left.push(child); }
+                else { out.docs.push(child); shows = true; }
+            } else if kind.is_symlink() && let Some((k, md)) = crate::doc_kind::DocKind::of_name(&name) && !stem_of(&name).is_empty() && !dir.join(&name).fs_is_dir() {
+                // A link to a file (`links`): listed as that file, and still when the file is gone.
+                let path = dir.join(&name);
+                if crate::shown::ignored(rules, &child, false) || path.fs_exists() && !ours(&child, &path, k, md) { out.left.push(child); }
                 else { out.docs.push(child); shows = true; }
             } else if kind.fs_is_file() && crate::shown::is_picture(&name) && !crate::shown::ignored(rules, &child, false) { pics.push(child); }
         }
@@ -216,11 +191,6 @@ pub(super) fn download(path: &Path) {
     let _ = std::process::Command::new("/usr/bin/brctl").arg("download").arg(path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
-/// The iCloud placeholder that stands for `path` while it is not downloaded.
-pub(super) fn placeholder(path: &Path) -> Option<PathBuf> {
-    let name = path.file_name()?.to_str()?;
-    Some(path.with_file_name(format!(".{name}.icloud")))
-}
 
 /// Visit every inline object of a document, titles of tables' cells included.
 pub(super) fn each_inline(doc: &mut Document, f: &mut dyn FnMut(&mut crate::model::Inline)) {

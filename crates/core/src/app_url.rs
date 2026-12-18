@@ -118,7 +118,7 @@ impl Target {
         let others = top.is_some() || doc.is_some() || block.is_some() || folder.is_some() || element.is_some();
         if view.as_deref() == Some("sync") {
             if others { return Err("view=sync takes nothing but connect".into()); }
-            if let Some(c) = &connect && crate::remote::cloud::local::Connection::parse(c).is_none_or(|x| c.starts_with(SCHEME) || x.base.is_empty()) { return Err("connect: not a connection link".into()); }
+            if let Some(c) = &connect && Connection::parse(c).is_none_or(|x| c.starts_with(SCHEME) || x.base.is_empty()) { return Err("connect: not a connection link".into()); }
             return Ok(Target::Sync { connect });
         }
         if connect.is_some() { return Err("connect needs view=sync".into()); }
@@ -135,6 +135,81 @@ impl Target {
             (None, folder) => Ok(Target::Folder { top: top.ok_or("nothing to open: give doc, folder or top")?, folder }),
         }
     }
+}
+
+// ------------------------------------------------------------ a server of one's own
+
+/// How to reach a self-hosted server: its address and the key or a one-time pairing code
+/// (cloud-self-host.md §2.3). Read from the link the server and the app hand out,
+/// `https://<server>/pair#<secret>`; from `quietmd://open?view=sync&connect=<that link>` (a QR code
+/// a phone scanned); or from the address and the secret pasted side by side.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Connection { pub base: String, pub secret: String }
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Connection({}, …)", self.base) }
+}
+
+impl Connection {
+    pub fn parse(s: &str) -> Option<Connection> {
+        let s = s.trim();
+        if let Some(rest) = s.strip_prefix("quietmd://").or_else(|| s.strip_prefix("QUIETMD://")) {
+            let q = rest.split_once('?')?.1;
+            let v = q.split('&').find_map(|p| p.strip_prefix("connect="))?;
+            return Connection::parse(&unquery(v)?);
+        }
+        let (addr, secret) = match s.split_once('#') {
+            Some((a, k)) => (a.trim(), k.trim()),
+            None => { let mut w = s.split_whitespace(); let a = w.next()?; let k = w.next()?; if w.next().is_some() { return None } (a, k) }
+        };
+        let base = server_base(addr)?;
+        let ok = (16..=200).contains(&secret.len()) && secret.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c));
+        ok.then(|| Connection { base, secret: secret.into() })
+    }
+
+
+    /// The link that carries it, to show or put in a QR code.
+    pub fn link(&self) -> String { format!("{}/pair#{}", self.base, self.secret) }
+    /// The same as a `quietmd://` link: a phone's camera offers to open it in Quiet.
+    pub fn app_link(&self) -> String { format!("quietmd://open?view=sync&connect={}", query(&self.link()).replace('/', "%2F")) }
+}
+
+/// `https://host[:port]` of an address someone pasted (`/pair` or other paths dropped); `http://`
+/// only for this computer (a local `wrangler dev`).
+pub fn server_base(addr: &str) -> Option<String> {
+    let addr = addr.trim().trim_end_matches('/');
+    let (scheme, rest) = match addr.split_once("://") { Some((s, r)) => (s.to_ascii_lowercase(), r), None => ("https".into(), addr) };
+    let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    let name = host.rsplit_once(':').map_or(host.as_str(), |(h, p)| if p.bytes().all(|c| c.is_ascii_digit()) { h } else { host.as_str() });
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-.[]:".contains(&c)) { return None }
+    let local = matches!(name, "localhost" | "127.0.0.1" | "[::1]");
+    match scheme.as_str() { "https" => Some(format!("https://{host}")), "http" if local => Some(format!("http://{host}")), _ => None }
+}
+
+/// `%xx` (and `+`) undone.
+fn unquery(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => { out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?); i += 3 }
+            b'+' => { out.push(b' '); i += 1 }
+            c => { out.push(c); i += 1 }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `api.quiet.md` from `https://api.quiet.md`, a name for a folder.
+pub fn host(base: &str) -> String {
+    let h = base.split_once("://").map_or(base, |(_, r)| r);
+    h.split('/').next().unwrap_or(h).replace(':', "_")
+}
+
+/// `s` for a query string.
+pub fn query(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 #[cfg(test)]

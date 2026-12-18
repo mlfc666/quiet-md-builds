@@ -814,7 +814,7 @@ impl R<'_> {
             });
             let el = div()
                     .id(("table-cell", (id.0 << 36) ^ (r as u64) << 12 ^ c as u64))
-                    .map(|d| match cut_tip { Some((ids, text)) => crate::ui::tip_cut_text(d, text.into(), move || ids.iter().any(|b| super::text::was_cut(*b))), None => d })
+                    .map(|d| match cut_tip { Some((ids, text)) => crate::ui::tip_cut_text(d, text.into(), move || ids.iter().any(|b| crate::rich_text::text::was_cut(*b))), None => d })
                     .relative()
                     // (`row_span` / `col_span` would reset the start line.)
                     .row_start(line(r) as i16 + 2)

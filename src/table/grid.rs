@@ -369,7 +369,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
                 // from where it was let go to its place (a left in the list's own coordinates)
                 let at = shown.iter().position(|f| *f == field).map(|d| if to > d { to - 1 } else { to }).unwrap_or(0);
                 let ghost = x - f32::from(v.body.get().origin.x) - off + if at >= view.opts.frozen { v.scroll.x } else { 0. };
-                v.slide.borrow_mut().cols.insert(field, crate::sidebar_drag::Spring::new([ghost]));
+                v.slide.borrow_mut().cols.insert(field, crate::design::motion::Spring::new([ghost]));
                 let all: Vec<FieldId> = t.ordered_fields(view).iter().map(|f| f.id).collect();
                 // before which field (of all, hidden ones too) the dragged one lands
                 let before = shown.get(to).copied();
@@ -396,7 +396,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
                 let mut placed: Vec<(usize, RecId)> = ids.iter().filter_map(|r| v.order.get(r).map(|p| (*p, *r))).collect();
                 placed.sort();
                 let mut y = first;
-                for (p, r) in placed { fx.rows.insert(r, crate::sidebar_drag::Spring::new([y])); y += v.row_of.get(p).copied().filter(|r| *r != usize::MAX).map_or(0., |ri| v.row_h_at(ri)); }
+                for (p, r) in placed { fx.rows.insert(r, crate::design::motion::Spring::new([y])); y += v.row_of.get(p).copied().filter(|r| *r != usize::MAX).map_or(0., |ri| v.row_h_at(ri)); }
             }
             let target = {
                 let st = v.state.read(cx);
@@ -442,7 +442,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         let target = cols.x[c];
         let s = match fx.cols.get_mut(fid) {
             Some(s) => s,
-            None if dragged_col.is_some() => fx.cols.entry(*fid).or_insert(crate::sidebar_drag::Spring::new([was_x.get(fid).copied().unwrap_or(target)])),
+            None if dragged_col.is_some() => fx.cols.entry(*fid).or_insert(crate::design::motion::Spring::new([was_x.get(fid).copied().unwrap_or(target)])),
             None => continue,
         };
         s.target = [target];
@@ -631,7 +631,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     match &lift {
         Some((_, _, to, _, lifted_tops, rest_tops)) => {
             let y = rest_tops[(*to).min(rest_tops.len() - 1)];
-            let gap = fx.gap.get_or_insert_with(|| crate::sidebar_drag::Spring::new([y]));
+            let gap = fx.gap.get_or_insert_with(|| crate::design::motion::Spring::new([y]));
             gap.target = [y];
             sliding |= gap.step(dt);
             let gap_top = gap.p[0] - sy;
@@ -658,7 +658,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 let s = match fx.rows.get_mut(&rid) {
                     Some(s) => s,
                     // in sight before or after: on a spring from where it was; else straight to its place
-                    None if near(target) || near(v.tops[ri]) => fx.rows.entry(rid).or_insert(crate::sidebar_drag::Spring::new([if near(v.tops[ri]) { v.tops[ri] } else { target }])),
+                    None if near(target) || near(v.tops[ri]) => fx.rows.entry(rid).or_insert(crate::design::motion::Spring::new([if near(v.tops[ri]) { v.tops[ri] } else { target }])),
                     None => continue,
                 };
                 s.target = [target];

@@ -171,7 +171,7 @@ fn other_device(root: &Path) -> Option<DeviceHint> {
 }
 
 pub(super) fn state(root: &Path) -> MigrationState {
-    if !Store::flat_at(root) { return MigrationState::NotNeeded; }
+    if !crate::library_paths::flat_at(root) { return MigrationState::NotNeeded; }
     if root.join(INTERNAL).join(RESTORED).fs_exists() { return MigrationState::NeedsConsent(ConsentReason::Restored); }
     match sync_of(root) {
         SyncService::Local => {}
@@ -260,9 +260,7 @@ pub(super) fn restore(root: &Path) -> Result<RestoreReport> {
 }
 
 /// Whether `root` holds a library of the old layout (FORMAT 3 and older).
-pub(super) fn legacy(root: &Path) -> bool {
-    root.join("format.json").fs_is_file() || (root.join("index.json").fs_is_file() && root.join("docs").fs_is_dir())
-}
+
 
 #[derive(Default, Serialize, Deserialize)]
 struct Plan {

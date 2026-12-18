@@ -168,7 +168,7 @@ impl Editor {
         }
         if *l.docs != docs {
             let titles = docs.iter().map(|d| (d.id.clone(), (d.title.clone(), d.icon.clone()))).collect();
-            super::text::DOC_TITLES.with(|t| *t.borrow_mut() = titles);
+            crate::rich_text::text::DOC_TITLES.with(|t| *t.borrow_mut() = titles);
             l.docs = Rc::new(docs);
             l.generation += 1;
         }
@@ -208,7 +208,7 @@ impl Editor {
 
     pub(super) fn maybe_open_mention(&mut self, trigger_len: usize) {
         let h = self.core.sel.head;
-        if h.block == crate::editor::core::TITLE || self.core.is_code(h.block) || h.offset < trigger_len {
+        if h.block == fdl_core::editor::core::TITLE || self.core.is_code(h.block) || h.offset < trigger_len {
             return;
         }
         if !self.core.kind_of(h.block).is_some_and(|k| k.has_text()) {

@@ -3,7 +3,7 @@
 
 use super::core::{self, Pos, TITLE, Unit};
 use super::drag::{Flow, Shift};
-use super::text::{LayoutCache, RichTextElement, TextSpec};
+use crate::rich_text::text::{LayoutCache, RichTextElement, TextSpec};
 use super::view::{BoundsMap, Editor, Menu};
 use crate::model::*;
 use crate::editor_theme::{self as theme, Theme, craft};
@@ -258,7 +258,7 @@ pub(crate) fn equation_numbers(doc: &crate::model::Document) -> HashMap<BlockId,
         let mut here = 0;
         for (r, m) in b.text.spans() {
             if let Some(src) = m.inline.as_ref().and_then(crate::model::Inline::equation) {
-                here += crate::editor::math::numbers_in(src) * (r.len() / 3) as u32;
+                here += crate::rich_text::math::numbers_in(src) * (r.len() / 3) as u32;
             }
         }
         if here > 0 || n > 0 {
@@ -711,7 +711,7 @@ impl R<'_> {
         let id = b.id;
         // An item that reads right to left (see `text::row_starts`) keeps its
         // marker on the right, beside the text.
-        let rtl = b.align == crate::model::Align::Left && super::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
+        let rtl = b.align == crate::model::Align::Left && crate::rich_text::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
         let marker: AnyElement = match b.kind {
             // Drawn rather than typeset so the dot size (5.5) and its centring
             // on the line don't depend on how the font's bullet glyph renders.
@@ -1253,7 +1253,7 @@ impl Editor {
         let mut items = vec![Item::Header];
         let mut h = FxHasher::default();
         // Every row re-measures when the text column changes width.
-        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation(), crate::editor::math::generation());
+        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation(), crate::rich_text::math::generation());
         seed.hash(&mut h);
         let seed = h.finish();
         self.core.doc.title.text.len().hash(&mut h);
@@ -1620,7 +1620,7 @@ impl Editor {
         while self.zoom_acc.abs() >= 1. {
             let up = self.zoom_acc > 0.;
             self.zoom_acc -= self.zoom_acc.signum();
-            if up { window.dispatch_action(Box::new(crate::zoom::ZoomInText), cx) } else { window.dispatch_action(Box::new(crate::zoom::ZoomOutText), cx) }
+            if up { window.dispatch_action(Box::new(crate::shell::ZoomInText), cx) } else { window.dispatch_action(Box::new(crate::shell::ZoomOutText), cx) }
         }
     }
 
@@ -1730,7 +1730,7 @@ impl Editor {
 
     /// What a block's height depends on besides itself and its width (`sync_items`).
     pub(super) fn height_seed(&self) -> impl Hash {
-        (self.img.generation, crate::themes::generation(), self.links.generation, crate::mermaid::generation(), crate::editor::math::generation())
+        (self.img.generation, crate::themes::generation(), self.links.generation, crate::mermaid::generation(), crate::rich_text::math::generation())
     }
 
     /// Applies the pending scroll request against this frame's layout. A
@@ -2236,7 +2236,7 @@ impl Editor {
 }
 
 /// Wrapped rows per hard line of every laid-out code block.
-fn code_rows(cache: &HashMap<BlockId, super::text::TextLayout>) -> HashMap<BlockId, Vec<usize>> {
+fn code_rows(cache: &HashMap<BlockId, crate::rich_text::text::TextLayout>) -> HashMap<BlockId, Vec<usize>> {
     cache.iter().filter(|(_, l)| l.mono).map(|(id, l)| (*id, l.rows_per_line())).collect()
 }
 
@@ -2616,7 +2616,7 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
         let id = b.id;
         // An item that reads right to left (see `text::row_starts`) keeps its
         // marker on the right, beside the text.
-        let rtl = b.align == crate::model::Align::Left && super::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
+        let rtl = b.align == crate::model::Align::Left && crate::rich_text::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
         let marker: AnyElement = match b.kind {
             // Drawn rather than typeset so the dot size (5.5) and its centring
             // on the line don't depend on how the font's bullet glyph renders.
@@ -3019,7 +3019,7 @@ fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> D
 fn block_rtl(b: &Block) -> bool {
     match &b.kind {
         BlockKind::Quote | BlockKind::Callout { .. } => b.children.first().is_some_and(block_rtl),
-        _ => b.align == Align::Left && super::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or("")),
+        _ => b.align == Align::Left && crate::rich_text::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or("")),
     }
 }
 

@@ -69,6 +69,12 @@ pub struct Tooltip {
     side: TipSide,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A bubble was drawn (the behaviour contracts' tooltip driver, `design::contract`).
+    pub(crate) static TIP_DRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 thread_local! {
     /// The trigger last pressed (its bounds), whose tooltip stays hidden until the pointer leaves it.
     static TIP_PRESSED: std::cell::Cell<Option<Bounds<Pixels>>> = const { std::cell::Cell::new(None) };
@@ -122,6 +128,8 @@ impl Render for Tooltip {
             if keys.is_empty() { return div().child(ui_text(t)) }
             div().flex().items_center().gap(px(TIP_KBD_GAP)).child(ui_text(t)).child(div().flex().gap(px(4.)).children(keys.into_iter().map(cap)))
         };
+        #[cfg(test)]
+        TIP_DRAWN.set(true);
         let bubble = div()
             .pl(px(g.tip_px))
             // `has-data-[slot=kbd]:pr-1.5`
@@ -633,7 +641,7 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
         r.len = suffix.len();
         r.font.family = theme::ui_family().into();
     }
-    if crate::editor::bidi::has_rtl(&text) {
+    if crate::rich_text::bidi::has_rtl(&text) {
         // `x_for_index` runs backwards in RTL lines; binary-search the logical prefix
         // and shape with `suffix` so contextual Arabic forms and visual ellipsis side match.
         let mut best: Option<ShapedLine> = None;
@@ -904,11 +912,22 @@ pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElemen
 }
 
 
+/// `path` as someone finds it on the phone: 「文件」 › Quiet › … for the app's own storage,
+/// 内部存储 › Documents › Quiet › … for the shared folder; None for a path elsewhere.
+#[cfg(target_os = "android")]
+fn shown(path: &std::path::Path) -> Option<String> {
+    use crate::l10n::tr;
+    let docs = crate::platform::documents()?;
+    let rest = path.strip_prefix(&docs).ok()?;
+    let start = if docs.starts_with("/storage/") || docs.starts_with("/sdcard") { tr("内部存储 › Documents › Quiet", "Internal storage › Documents › Quiet") } else { tr("「文件」› Quiet", "Files › Quiet") };
+    Some(rest.components().fold(start.to_string(), |s, c| format!("{s} › {}", c.as_os_str().to_string_lossy())))
+}
+
 /// A path as people read it: the home folder as "~".
 pub(crate) fn tilde(p: &std::path::Path) -> String {
     // never the app's own /data/user/0/… on Android, which nobody can open: where the Files app shows it
     #[cfg(target_os = "android")]
-    if let Some(s) = crate::android::shown(p) { return s }
+    if let Some(s) = shown(p) { return s }
     match dirs::home_dir().and_then(|h| p.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
         Some(r) => format!("~/{}", r.display()),
         None => p.display().to_string(),

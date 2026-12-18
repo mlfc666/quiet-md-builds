@@ -4,7 +4,7 @@ Quiet is distributed under the [MIT license](LICENSE). The following third-party
 
 ## Rust dependencies
 
-This table lists 878 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
+This table lists 869 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
 
 Run `scripts/licences.sh` to regenerate the table from the full dependency list.
 
@@ -44,7 +44,6 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 |
 | arc-swap | 1.9.5 | MIT OR Apache-2.0 |
 | arg_enum_proc_macro | 0.3.4 | MIT |
-| argon2 | 0.5.3 | MIT OR Apache-2.0 |
 | arrayref | 0.3.9 | BSD-2-Clause |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 |
 | as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 |
@@ -77,16 +76,13 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | base64 | 0.23.1 | MIT OR Apache-2.0 |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT |
 | bip39 | 2.2.2 | CC0-1.0 |
-| bit-set | 0.8.0 | Apache-2.0 OR MIT |
 | bit-set | 0.11.1 | Apache-2.0 OR MIT |
-| bit-vec | 0.8.0 | Apache-2.0 OR MIT |
 | bit-vec | 0.10.2 | Apache-2.0 OR MIT |
 | bit_field | 0.10.3 | Apache-2.0/MIT |
 | bitcoin_hashes | 0.14.101 | CC0-1.0 |
 | bitflags | 1.3.2 | MIT/Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | bitstream-io | 4.10.0 | MIT/Apache-2.0 |
-| blake2 | 0.10.6 | MIT OR Apache-2.0 |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 |
 | block-padding | 0.4.2 | MIT OR Apache-2.0 |
@@ -200,7 +196,6 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | exr | 1.74.2 | BSD-3-Clause |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
-| fancy-regex | 0.20.2 | MIT |
 | faster-hex | 2.1.0 | MIT |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fax | 0.2.7 | MIT |
@@ -370,7 +365,6 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | is-docker | 0.2.0 | MIT |
 | is-wsl | 0.4.0 | MIT |
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
-| itertools | 0.15.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 |
 | jiff | 0.2.46 | Unlicense OR MIT |
 | jiff | 1.1.0 | Unlicense OR MIT |
@@ -507,7 +501,6 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | parking_lot | 0.13.0 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.10.0 | MIT OR Apache-2.0 |
-| password-hash | 0.5.0 | MIT OR Apache-2.0 |
 | paste | 1.0.15 | MIT OR Apache-2.0 |
 | pastey | 0.1.1 | MIT OR Apache-2.0 |
 | pastey | 0.2.3 | MIT OR Apache-2.0 |
@@ -658,7 +651,6 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | smol | 2.0.2 | Apache-2.0 OR MIT |
 | smol_str | 0.3.7 | MIT OR Apache-2.0 |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 |
-| spake2 | 0.4.0 | MIT OR Apache-2.0 |
 | spin | 0.9.9 | MIT |
 | spin | 0.10.1 | MIT |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 |
@@ -895,7 +887,6 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | zvariant | 5.15.1 | MIT |
 | zvariant_derive | 5.15.1 | MIT |
 | zvariant_utils | 4.2.0 | MIT |
-| zxcvbn | 3.1.2 | MIT |
 
 ## Ported source
 

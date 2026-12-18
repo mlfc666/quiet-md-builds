@@ -2,7 +2,8 @@
 //! which keeps the feature's own types and logic.
 use crate::app::Workspace;
 use gpui::*;
-use crate::nav_history::{GoBack, GoForward, GoUp, Dir, LAYERS, MAX, NavHistory};
+use crate::nav_history::{Dir, LAYERS, MAX, NavHistory};
+use crate::shell::{GoBack, GoForward, GoUp};
 
 impl NavHistory {
     /// `id` is on screen now: after a 后退 / 前进 to it, that step; else a new

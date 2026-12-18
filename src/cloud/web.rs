@@ -22,7 +22,8 @@
 //! the sidebar's footer offers to sign in (src/sidebar.rs).
 
 use super::{Cloud, Keep};
-use fdl_core::remote::cloud::api::{self, DeletedLibrary, Export, FileVersion, Library, Session, Usage, User};
+use fdl_core::object_model::FileVersion;
+use fdl_core::remote::cloud::api::{self, DeletedLibrary, Export, Library, Session, Usage, User};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::status::*;
 use fdl_core::vfs::{self, PathExt};
@@ -67,8 +68,6 @@ struct Page {
     loading: bool,
     /// A first download under way (`fetching` seen); `loading`: shown with the layer.
     waiting_fetch: bool,
-    /// This browser and the account's encrypted folders (the worker's `Unlock`; None: not known yet).
-    unlock: Option<Unlock>,
     /// 用恢复码找回 sent to the worker and not answered yet; what the last one said, if it failed.
     recovering: bool,
     recover_error: Option<String>,
@@ -113,12 +112,12 @@ impl Page {
 fn use_device(d: &serde_json::Value) {
     let (Some(id), Some(name)) = (d.get("id").and_then(|v| v.as_str()), d.get("name").and_then(|v| v.as_str())) else { return };
     if id.is_empty() { return }
-    let f = fdl_core::store::local_data_dir().join("device.json");
+    let f = fdl_core::app_dirs::local_data_dir().join("device.json");
     if vfs::read(&f).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_none_or(|v| v.get("id").and_then(|i| i.as_str()) != Some(id)) {
         if let Some(dir) = f.parent() { let _ = vfs::create_dir_all(dir); }
         let _ = vfs::write(&f, serde_json::to_vec_pretty(&serde_json::json!({ "id": id, "name": name, "platform": "web" })).expect("encodes"));
     }
-    fdl_core::store::set_device_name(name);
+    fdl_core::device::set_device_name(name);
 }
 
 /// A file of the worker's OPFS copy (`quiet/<path>`), read by the page itself.
@@ -186,11 +185,6 @@ const CLOUD_DIR: &str = "quiet";
 const CLOUD_ROOT: &str = "/Cloud";
 /// Folders only in this browser (crates/web-sync `LOCAL`): kept, never synced.
 const LOCAL_ROOT: &str = "/Local";
-
-/// The page is the web client (web/cloud.html sets `QUIET_CLOUD`), not the site's demo.
-pub fn active() -> bool {
-    web_sys::window().and_then(|w| Reflect::get(&w, &"QUIET_CLOUD".into()).ok()).is_some_and(|v| v.is_truthy())
-}
 
 fn get(o: &JsValue, k: &str) -> JsValue { Reflect::get(o, &k.into()).unwrap_or(JsValue::UNDEFINED) }
 fn set(o: &Object, k: &str, v: &JsValue) { let _ = Reflect::set(o, &k.into(), v); }
@@ -348,7 +342,6 @@ fn handle(msg: &JsValue) {
             if let (Some(id), Some(s)) = (get(msg, "id").as_string(), json::<SyncState>(&get(msg, "state"))) { p.states.insert(id, s); p.status_changed = true; }
         }),
         // Let in to the account's encrypted folders, or waiting for 允许 (off, or not known: None).
-        "e2ee" => PAGE.with(|p| { let mut p = p.borrow_mut(); let u = json::<Unlock>(&get(msg, "unlock")); if p.unlock != u { p.unlock = u; p.status_changed = true; } }),
         "recovered" => PAGE.with(|p| { let mut p = p.borrow_mut(); p.recovering = false; p.recover_error = get(msg, "error").as_string().map(|e| super::ui::e2ee::stopped_text(&e)); p.status_changed = true; }),
         "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
@@ -564,7 +557,7 @@ fn tidy_devices(cx: &mut App) {
     shared.each(|s| {
         if !due.iter().any(|k| k == s.key()) { return }
         PAGE.with(|p| p.borrow_mut().tidied.insert(s.key().to_string()));
-        let me = fdl_core::store::device().id;
+        let me = fdl_core::device::device().id;
         for d in s.devices().into_iter().filter(|d| d.device.id != me && d.device.name.trim().is_empty() && matches!(d.device.platform.as_str(), "" | "unknown")) {
             if let Err(e) = s.retire_device(&d.device.id) { log::warn!("cloud: device {}: {e}", d.device.id) }
         }
@@ -574,7 +567,7 @@ fn tidy_devices(cx: &mut App) {
 /// What the editor wrote since the last look, to the worker.
 fn send_edits() {
     // The folders and their conflict records; the page's own files (settings, locks) stay here.
-    let roots = fdl_core::store::local_data_dir().join("roots");
+    let roots = fdl_core::app_dirs::local_data_dir().join("roots");
     let moves = PAGE.with(|p| p.borrow().moves.clone());
     let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().map(|p| moves.iter().fold(p, |p, (a, b)| moved_under(&p, a, b).unwrap_or(p)))
         .filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
@@ -640,7 +633,7 @@ fn notice_closed(cx: &mut App) {
 /// The status from what the worker said and the sidebar's folders.
 fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
-    let data = fdl_core::store::local_data_dir();
+    let data = fdl_core::app_dirs::local_data_dir();
     let mut pending = std::collections::BTreeMap::new();
     let status = PAGE.with(|p| {
         let p = p.borrow();
@@ -658,12 +651,12 @@ fn rebuild(cx: &mut App) {
             let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };
             FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: n }
         }).collect();
-        // An encrypted folder this browser can't open yet has no name to show: the unlock card says why.
-        let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id) && !(l.encrypted() && l.name.is_empty())).cloned().collect();
+        // An encrypted folder this browser can't open yet has no name to show: its row says so, with 输入恢复码….
+        let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), user.as_ref());
         let signed_in = p.user.is_some();
         CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in && p.server.is_none() { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone(), ..e2ee_status(p.unlock.as_ref(), &p.libraries) } } else { E2ee::default() }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { E2ee { recovering: p.recovering, recover_error: p.recover_error.clone() } } else { E2ee::default() }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
     });
     let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
     cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
@@ -740,7 +733,7 @@ async fn clear_copies() {
     let Ok(p) = js_call(&root, "getDirectoryHandle", &[CLOUD_DIR.into()]) else { return };
     // Never made here (no folder synced): nothing to clear.
     let Ok(dir) = JsFuture::from(js_sys::Promise::from(p)).await else { return };
-    let keep = fdl_core::store::local_data_dir().join("device.json").to_string_lossy().trim_start_matches('/').to_string();
+    let keep = fdl_core::app_dirs::local_data_dir().join("device.json").to_string_lossy().trim_start_matches('/').to_string();
     for wait in [0, 50, 150, 300, 600, 1000, 1500, 2000, 3000, 4000] {
         sleep(wait).await;
         match clear_except(dir.clone(), String::new(), &keep).await {
@@ -1130,9 +1123,8 @@ fn follow_renames(cx: &mut App) {
 pub fn saved(_: &Path, _: &mut App) {}
 pub fn watched(_: &Path, _: &mut App) -> bool { false }
 pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
-pub fn check_joins(_: &mut App) {}
 
-pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::store::local_data_dir(), key, path) }
+pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::app_dirs::local_data_dir(), key, path) }
 
 /// The pick applies to the page's file; both the file and the record's removal go to the worker as edits.
 pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
@@ -1213,10 +1205,10 @@ pub fn use_server(_base: Option<&str>, _cx: &mut App) { set_setup(None) }
 /// worker pairs (across origins, nothing through quiet.md), then the page starts over on it, at
 /// Settings › Sync, where its folders come down.
 pub fn connect(text: &str, _cx: &mut App) {
-    use fdl_core::remote::cloud::local::Connection;
+    use fdl_core::app_url::Connection;
     let Some(c) = Connection::parse(text) else {
         // the server's address alone: what's missing and where to get it
-        if let Some(base) = Connection::address_only(text) { return set_setup(Some(Setup::Address { base, cloudflare: false })) }
+        if let Some(base) = fdl_core::remote::cloud::local::address_only(text) { return set_setup(Some(Setup::Address { base, cloudflare: false })) }
         return own_failed(super::ui::own::not_a_link());
     };
     if PAGE.with(|p| p.borrow().user.is_some()) {
@@ -1274,7 +1266,7 @@ pub fn rotate_key(_cx: &mut App) {
 }
 
 /// The `quietmd://` link a phone's camera opens Quiet with.
-fn app_link(link: &str) -> String { fdl_core::remote::cloud::local::Connection::parse(link).map(|c| c.app_link()).unwrap_or_else(|| link.to_string()) }
+fn app_link(link: &str) -> String { fdl_core::app_url::Connection::parse(link).map(|c| c.app_link()).unwrap_or_else(|| link.to_string()) }
 
 fn toast_failed(title: &str, e: String) { MAKE_FAILED.with(|f| *f.borrow_mut() = Some((title.to_string(), e))) }
 
@@ -1286,46 +1278,12 @@ pub fn await_token(_recover: Option<String>, _cx: &mut App) {}
 pub fn recover(_token: Option<&str>, _base: &str, _cx: &mut App) {}
 /// A browser holds one server at a time and nothing of one it left: what's needed to connect to it.
 pub fn reconnect(base: &str, _cx: &mut App) { set_setup(Some(Setup::Address { base: base.to_string(), cloudflare: false })) }
-/// What the worker says of this browser and the account's keys (`quiet_web_sync::core::Unlock`).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum Unlock {
-    Off, NeedsApp, Ready, Asking { pairing: String, digits: Option<String> },
-    /// The request stopped (the other device said no, it ran out, the service didn't answer): said
-    /// at once with 再试一次; the worker asks again by itself a little later.
-    Error { #[serde(default)] message: String },
-}
-
-/// 设置 › 同步's end-to-end encryption, from the worker's word (cloud-e2ee.md §9.3): let in, waiting for
-/// 允许 on a device with the keys (its request, for a phone to scan; the digits once it answered),
-/// or waiting for the account's first device. The browser answers the digits by itself: they're
-/// compared, and 允许 tapped, on the device with the keys.
-fn e2ee_status(u: Option<&Unlock>, libraries: &[Library]) -> E2ee {
-    use fdl_core::remote::cloud::status::Pairing;
-    let encrypted = libraries.iter().filter(|l| l.encrypted()).map(|l| l.id.clone()).collect();
-    match u {
-        None | Some(Unlock::Off) => E2ee::default(),
-        Some(Unlock::Ready) => E2ee { on: true, encrypted, ..Default::default() },
-        Some(Unlock::NeedsApp) => E2ee { on: true, waiting: true, needs_app: true, encrypted, ..Default::default() },
-        Some(Unlock::Asking { pairing, digits }) => E2ee { on: true, waiting: true, encrypted, request: Some(pairing.clone()), pairing: Some(Pairing::Asking { digits: digits.clone() }), ..Default::default() },
-        Some(Unlock::Error { message }) => E2ee { on: true, waiting: true, encrypted, pairing: Some(Pairing::Stopped(super::ui::e2ee::stopped_text(message))), ..Default::default() },
-    }
-}
-
-/// The browser asks by itself, and asks again when a request ends: the page looks again now
-/// (再试一次), or lets it in by the recovery code.
+/// 输入恢复码 (cloud-e2ee-removal.md): the worker answers `recovered`.
 pub fn e2ee(act: super::E2eeAct, _cx: &mut App) {
-    let password = matches!(act, super::E2eeAct::RecoverPassword(_));
     match act {
-        super::E2eeAct::Retry => post("keys", |_| {}),
-        // 用恢复码找回 (the fallback, cloud-e2ee.md §9.3): the worker answers `recovered`.
-        super::E2eeAct::Recover(text) | super::E2eeAct::RecoverPassword(text) => {
+        super::E2eeAct::Recover(text) => {
             PAGE.with(|p| { let mut p = p.borrow_mut(); p.recovering = true; p.recover_error = None; p.status_changed = true; });
-            post("recover", |o| { set(o, "text", &text.as_str().into()); set(o, "password", &password.into()); });
+            post("recover", |o| set(o, "text", &text.as_str().into()));
         }
-        _ => {}
     }
 }
-pub fn new_recovery_code(_cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
-pub fn failed(_m: String, _cx: &mut App) {}
-pub fn set_recovery_password(_password: Option<String>, _cx: &mut App) -> Task<Result<(), String>> { Task::ready(Err(String::new())) }

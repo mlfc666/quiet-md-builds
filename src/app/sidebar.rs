@@ -44,7 +44,7 @@ impl Workspace {
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(crate::l10n::tr("登录", "Sign in")))
                 // In a browser, the ways to sign in (设置 › 同步) rather than Google at once: where
                 // accounts.google.com doesn't load (mainland China), 用邮箱登录 is right there.
-                .on_click(cx.listener(|w, _, _, cx| if crate::cloud::web_client() { w.open_settings(crate::settings::Page::Sync, cx); cx.notify() } else { crate::cloud::Cloud::sign_in(cx) })),
+                .on_click(cx.listener(|w, _, _, cx| if crate::platform::web_client() { w.open_settings(crate::settings::Page::Sync, cx); cx.notify() } else { crate::cloud::Cloud::sign_in(cx) })),
         }
     }
 
@@ -59,7 +59,7 @@ impl Workspace {
         let menu_h = 2. * crate::design::menu::PAD + ACCOUNT_LABEL_H + 3. * ROW_ITEM + 2. * ROW_DIVIDER;
         let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
         let menu = Popover::new("account-menu").menu().w(px(f32::from(b.size.width).max(224.)))
-            .modal(crate::docmenu::on_ws(cx, |w, cx| { w.account_menu = None; cx.notify(); }))
+            .modal(crate::app::docmenu::on_ws(cx, |w, cx| { w.account_menu = None; cx.notify(); }))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.account_menu = None; cx.notify(); }))
             .child(div().h(px(ACCOUNT_LABEL_H)).px(px(4.)).flex().items_center().child(account_who(&name, &email, picture, 32., 8.)))
             .child(MenuSeparator::new())
@@ -168,13 +168,13 @@ impl Workspace {
         if !theme::traffic_lights() {
             return head.pl(px(theme::traffic_lights_w() + 4.)).pr(px(SB_X + 4.))
                 .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP)).child(toggle).children(first))
-                .children(crate::settings::update_pill(cx).map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
+                .children(crate::app::settings::update_pill(cx).map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
                 .child(div().flex_1());
         }
         head.pl(px(theme::traffic_lights_w()))
             .pr(px(SB_X + 4.))
             .child(div().flex_1())
-            .children(crate::settings::update_pill(cx))
+            .children(crate::app::settings::update_pill(cx))
             .child(div().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP))
                 .children(first)
                 .child(toggle))
@@ -250,7 +250,7 @@ impl Workspace {
         };
         let some = self.batch.as_ref().is_some_and(|b| !b.is_empty());
         // The web client and iOS: who is signed in, shadcn's NavUser, 设置 in its menu (`account_row`).
-        let nav_user = crate::cloud::web_client() || crate::cloud::sync_first();
+        let nav_user = crate::platform::web_client() || crate::cloud::sync_first();
         // 设置; in 设置 the same row reads 返回 (`settings.rs`), so one spot toggles.
         let footer = div()
             .flex_none()
@@ -872,7 +872,7 @@ impl Workspace {
                     w.row_menu = None;
                     cx.notify();
                 }))
-                .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
+                .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
                 .child(MenuLabel::new(crate::localized_format!("已选 {n} 项", "Selected: {n}")))
                 .child(item("bm-copy", "copy", crate::l10n::text("创建副本")).on_click(cx.listener(|w, _, window, cx| w.batch_copy(window, cx))))
                 .child(item("bm-move", "folder-input", crate::l10n::text("移动到")).on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))
@@ -912,7 +912,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
+            .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
             .when(child, |d| d.child(
                 item("rm-child", "plus", crate::l10n::tr("新建子文档", "New child page"))
                     .on_hover(set_sub(false))
@@ -944,9 +944,9 @@ impl Workspace {
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))),
             )
-            .when(crate::local_folders::can_reveal(), |d| d.child(
+            .when(crate::local_files::can_reveal(), |d| d.child(
                 // the file (or folder) picked out in Finder, as a 本机文件夹's row offers
-                item("rm-reveal", "folder", crate::local_folders::show_in_files())
+                item("rm-reveal", "folder", crate::local_files::show_in_files())
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, _, cx| {
                         w.row_menu = None;
@@ -976,7 +976,7 @@ impl Workspace {
                     .submenu(true)
                     .open(m.sub)
                     .on_hover(set_sub(true))
-                    .opens(crate::docmenu::on_ws(cx, |w, cx| { if let Some(m) = w.row_menu.as_mut() { m.sub = true; } cx.notify(); })),
+                    .opens(crate::app::docmenu::on_ws(cx, |w, cx| { if let Some(m) = w.row_menu.as_mut() { m.sub = true; } cx.notify(); })),
             )
             .when(convertible, |d| d.child(
                 item("rm-convert", if markdown { "doc" } else { "doc-md" }, if markdown { crate::l10n::tr("转换为 Quiet 文档", "Convert to Quiet Document") } else { crate::l10n::tr("转换为 Markdown", "Convert to Markdown") })
@@ -1017,7 +1017,7 @@ impl Workspace {
                         Popover::new("rm-download-menu")
                             .menu()
                             .submenu()
-                            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { if let Some(m) = w.row_menu.as_mut() { m.sub = false; } cx.notify(); }))
+                            .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { if let Some(m) = w.row_menu.as_mut() { m.sub = false; } cx.notify(); }))
                             .w(px(crate::design::menu_w::SM))
                             .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                             .when(crate::printing::SUPPORTED, |d| d.child(crate::docmenu::sub_item("rm-pdf", "PDF").on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))

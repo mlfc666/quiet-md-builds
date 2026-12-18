@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn body_hit_skips_the_title_and_folded_lines() {
         let doc = crate::docxml::parse("<title>Apple notes</title>\n<h2 folded=\"true\">Fold</h2>\n<p>hidden APPLE</p>\n<h2>Open</h2>\n<p>a <b>red</b> Apple, an apple</p>\n").unwrap();
-        let core = crate::editor::core::Core::new(doc);
+        let core = fdl_core::editor::core::Core::new(doc);
         let (id, r) = first_body_hit(&core, "apple").unwrap();
         assert_eq!(&core.text_of(id).unwrap().text[r], "Apple");
         assert_eq!(core.text_of(id).unwrap().text, "a red Apple, an apple");
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn body_hit_on_finds_the_line() {
         let doc = crate::docxml::parse("<title>T</title>\n<p>one apple</p>\n<p>an apple, apple pie</p>\n<p>apple</p>\n<p>an apple, apple pie</p>\n<pre lang=\"plaintext\"><code>x\napple\ny</code></pre>\n").unwrap();
-        let core = crate::editor::core::Core::new(doc);
+        let core = fdl_core::editor::core::Core::new(doc);
         let at = |line: &str, nth: usize| body_hit_on(&core, "apple", line, nth).map(|(id, r)| (core.text_of(id).unwrap().text.clone(), r.start));
         assert_eq!(at("an apple, apple pie", 1), Some(("an apple, apple pie".into(), 10)));
         assert_eq!(at("an apple, apple pie", 2), Some(("an apple, apple pie".into(), 3)));

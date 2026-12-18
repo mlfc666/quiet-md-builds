@@ -1,10 +1,10 @@
 //! The two-second library poll. Keep one stamp per visited directory or ignore file,
 //! including empty directories that might gain their first note.
-use super::{layout, Store};
+use super::layout;
 use std::{hash::{Hash, Hasher}, path::{Path, PathBuf}};
 
 pub(super) fn directory(root: &Path) -> PathBuf {
-    if Store::flat_at(root) { root.join("docs") } else { root.to_path_buf() }
+    if crate::library_paths::flat_at(root) { root.join("docs") } else { root.to_path_buf() }
 }
 
 pub(super) fn read(dir: &Path, observe: &mut impl FnMut(&Path)) -> (u64, bool) {
@@ -69,5 +69,5 @@ impl FolderShape {
     }
 
     #[cfg(not(unix))]
-    pub fn poll(&mut self, root: &Path) -> u64 { Store::shape_at(root) }
+    pub fn poll(&mut self, root: &Path) -> u64 { super::Store::shape_at(root) }
 }

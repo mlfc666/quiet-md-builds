@@ -255,8 +255,8 @@ thread_local! {
 
 /// A rich label: the row's size and weight, inline formulas sized to the
 /// text and kept in the 22px line (as captions), drawn only (`inert`).
-fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super::text::RichTextElement {
-    let mut spec = super::text::TextSpec::body();
+fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate::rich_text::text::RichTextElement {
+    let mut spec = crate::rich_text::text::TextSpec::body();
     spec.size = if id == TITLE { 14. } else { 13. };
     spec.line_height = ROW_H - 8.;
     spec.wrap = false;
@@ -264,7 +264,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
     spec.caption_math = true;
     spec.color = color;
     spec.weight = if strong { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
-    super::text::RichTextElement {
+    crate::rich_text::text::RichTextElement {
         id,
         text: text.clone(),
         spec,

@@ -3,7 +3,7 @@
 //! pointer up and down, the others make room, and the drop writes the moved pin's key alone
 //! (the first among pins from before 置顶 had an order places them all). One ⌘Z puts it back.
 
-use crate::sidebar_drag::{Fade, Spring};
+use crate::design::motion::{Fade, Spring};
 use gpui::*;
 use rustc_hash::FxHashMap;
 use std::{cell::RefCell, rc::Rc};

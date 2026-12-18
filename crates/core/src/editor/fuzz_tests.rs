@@ -726,7 +726,7 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
                     let b = crate::paste::html_to_blocks(&html);
                     if !b.is_empty() && c.sel.head.block != TITLE && !c.is_code(c.sel.head.block) { c.paste_blocks(b) } else { c.paste_text(&text) }
                 }
-                _ => c.paste_markdown(&crate::markdown::clipboard(None, &blocks, std::path::Path::new("/lib"))),
+                _ => c.paste_markdown(&crate::markdown::clipboard(None, &blocks, std::path::Path::new("/lib"), None)),
             }
             format!("{} + paste (way {how})", if cut { "cut" } else { "copy" })
         }

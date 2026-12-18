@@ -165,7 +165,7 @@ pub struct Runtime {
     pub known: Vec<String>,
     /// A Cloudflare token for this server of one's own is kept here (read at boot).
     pub cloudflare: bool,
-    /// End-to-end encryption: what was last seen of it, and a pairing under way.
+    /// 输入恢复码 for a folder still end-to-end encrypted (cloud-e2ee-removal.md).
     pub e2ee: super::e2ee::State,
     /// 设置 › 同步's 云同步 switch off while signed in ([`local::switched_off`]): no folder syncs, nothing is asked.
     pub off: bool,
@@ -217,7 +217,7 @@ impl Runtime {
 
     /// What an end-to-end pairing or action runs with (signed in).
     pub fn e2ee_with(&self) -> Option<super::e2ee::With> {
-        Some(super::e2ee::With { home: self.home.clone(), http: self.http.clone(), token: self.token.clone()?, device: self.device.clone()?, tx: self.events.clone() })
+        Some(super::e2ee::With { home: self.home.clone(), http: self.http.clone(), token: self.token.clone()?, tx: self.events.clone() })
     }
 
     pub fn ctx(&self) -> Option<Ctx> {
@@ -293,14 +293,12 @@ impl Runtime {
             }
             net_ok();
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
-            // End-to-end encryption's keys, with nothing asked (cloud-e2ee.md §6.1, §6.2): set up, or
-            // brought back from the system's own sync; a device that still needs another's 允许 asks for it.
-            if let Some(l) = super::e2ee::look(&home, &api) { let _ = tx.send(Event::E2ee(super::e2ee::News::Look(l))); }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
             if home.self_hosted() && let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
             let mut libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
-            // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet)
-            if let Some(libs) = &mut libraries { home.open_names(&api, libs, &mut NAMES.lock().unwrap_or_else(|e| e.into_inner())) }
+            // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet);
+            // none encrypted for 35 days, the old keys go (cloud-e2ee-removal.md)
+            if let Some(libs) = &mut libraries { home.open_names(&api, libs, &mut NAMES.lock().unwrap_or_else(|e| e.into_inner())); home.keys_no_longer_needed(libs) }
             let _ = tx.send(Event::Account { token: api.token.clone(), usage, sign_ins, libraries, sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
     }
@@ -340,7 +338,7 @@ impl Runtime {
     pub fn remember_seen(&self) {
         let Some(user) = self.home.load().user.map(|u| u.id) else { return };
         let seen = Seen { user, usage: self.usage, libraries: self.libraries.clone(), sessions: self.sessions.clone(), deleted: self.deleted.clone(), export: self.export.clone(),
-            sign_ins: self.sign_ins.clone(), server: self.server.clone(), e2ee: self.e2ee.seen() };
+            sign_ins: self.sign_ins.clone(), server: self.server.clone() };
         if let Ok(b) = serde_json::to_vec(&seen) { let p = seen_file(&self.home); let tmp = p.with_extension("json.tmp"); if std::fs::write(&tmp, &b).is_ok() { let _ = std::fs::rename(&tmp, &p); } }
     }
 
@@ -355,7 +353,6 @@ impl Runtime {
         if self.export.is_none() { self.export = seen.export }
         if self.sign_ins.is_empty() { self.sign_ins = seen.sign_ins }
         if self.server.is_none() { self.server = seen.server }
-        if let Some(e) = seen.e2ee { self.e2ee.recall(e) }
     }
 
     /// Signed out: the page as last seen goes too.
@@ -435,7 +432,7 @@ pub fn net_waiting() -> bool { NET.lock().unwrap_or_else(|e| e.into_inner()).1.i
 pub fn log(s: &str) { crate::logging::write(s) }
 
 /// [`Runtime::remember_seen`]'s file: per service, in the app's data.
-fn seen_file(home: &Home) -> PathBuf { home.data.join("cloud").join(format!("seen-{}.json", local::host(&home.base))) }
+fn seen_file(home: &Home) -> PathBuf { home.data.join("cloud").join(format!("seen-{}.json", fdl_core::app_url::host(&home.base))) }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Seen {
@@ -447,7 +444,6 @@ struct Seen {
     #[serde(default)] export: Option<Export>,
     #[serde(default)] sign_ins: Vec<api::SignInMethod>,
     #[serde(default)] server: Option<api::ServerInfo>,
-    #[serde(default)] e2ee: Option<super::e2ee::Seen>,
 }
 
 // ------------------------------------------------------------ one folder's threads
@@ -658,13 +654,6 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
                 }
                 log(&format!("cloud: {} didn't sync: {e}", link.path.display()));
             }
-        }
-        // Under the service's `default`, a plaintext folder is encrypted once it is in step, silently
-        // (cloud-e2ee.md §8): 正在加密… N% meanwhile; a failure is tried again later, never shown.
-        if matches!(r, Ok((Done::Synced, _))) && !paused.load(Ordering::SeqCst) && local::migration_due(&ctx.home, &ctx.run().api(), &link) {
-            let name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let m = local::encrypt_folder(&ctx.run(), &link, &name, &|done, total| report(SyncState::Syncing { phase: Phase::Encrypting, done, total, bytes: None }));
-            if let Err(e) = m { log(&format!("cloud: {} not encrypted yet: {e}", link.path.display())); retry = Some(Instant::now() + Duration::from_secs(600)); }
         }
         let next = local::folder_state(&state, &r);
         // The service's own trouble: say so only once it keeps on.

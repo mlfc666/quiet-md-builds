@@ -162,15 +162,6 @@ impl<'a> Tree<'a> {
 }
 
 /// What a sidebar row or a folder page's card shows of `e`: its links, reminders and body stay behind.
-/// The folders whose row shows another title or icon than their 正文 (`Entry::note`): each one's
-/// place in `entries` and the 正文's title and icon, for `sync_note_rows`.
-pub(crate) fn note_faces(entries: &[Entry]) -> Vec<(usize, String, Option<String>)> {
-    let notes: HashMap<&str, usize> = entries.iter().enumerate().filter_map(|(i, e)| Some((e.note.as_deref()?, i))).collect();
-    if notes.is_empty() { return vec![]; }
-    entries.iter().filter_map(|e| notes.get(e.id.as_str()).map(|&f| (f, e))).filter(|(f, e)| entries[*f].title != e.title || entries[*f].icon != e.icon)
-        .map(|(f, e)| (f, e.title.clone(), e.icon.clone())).collect()
-}
-
 pub(crate) fn face(e: &Entry) -> Entry {
     Entry { id: e.id.clone(), meta: e.meta.clone(), title: e.title.clone(), icon: e.icon.clone(), body: Default::default(),
         props: None, reminders: vec![], links: vec![], note: e.note.clone(), top: e.top.clone(), tags: vec![], aliases: vec![] }

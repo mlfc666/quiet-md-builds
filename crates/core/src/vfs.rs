@@ -26,7 +26,7 @@ pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, contents: C) -> io::Result<()
     let r = std::fs::write(p, contents);
     if marked { let _ = set_lock_flag(p, true); }
     r?;
-    crate::writers::saw(crate::writers::Op::Write(p.to_path_buf()));
+    crate::journal::saw(crate::journal::Op::Write(p.to_path_buf()));
     Ok(())
 }
 /// A copy never carries the mark: a locked page's copy is a page of its own.
@@ -35,7 +35,7 @@ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
     if lock_flag(to.as_ref()) { set_lock_flag(to.as_ref(), false)?; }
     let n = std::fs::copy(from, to.as_ref())?;
     if lock_flag(to.as_ref()) { set_lock_flag(to.as_ref(), false)?; }
-    crate::writers::saw(crate::writers::Op::Write(to.as_ref().to_path_buf()));
+    crate::journal::saw(crate::journal::Op::Write(to.as_ref().to_path_buf()));
     Ok(n)
 }
 /// A marked file moved, or one written over a marked one (an atomic save), keeps the mark.
@@ -52,7 +52,7 @@ pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> 
             if b { let _ = set_lock_flag(to, true); } }
     }
     r?;
-    crate::writers::saw(crate::writers::Op::Rename(from.to_path_buf(), to.to_path_buf()));
+    crate::journal::saw(crate::journal::Op::Rename(from.to_path_buf(), to.to_path_buf()));
     Ok(())
 }
 #[cfg(not(target_family = "wasm"))]
@@ -61,7 +61,7 @@ pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
     let marked = lock_flag(p);
     if marked { set_lock_flag(p, false)?; }
     if let Err(e) = std::fs::remove_file(p) { if marked { let _ = set_lock_flag(p, true); } return Err(e) }
-    crate::writers::saw(crate::writers::Op::Remove(p.to_path_buf()));
+    crate::journal::saw(crate::journal::Op::Remove(p.to_path_buf()));
     Ok(())
 }
 #[cfg(not(target_family = "wasm"))]
@@ -72,7 +72,7 @@ pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> io::Result<()> {
         if !unmark_under(p) { return Err(e) }
         std::fs::remove_dir_all(p)?;
     }
-    crate::writers::saw(crate::writers::Op::Remove(p.to_path_buf()));
+    crate::journal::saw(crate::journal::Op::Remove(p.to_path_buf()));
     Ok(())
 }
 
@@ -140,6 +140,20 @@ pub fn set_lock_flag(path: &Path, on: bool) -> io::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(if on { mode & !0o222 } else { mode | 0o200 }))
     }
 }
+
+/// A symbolic link at `link` to `target` (`store::links`: a link in the library, moved). The
+/// web build has none.
+#[cfg(not(target_family = "wasm"))]
+pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link)?;
+    #[cfg(windows)]
+    if metadata(target).is_ok_and(|m| m.is_dir()) { std::os::windows::fs::symlink_dir(target, link)? } else { std::os::windows::fs::symlink_file(target, link)? }
+    crate::journal::saw(crate::journal::Op::Write(link.to_path_buf()));
+    Ok(())
+}
+#[cfg(target_family = "wasm")]
+pub fn symlink(_: &Path, _: &Path) -> io::Result<()> { Err(io::Error::from(io::ErrorKind::Unsupported)) }
 
 #[cfg(target_family = "wasm")]
 pub fn lock_flag_of(_: &Metadata) -> bool { false }
@@ -246,6 +260,35 @@ pub fn temp_dir() -> PathBuf {
     #[cfg(target_family = "wasm")] { PathBuf::from("/tmp") }
 }
 
+pub const EXPORT_FILE_LIMIT: u64 = 256 * 1024 * 1024;
+
+/// Bound the actual read as well as metadata: files can grow after inspection.
+pub fn read_bounded(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = File::open(path)?;
+    anyhow::ensure!(file.metadata()?.len() <= limit, "文件超过导出大小限制");
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= limit, "文件超过导出大小限制");
+    Ok(bytes)
+}
+
+/// Background work on a folder (a library's history starting, `objects`), waited for by `settle`.
+#[cfg(not(target_family = "wasm"))]
+static RUNNING: std::sync::Mutex<Vec<(PathBuf, std::thread::JoinHandle<()>)>> = std::sync::Mutex::new(Vec::new());
+
+/// `h` works on the folder at `root` in the background: `settle` waits for it.
+#[cfg(not(target_family = "wasm"))]
+pub fn running(root: PathBuf, h: std::thread::JoinHandle<()>) { let mut r = RUNNING.lock().unwrap(); r.retain(|(_, h)| !h.is_finished()); r.push((root, h)); }
+
+/// Wait for the background work on the folder at `root`, and on any inside it, to finish: a test removing it
+/// after. Still going, it writes into what is being removed, or makes the folder again (`TestDir` asks).
+#[cfg(not(target_family = "wasm"))]
+pub fn settle(root: &Path) {
+    let mine: Vec<_> = { let mut r = RUNNING.lock().unwrap(); let (m, rest): (Vec<_>, Vec<_>) = r.drain(..).partition(|(p, _)| p.starts_with(root)); *r = rest; m };
+    for (_, h) in mine { let _ = h.join(); }
+}
+
 /// A test's own folder under [`temp_dir`], removed with everything in it when the guard drops (a
 /// failed test's too: unwinding drops it). Derefs to its path. `QUIET_KEEP_TEST_DIRS=1` keeps it and
 /// prints where it is. Tests run all day on a shared machine, so none may leave its folder behind.
@@ -268,7 +311,7 @@ impl TestDir {
     /// `\\?\C:\…`, as the app's own `top_folders::canonical` gives it), still removed on drop.
     #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     pub fn canonical(mut self) -> TestDir {
-        #[cfg(not(target_family = "wasm"))] if let Ok(p) = std::fs::canonicalize(&self.path) { self.path = crate::top_folders::plain(p); }
+        #[cfg(not(target_family = "wasm"))] if let Ok(p) = std::fs::canonicalize(&self.path) { self.path = plain(p); }
         self
     }
     pub fn path(&self) -> &Path { &self.path }
@@ -281,7 +324,7 @@ impl Drop for TestDir {
         if !self.owned { return }
         if std::env::var_os("QUIET_KEEP_TEST_DIRS").is_some_and(|v| v == "1") { eprintln!("kept test folder {}", self.root.display()); return }
         // A library in it starts its history in the background: done first, or it puts the folder back.
-        #[cfg(not(target_family = "wasm"))] crate::objects::settle(&self.root);
+        #[cfg(not(target_family = "wasm"))] settle(&self.root);
         // not `writers`' copy: nobody watches a test's end; a locked page's mark lifted when it is in the way
         #[cfg(not(target_family = "wasm"))] if std::fs::remove_dir_all(&self.root).is_err() && unmark_under(&self.root) { let _ = std::fs::remove_dir_all(&self.root); }
         #[cfg(target_family = "wasm")] let _ = remove_dir_all(&self.root);
@@ -587,6 +630,8 @@ mod mem {
         })
     }
     pub fn symlink_metadata<P: AsRef<Path>>(p: P) -> io::Result<Metadata> { metadata(p) }
+    /// Memory holds no links.
+    pub fn read_link<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> { metadata(p.as_ref()).and_then(|_| Err(io::Error::from(io::ErrorKind::InvalidInput))) }
     pub fn exists<P: AsRef<Path>>(p: P) -> io::Result<bool> { Ok(metadata(p).is_ok()) }
     pub fn canonicalize<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
         let p = norm(p.as_ref());
@@ -963,4 +1008,9 @@ mod mem {
             remove_dir_all(r).unwrap();
         }
     }
+}
+
+/// A canonical path in its ordinary form: Windows' are `\\?\C:\…`.
+pub fn plain(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| !p.starts_with("UNC\\")) { Some(p) => std::path::PathBuf::from(p), None => path }
 }

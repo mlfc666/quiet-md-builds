@@ -70,7 +70,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
-            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.mode_menu = false; cx.notify(); }))
+            .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.mode_menu = false; cx.notify(); }))
             .child(item("mode-edit", "pen-line", crate::l10n::text("编辑"), crate::l10n::text("可编辑文档"), !reading, false))
             .child(item("mode-read", "eye-open", crate::l10n::text("阅读"), crate::l10n::text("仅查看或评论文档"), reading, true));
         let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);

@@ -675,7 +675,7 @@ quiet sync connect LINK | connect ADDR KEY | connect - | recover ADDR [--wrangle
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
 quiet sync mirror [URL --in FOLDER [--branch B] [--token -] | --in FOLDER [--repo OWNER/NAME | --create NAME] [--branch B]] [--now] [--off] [--force]
-quiet sync e2ee [status] | setup | recover [--code CODE] | recovery-code | pair [--qr] | join [CODE] | allow [ID] [--wait S] | request | remove DEVICE | encrypt FOLDER
+quiet sync enter-code [--code CODE]
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -724,22 +724,11 @@ the URL and the token: gh's own sign-in is used, so nothing is copied. Without
 URL it lists the mirrors; --now pushes them now; --off stops (the repository
 stays); --force overwrites a branch something else pushed to, or starts over
 when the folder's history changed (a folder synced with another library).
-`e2ee` is end-to-end encryption: contents, names and history encrypted on
-the devices, the service holding only what it can't read. `setup` makes the
-account's keys on the first device and prints the recovery code, once (28
-letters and digits in groups of four, XXXX-XXXX-…); `pair` on a device with the keys shows a code,
-`join CODE` on the new one takes it (both show four digits to compare;
---qr: a quietmd://pair link for a phone to scan); `request` on a new device
-asks to be let in and `allow` on one with the keys lets it in, as the app's
-允许 does (the oldest asking, or ID; --wait S waits that long for one);
-`recover` gets the keys back on this device with the code (any case, dashes
-and spaces as you like; an older code's 24 words work too); `recovery-code`
-makes a new recovery code and prints it once (the one before stops working; no
-device keeps one); `remove DEVICE` takes a device off the list (what is
-written from then on it can't read);
-`encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
-(resumable), after which the service keeps none of it readable. With
-QUIET_E2EE=1, folders turned on from then are encrypted from the start.
+`enter-code` opens a folder an older Quiet encrypted that this device can't,
+with the recovery code exported then (any case, dashes and spaces as you like;
+an older code's 24 words work too), and syncs it now as an ordinary folder.
+Nothing of the code is kept; devices still on an older version update to sync
+it again. Updating Quiet on the other devices does the same without a code.
 `check` says which proxy sync goes through and whether the server this
 computer syncs with (Quiet's, or your own) and Google's sign-in can be
 reached, with a hint when the server can't be. The proxy is HTTPS_PROXY or ALL_PROXY when
@@ -821,12 +810,17 @@ telemetry.quiet.md, with quiet's version and the system (macos/windows, arm or
 x86). `status` shows what is kept and waiting; `off` stops it and forgets the
 id. Nothing is counted while DO_NOT_TRACK or QUIET_NO_TELEMETRY is set, in CI,
 or while Settings › General › Anonymous usage statistics (设置 › 通用 › 匿名使用统计)
-is off in Quiet (untouched, it follows Check for updates automatically)."),
+is off in Quiet (untouched, it follows Check for updates automatically).
+
+The reply may name the newest release; when it, or one Quiet has downloaded,
+is newer than this quiet, a line on stderr says so (a version once a day;
+`quiet version` too). Off with QUIET_NO_UPDATE_NOTICE, and wherever counting is."),
     (&["guide", "skill"], "quiet guide
 quiet guide import [--in FOLDER] [--lang zh|en]
 
 The full guide for agents: addressing, every command, the script API,
-examples. It matches this quiet; the agent skill (npx skills add
+examples, and the pitfalls. Its first line is this quiet's version: it
+matches this quiet; the agent skill (npx skills add
 s1dashu/quiet-md) carries the same guide as its reference.
 
 `guide import` is Settings › About › Import the latest guide (设置 › 关于 ›

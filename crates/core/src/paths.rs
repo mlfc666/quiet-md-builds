@@ -96,6 +96,46 @@ pub fn resolve_href(from: &str, href: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+/// `%20` and friends in a link.
+pub fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// `src` read as a path by `path`, or with the `?lastModify=…` / `#…` that Obsidian and
+/// Typora add to a link taken off, when only the name without it is a file.
+pub fn found_source(src: &str, path: impl Fn(&str) -> PathBuf) -> PathBuf {
+    let p = path(src);
+    match src.find(['?', '#']).map(|i| &src[..i]).filter(|s| !s.is_empty()) {
+        Some(s) if !p.fs_exists() && path(s).fs_exists() => path(s),
+        _ => p,
+    }
+}
+
+/// A `file://` source as the file it names: percent-decoded (Windows' `/C:/…` as `C:/…`),
+/// its query off when only that names a file (`found_source`).
+pub fn file_url(src: &str) -> Option<PathBuf> {
+    let rest = src.strip_prefix("file://")?;
+    Some(found_source(rest, |s| {
+        let d = percent_decode(s);
+        let drive = cfg!(windows) && d.starts_with('/') && d.as_bytes().get(2) == Some(&b':');
+        PathBuf::from(if drive { &d[1..] } else { &d[..] })
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

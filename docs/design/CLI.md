@@ -61,7 +61,7 @@
   - `quiet run`：沙箱，60 秒超时，512MB 内存。整个脚本是一次事务。
   - 脚本的 `lib` API 和命令一一对应。
 - **给 Agent：**
-  - 配套 skill 在仓库根的 `skills/quiet-md/`（`SKILL.md` 加 `references/guide.md`），用社区通用的 skills CLI 安装：`npx skills add s1dashu/quiet-md`（Claude Code 装到 `~/.claude/skills/`，Codex 装到 `~/.agents/skills/`）。`references/guide.md` 也编进二进制，`quiet guide` 输出它，是唯一来源；原来的 `quiet skill install` 删掉了。SKILL.md 先教 Agent 检查和安装 CLI（见下面「分发」），再教用法，不提 MCP。只有一个 skill，不按功能拆分：触发描述覆盖「笔记、笔记库、周报、待办」等说法，正文是核心用法和在别人库里干活的规矩（先读后写、少改多加、批量改先 dry-run、写完告诉用户改了哪些路径、改错用 history 撤销）。
+  - 配套 skill 在仓库根的 `skills/quiet-md/`（`SKILL.md` 加 `references/guide.md`），用社区通用的 skills CLI 安装：`npx skills add s1dashu/quiet-md`（Claude Code 装到 `~/.claude/skills/`，Codex 装到 `~/.agents/skills/`）。`references/guide.md` 也编进二进制，`quiet guide` 输出它，是唯一来源；原来的 `quiet skill install` 删掉了。SKILL.md 是薄入口（2026-12-18 起）：触发描述、检查和安装 CLI（见下面「分发」）、「先运行 `quiet skill`，照它做」，和几条最要紧的规矩；命令、注意事项、在别人库里干活的规矩都在 `references/guide.md`，由本机 quiet 输出（第一行是它的版本号），所以永远和装着的 quiet 一致。SKILL.md 写明需要 quiet 0.2.13 或更新。插件（Codex、Claude）不带技能文件，MCP 的 instructions 先调 `quiet skill`；`launch.sh` 发现本机 quiet 比插件需要的旧，在 stderr 提示更新 Quiet。只有一个 skill，不按功能拆分，不提 MCP。
   - `quiet guide`（完整指南，`quiet skill` 是它的别名）和 `quiet help CMD`
   - `quiet mcp`（两个工具）
 - **和应用共存：**
@@ -324,7 +324,13 @@ CLI 能做应用里数据表的大部分事：读视图、按条件查、改字�
 **怎么发：**
 - 每次运行只在本地计数（`<数据目录>/quiet-md/cli-usage.json`）。
 - 已经结束的日子，至多每小时一次，由后台的 `quiet __send-usage` 用系统 `curl` 发到 `POST telemetry.quiet.md/v1/cli`，不拖慢命令本身。
-- 服务端是 `services/stats` Worker：存进 `cli_reports`，每天 00:30 UTC 汇总成 `cli.*` 指标。
+- 服务端是 `services/stats` Worker：存进 `cli_reports`，每天 00:30 UTC 汇总成 `cli.*` 指标。回复里带 `latest`（这台电脑所在平台的更新清单里的版本，Cloudflare 缓存一小时），命令行记进 `cli-usage.json`。
+
+**新版本提示**（用户 2026-12-18 批的方案，照 lark-cli）：
+- 不新增任何请求。版本只从两处来：应用已经下载好的更新包（`updates/<版本>/manifest.json`，和 `src/update.rs` 同一个文件夹），或者上面统计回复里的 `latest`。两处都没有（统计关了、应用也不检查更新）就不提示。
+- 比当前 quiet 新时，命令结束后在 stderr 打一行，stdout 和 `--json` 不受影响；同一版本每天（UTC）最多一次，记在 `cli-usage.json` 的 `notice`。已下载：「重启 Quiet 完成更新（quiet 命令随之更新）」；没下载：「到 https://quiet.md 下载」。跟随应用的界面语言（简体中文用中文，其余英文）。
+- `quiet version` 多一行写同样的话。`CI`、`DO_NOT_TRACK`、`QUIET_NO_TELEMETRY`、`QUIET_NO_UPDATE_NOTICE`、`quiet mcp` 和 `__send-usage` 不提示。
+- 不做 `quiet update`：quiet 没有单独的发行渠道，跟着应用一起更新。
 
 **默认开启**（用户 2026-11-22 定的）：
 - 第一次运行时在 stderr 说明一次。

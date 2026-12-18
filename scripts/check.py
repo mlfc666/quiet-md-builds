@@ -145,7 +145,8 @@ if crates or layering: dsm()
 if crates:
     cargo("clippy", *profile, "--locked", *pkgs, "--all-targets", *features, "--", "-D", "warnings")
 if args.dev is not None:
-    if crates and args.dev: cargo("test", *profile, "--locked", "--no-fail-fast", *pkgs, args.dev)
+    # The tests asked for run even when no Rust changed: skipping them would still end in "All checks passed".
+    if args.dev: cargo("test", *profile, "--locked", "--no-fail-fast", *pkgs, args.dev)
     report()
 if crates: cargo("test", *profile, "--locked", "--no-fail-fast", *pkgs)
 if guides: round_trips(profile, pkgs)

@@ -13,11 +13,10 @@ mod pages;
 mod sync;
 
 use crate::design::{Button, ButtonSize, Segment, Segmented, Toast, ToastTone, color, icon};
-use crate::input::{TextField, TextFieldEvent};
+use crate::input::{MIRROR, TextField, TextFieldEvent, text_in, typing};
 use crate::table::style::*;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 /// Is this launch the panel's?
@@ -167,21 +166,8 @@ pub(crate) fn group(name: &str, body: Div) -> Div {
     div().flex().flex_col().gap(px(14.)).child(div().text_size(px(12.)).text_color(color::muted_foreground()).child(name.to_string())).child(body)
 }
 
-thread_local! {
-    /// Drawing 浅深对照's second copy: an input draws in one place only, so there it shows its text.
-    static MIRROR: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether `e` has the keyboard.
-pub(crate) fn typing(e: &Entity<TextField>, window: &Window, cx: &App) -> bool { !MIRROR.with(|m| m.get()) && e.read(cx).is_focused(window) }
 /// An id for the box round `e`.
 pub(crate) fn box_id(e: &Entity<TextField>) -> (&'static str, usize) { ("in", e.entity_id().as_u64() as usize) }
-/// The text input `e` in `base` (a `Field` or `Textarea`): clicking the box types in it.
-pub(crate) fn text_in<B: ParentElement + InteractiveElement + Styled>(e: &Entity<TextField>, base: B, cx: &App) -> B {
-    if MIRROR.with(|m| m.get()) { return base.child(t(&e.read(cx).text)); }
-    let h = e.read(cx).focus_handle(cx);
-    base.cursor_text().on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&h, cx)).child(div().flex_1().min_w_0().overflow_hidden().child(e.clone()))
-}
 /// A form-height input.
 pub(crate) fn field_in(e: &Entity<TextField>, window: &Window, cx: &App) -> crate::design::Field {
     text_in(e, field_box(box_id(e)).focused(typing(e, window, cx)), cx)
@@ -247,11 +233,11 @@ impl Render for Gallery {
         let (name, note, page) = PAGES[self.page];
         let body = if self.pair {
             let col = |g: &mut Gallery, dark: bool, window: &mut Window, cx: &mut Context<Gallery>| {
-                MIRROR.with(|m| m.set(dark));
+                MIRROR.with(|m| m.set(dark.then_some(t as fn(&str) -> Div)));
                 let c = crate::theme::with_dark(dark, || div().id(if dark { "dark-col" } else { "light-col" }).flex_1().min_w_0().p(px(24.)).bg(color::background()).flex().flex_col().gap(px(16.))
                     .child(div().text_size(px(13.)).text_color(color::muted_foreground()).child(if dark { "深色" } else { "浅色" }))
                     .child(page(g, window, cx)).into_any_element());
-                MIRROR.with(|m| m.set(false));
+                MIRROR.with(|m| m.set(None));
                 Scheme { dark, child: c }
             };
             let light = col(self, false, window, cx);

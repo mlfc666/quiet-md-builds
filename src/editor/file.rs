@@ -3,6 +3,7 @@
 //! player), its toolbar, and inserting picked or dropped files.
 
 use fdl_core::vfs::{PathExt as _, KindExt as _};
+use crate::rich_text::file_kind::{Kind, ext_of, glyph, kind_color, kind_of};
 use super::core::{DropPlace, Pos, Selection, TITLE};
 use super::overlays::{Probe, at};
 use super::render::{Env, R};
@@ -31,42 +32,6 @@ const DOC_PREVIEW_MAX: u64 = 10 << 20;
 /// Cards in the page stay crisp: radius 5 with a 1pt hairline.
 const RADIUS: f32 = 5.;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    Pdf,
-    Word,
-    Excel,
-    Ppt,
-    Video,
-    Audio,
-    Image,
-    Zip,
-    Text,
-    Code,
-    Other,
-}
-
-fn ext_of(name: &str) -> String {
-    Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase()
-}
-
-pub fn kind_of(name: &str) -> Kind {
-    match ext_of(name).as_str() {
-        "pdf" => Kind::Pdf,
-        "doc" | "docx" | "rtf" | "pages" | "odt" | "wps" => Kind::Word,
-        "xls" | "xlsx" | "csv" | "numbers" | "ods" | "et" => Kind::Excel,
-        "ppt" | "pptx" | "key" | "odp" | "dps" => Kind::Ppt,
-        "mp4" | "mov" | "m4v" | "avi" | "mkv" | "webm" | "wmv" | "flv" | "3gp" | "mpg" | "mpeg" => Kind::Video,
-        "mp3" | "m4a" | "wav" | "aac" | "flac" | "aiff" | "aif" | "caf" | "ogg" | "opus" | "wma" | "amr" => Kind::Audio,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "tif" | "tiff" | "svg" => Kind::Image,
-        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" => Kind::Zip,
-        "txt" | "md" | "markdown" | "log" => Kind::Text,
-        "rs" | "js" | "ts" | "tsx" | "jsx" | "py" | "go" | "java" | "c" | "cc" | "cpp" | "h" | "hpp" | "json" | "html" | "css" | "sh" | "swift"
-        | "kt" | "rb" | "php" | "xml" | "yaml" | "yml" | "toml" | "sql" => Kind::Code,
-        _ => Kind::Other,
-    }
-}
-
 /// What 预览视图 can show: a first page / frame, or the audio player for
 /// the formats AVFoundation plays.
 fn preview_of(name: &str) -> Option<Kind> {
@@ -84,37 +49,6 @@ pub fn previewable(name: &str) -> bool {
     preview_of(name).is_some()
 }
 
-/// The type's colour: the content palette (Tailwind v4 500 shades),
-/// grey for plain text and unknown files.
-fn kind_color(k: Kind) -> u32 {
-    match k {
-        Kind::Pdf => craft::R400,
-        Kind::Word | Kind::Code => 0x2b7fff,
-        Kind::Excel => 0x00bc7d,
-        Kind::Ppt => craft::O400,
-        Kind::Video => 0x8e51ff,
-        Kind::Audio => 0x00b8db,
-        Kind::Image => 0x00bba7,
-        Kind::Zip => 0xfe9a00,
-        Kind::Text | Kind::Other => 0x9ea4aa,
-    }
-}
-
-fn glyph(k: Kind) -> &'static str {
-    match k {
-        Kind::Pdf => "editor-icons/file-g-pdf.svg",
-        Kind::Word => "editor-icons/file-g-word.svg",
-        Kind::Excel => "editor-icons/file-g-excel.svg",
-        Kind::Ppt => "editor-icons/file-g-ppt.svg",
-        Kind::Video => "editor-icons/file-g-video.svg",
-        Kind::Audio => "editor-icons/file-g-audio.svg",
-        Kind::Image => "editor-icons/file-g-image.svg",
-        Kind::Zip => "editor-icons/file-g-zip.svg",
-        Kind::Code => "editor-icons/file-g-code.svg",
-        Kind::Text | Kind::Other => "editor-icons/file-g-text.svg",
-    }
-}
-
 /// The file type icon: a page in the type's colour, its folded corner and
 /// a white glyph.
 pub fn type_icon(k: Kind, s: f32) -> Div {
@@ -126,13 +60,6 @@ pub fn type_icon(k: Kind, s: f32) -> Div {
         .child(layer("editor-icons/file-page.svg", theme::c(kind_color(k))))
         .child(layer("editor-icons/file-fold.svg", theme::rgbaf(255, 255, 255, 0.45)))
         .child(layer(glyph(k), gpui::white()))
-}
-
-/// The same icon painted into `b` (the inline chip).
-pub fn paint_type_icon(k: Kind, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    for (path, color) in [("editor-icons/file-page.svg", theme::c(kind_color(k))), ("editor-icons/file-fold.svg", theme::rgbaf(255, 255, 255, 0.45)), (glyph(k), gpui::white())] {
-        let _ = window.paint_svg(b, path.into(), None, TransformationMatrix::unit(), color, cx);
-    }
 }
 
 /// `512 B`, `1.50KB`, `12.30MB`.
@@ -350,7 +277,7 @@ mod shell_thumb {
 pub fn quick_look(p: &Path) {
     // The web build: the browser shows it in a tab of its own (PDFs in its viewer).
     #[cfg(target_family = "wasm")]
-    if !crate::devtools::scripted() { return crate::web::show_file(p, None) }
+    if !crate::devtools::scripted() { return crate::platform::show_file(p, None) }
     if crate::devtools::scripted() || cfg!(target_family = "wasm") {
         eprintln!("quicklook {}", p.display());
         return;
@@ -791,7 +718,7 @@ impl Editor {
         let Some(src) = local_path(f).filter(|p| p.fs_is_file() || fdl_core::vfs::lazy(p)) else { return self.toast(crate::l10n::tr("文件已移走或删除", "The file was moved or deleted"), cx) };
         // The web build: the browser saves it (to its downloads, or where it asks).
         #[cfg(target_family = "wasm")]
-        if !crate::devtools::scripted() { return crate::web::show_file(&src, Some(&f.name)) }
+        if !crate::devtools::scripted() { return crate::platform::show_file(&src, Some(&f.name)) }
         let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let rx = picked.is_none().then(|| cx.prompt_for_new_path(&dir, Some(&f.name)));

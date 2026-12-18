@@ -98,14 +98,14 @@ pub fn notify(title: &str, body: &str, cx: &mut App) {
 
 fn handle(cmd: Cmd, cx: &mut App) {
     match cmd {
-        Cmd::Open => crate::local_files::show_app(cx),
+        Cmd::Open => crate::app::local_files::show_app(cx),
         Cmd::NewDoc => {
-            crate::local_files::show_app(cx);
+            crate::app::local_files::show_app(cx);
             // Once the window has listed its folders: a document needs one to go in.
             cx.spawn(async |cx| {
                 for _ in 0..200 {
                     let done = cx.update(|cx| {
-                        let Some(w) = crate::local_files::front_window(cx) else { return true };
+                        let Some(w) = crate::app::local_files::front_window(cx) else { return true };
                         w.update(cx, |ws, window, cx| { if ws.starting() { return false } ws.new_doc(window, cx); true }).unwrap_or(true)
                     });
                     if done { return }

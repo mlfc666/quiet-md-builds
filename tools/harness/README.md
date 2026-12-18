@@ -13,6 +13,7 @@ FDL_BIN=/other/quiet_md python3 tools/harness/run.py my.txt
 - Logs go to `<work_dir>/log`. Run `grep -a bench log` for benchmark results.
 - `lib_clean/` contains a review document covering all block styles and several example images.
 - Run `swift winid.swift` to list on-screen quiet_md window IDs for system screenshots.
+- To keep the window off the machine you are working at, run any of this on another Mac with `scripts/remote-ui.sh run|compare|exec`: it copies the binaries, the harness, the script and the library over, runs there one at a time and brings the shots back (see the script's header).
 
 ## Screenshot regression checks
 

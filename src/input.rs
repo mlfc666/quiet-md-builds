@@ -1,8 +1,8 @@
 //! Single-line text field used for search, link URLs and the code language
 //! picker. Rendering reuses the editor's rich text element.
 
-use crate::editor::core::{next_word, prev_word};
-use crate::editor::text::{LayoutCache, RichTextElement, TextSpec};
+use fdl_core::editor::core::{next_word, prev_word};
+use crate::rich_text::text::{LayoutCache, RichTextElement, TextSpec};
 use crate::model::{Align, BlockId, RichText};
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder;
@@ -109,13 +109,13 @@ pub struct TextField {
     pub multiline: bool,
     pub mono: bool,
     /// Fonts by run (`TextSpec::font_runs`).
-    pub font_runs: Option<crate::editor::text::FontRuns>,
+    pub font_runs: Option<crate::rich_text::text::FontRuns>,
     /// A family of its own instead of the UI's (a table's cell: the text where the cell draws it).
     pub font: Option<&'static str>,
     /// Lines' ascent and descent (`TextSpec::metrics`).
     pub metrics: Option<(f32, f32)>,
     /// Where rows break (`TextSpec::breaks`).
-    pub breaks: Option<crate::editor::text::Breaks>,
+    pub breaks: Option<crate::rich_text::text::Breaks>,
     /// `TextSpec::shift`.
     pub shift: Point<Pixels>,
     /// Longest text in chars (longer input is cut off).
@@ -624,8 +624,8 @@ impl TextField {
 
     /// What the touch menu offers: nothing to cut or copy at a caret or in a secret, nothing to pick
     /// out in an empty field.
-    fn menu_items(&self) -> &'static [crate::editor::touch::Item] {
-        use crate::editor::touch::Item::*;
+    fn menu_items(&self) -> &'static [crate::rich_text::edit_menu::Item] {
+        use crate::rich_text::edit_menu::Item::*;
         match (self.sel.is_empty(), self.text.is_empty(), self.masked) {
             (true, true, _) => &[Paste],
             (true, false, true) => &[Paste, SelectAll],
@@ -635,8 +635,8 @@ impl TextField {
         }
     }
 
-    fn menu_act(&mut self, it: crate::editor::touch::Item, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::editor::touch::Item;
+    fn menu_act(&mut self, it: crate::rich_text::edit_menu::Item, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::rich_text::edit_menu::Item;
         self.touch_menu = false;
         match it {
             Item::Cut => self.cut(&Cut, window, cx),
@@ -654,7 +654,7 @@ impl TextField {
     fn show_system_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(b) = self.bounds.get() else { return false };
         let items = self.menu_items();
-        let list = items.iter().map(|&it| EditMenuItem { label: it.label().into(), paste: it == crate::editor::touch::Item::Paste }).collect();
+        let list = items.iter().map(|&it| EditMenuItem { label: it.label().into(), paste: it == crate::rich_text::edit_menu::Item::Paste }).collect();
         let this = cx.entity().downgrade();
         self.system_menu = window.show_edit_menu(point(b.center().x, b.top()), list, move |i, window, cx| {
             this.update(cx, |f, cx| match i { Some(i) => f.menu_act(items[i], window, cx), None => { f.touch_menu = false; cx.notify() } }).ok();
@@ -962,7 +962,7 @@ impl Render for TextField {
 fn line_rtl_at(text: &str, offset: usize) -> bool {
     let o = offset.min(text.len());
     let start = text[..o].rfind('\n').map_or(0, |i| i + 1);
-    crate::editor::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
+    crate::rich_text::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
 }
 
 /// Where ⌥⌫ (back) or ⌥⌦ (forward) from `cursor` deletes to.
@@ -981,6 +981,21 @@ fn move_h_offset(text: &str, sel: &Range<usize>, cursor: usize, forward: bool, w
         (true, true) => next_word(text, cursor),
         (false, true) => prev_word(text, cursor),
     }
+}
+
+thread_local! {
+    /// The component gallery drawing 浅深对照's second copy (`gallery`): an input draws in one
+    /// place only, so there `text_in` shows its text, drawn as given.
+    pub(crate) static MIRROR: std::cell::Cell<Option<fn(&str) -> Div>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether `e` has the keyboard.
+pub(crate) fn typing(e: &Entity<TextField>, window: &Window, cx: &App) -> bool { MIRROR.with(|m| m.get()).is_none() && e.read(cx).is_focused(window) }
+/// The text input `e` in `base` (a `Field` or `Textarea`): clicking the box types in it.
+pub(crate) fn text_in<B: ParentElement + InteractiveElement + Styled>(e: &Entity<TextField>, base: B, cx: &App) -> B {
+    if let Some(t) = MIRROR.with(|m| m.get()) { return base.child(t(&e.read(cx).text)); }
+    let h = e.read(cx).focus_handle(cx);
+    base.cursor_text().on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&h, cx)).child(div().flex_1().min_w_0().overflow_hidden().child(e.clone()))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 use super::core::{self, Core, Pos, Selection, TITLE};
 use super::keymap as k;
 use super::menus::{self, SlashKind};
-use super::text::{LayoutCache, hit_test};
+use crate::rich_text::text::{LayoutCache, hit_test};
 use crate::docxml;
 use crate::theme;
 use crate::input::{TextField, TextFieldEvent, clamp_range, from16, live_marked, to16};
@@ -272,7 +272,7 @@ pub struct Editor {
     pub pointer_hidden: bool,
     pub autoscroll: bool,
     /// 平滑光标: the caret on its way (caret_glide.rs).
-    pub(super) caret_glide: super::caret_glide::CaretGlide,
+    pub(super) caret_glide: crate::rich_text::caret_glide::CaretGlide,
     /// 打字机模式's glide toward the middle (丰富 motion): when the last step
     /// ran, where the page stood before it and for how many frames it hasn't
     /// moved (`apply_reveal`).
@@ -1845,7 +1845,7 @@ impl Editor {
         let rtl = self.core.text_of(s.head.block).is_some_and(|t| {
             let o = s.head.offset.min(t.text.len());
             let start = t.text[..o].rfind('\n').map_or(0, |i| i + 1);
-            super::bidi::rtl_line(t.text[start..].split('\n').next().unwrap_or(""))
+            crate::rich_text::bidi::rtl_line(t.text[start..].split('\n').next().unwrap_or(""))
         });
         let right = right != rtl;
         if !extend && !s.is_collapsed() {
@@ -2610,7 +2610,7 @@ impl Editor {
         let blocks = if cells { self.core.selected_cells_content() } else if whole { self.core.doc.blocks.clone() } else { self.core.selected_blocks_content() };
         // A Markdown file's title is its file name, not a line in it.
         let title = (whole && !self.markdown).then(|| self.core.doc.title.plain_text());
-        let text = crate::markdown::clipboard(title.as_deref(), &blocks, &crate::store::Store::active_dir());
+        let text = crate::markdown::clipboard(title.as_deref(), &blocks, &crate::store::Store::active_dir(), Some(fdl_core::table::block_markdown));
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
@@ -3392,7 +3392,7 @@ impl Editor {
                 // there, it is dragged as its handle would be: up or down the page, or to the side
                 // of another picture for a row (as Photos lifts a picture under a long press).
                 if crate::design::touch() && !self.read_only && matches!(self.core.kind_of(pos.block), Some(BlockKind::Image { .. })) {
-                    crate::phone::haptic(crate::phone::Haptic::Medium);
+                    crate::platform::haptic(crate::platform::Haptic::Medium);
                     window.focus(&self.focus, cx);
                     self.core.clear_block_sel();
                     self.set_caret(Pos::new(pos.block, 0), false);
@@ -3407,7 +3407,7 @@ impl Editor {
                 // A word with a wavy line: selected, its corrections over the menu, as a right click
                 // does (拼写和语法's 长按 on a phone).
                 if !self.read_only && self.spell_right_click(pos, self.rel(ev.position), window, cx) {
-                    crate::phone::haptic(crate::phone::Haptic::Medium);
+                    crate::platform::haptic(crate::platform::Haptic::Medium);
                     window.focus(&self.focus, cx);
                     self.touch.menu = false;
                     window.prevent_default();
@@ -3444,7 +3444,7 @@ impl Editor {
                 self.toolbar_hidden = false;
                 self.long_press = true;
                 self.long_word = Some((Pos::new(pos.block, r.start), Pos::new(pos.block, r.end)));
-                crate::phone::haptic(crate::phone::Haptic::Medium);
+                crate::platform::haptic(crate::platform::Haptic::Medium);
                 window.prevent_default();
                 cx.stop_propagation();
                 self.restart_blink(window, cx);

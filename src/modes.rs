@@ -3,7 +3,7 @@
 
 use gpui::*;
 
-actions!(workspace, [EditMode, ReadMode, ToggleShortcuts]);
+use crate::shell::{EditMode, ReadMode, ToggleShortcuts};
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([

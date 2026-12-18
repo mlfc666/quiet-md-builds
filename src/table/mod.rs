@@ -503,7 +503,7 @@ pub(crate) enum Rename { Table(TableId), Field(FieldId) }
 
 /// `TableView::slide`: the springs, and the last frame's time for their step.
 #[derive(Default)]
-pub(crate) struct SlideFx { pub rows: HashMap<RecId, crate::sidebar_drag::Spring<1>>, pub cols: HashMap<FieldId, crate::sidebar_drag::Spring<1>>, pub gap: Option<crate::sidebar_drag::Spring<1>>, pub last: Option<web_time::Instant> }
+pub(crate) struct SlideFx { pub rows: HashMap<RecId, crate::design::motion::Spring<1>>, pub cols: HashMap<FieldId, crate::design::motion::Spring<1>>, pub gap: Option<crate::design::motion::Spring<1>>, pub last: Option<web_time::Instant> }
 
 pub struct TableView {
     pub state: Entity<BaseState>,

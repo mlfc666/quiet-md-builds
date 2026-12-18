@@ -2,9 +2,9 @@
 //! selection, caret and IME marked range. Layout results are written into a
 //! shared cache that the editor uses for hit-testing and caret navigation.
 
-use crate::editor::bidi;
-use crate::editor::core::Pos;
-use crate::editor::math;
+use crate::rich_text::bidi;
+use fdl_core::editor::core::Pos;
+use crate::rich_text::math;
 use crate::model::{Align, BlockId, Marks, RichText};
 use crate::editor_theme::{self as theme, Theme, craft};
 use gpui::*;
@@ -463,7 +463,7 @@ enum EqBody {
     Button { line: ShapedLine, font: Font, color: String, disabled: bool, editing: bool, bh: f32, wrap_h: f32, pad: f32 },
     /// 文本视图 attachment: the type icon box (x, y, size) and the name
     /// painted from `text_x` in the row's line box.
-    File { line: ShapedLine, font: Font, kind: crate::editor::file::Kind, icon: [f32; 3], text_x: f32 },
+    File { line: ShapedLine, font: Font, kind: crate::rich_text::file_kind::Kind, icon: [f32; 3], text_x: f32 },
     /// An @文档 link: page icon (or the page's emoji) and title.
     Doc { line: ShapedLine, font: Font, emoji: Option<ShapedLine>, deleted: bool, icon: [f32; 3], text_x: f32 },
     /// 日期提醒: the clock icon box (x, y, size), filled when it notifies,
@@ -556,8 +556,8 @@ fn reminder_geom(ix: usize, r: &crate::model::InlineReminder, spec: &TextSpec, w
         style: FontStyle::Normal,
     };
     let now = crate::time::now_ms() as i64;
-    let text = crate::editor::reminder::chip_text(r, now);
-    let (color, icon_color) = crate::editor::reminder::colors(r.expire, now);
+    let text = crate::rich_text::reminder_time::chip_text(r, now);
+    let (color, icon_color) = crate::rich_text::reminder_time::colors(r.expire, now);
     let run = TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
     let line = window.text_system().shape_line(text.into(), px(fs), &[run], None);
     let m = 0.25 * fs;
@@ -604,14 +604,14 @@ fn file_geom(ix: usize, f: &crate::model::FileBlock, spec: &TextSpec, row_w: f32
         view: [0., 0., w, lh],
         placeholder: false,
         ext: Some([0., lh]),
-        body: EqBody::File { line, font, kind: crate::editor::file::kind_of(&f.name), icon: [2., (lh - s) / 2. - 1., s], text_x },
+        body: EqBody::File { line, font, kind: crate::rich_text::file_kind::kind_of(&f.name), icon: [2., (lh - s) / 2. - 1., s], text_x },
     }
 }
 
 /// `.docx-button-component__wrapper { margin: 2px 4px }` around
 /// `.docx-button-component { padding: 0 8px }`.
 fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &TextSpec, row_w: f32, window: &mut Window) -> EqGeom {
-    let (fs, bh, weight, heading) = crate::editor::button::metrics(spec.size, spec.weight);
+    let (fs, bh, weight, heading) = crate::rich_text::button::metrics(spec.size, spec.weight);
     let lh = spec.line_height;
     let wrap_lh = if heading { bh } else { lh };
     let font = Font {
@@ -622,7 +622,7 @@ fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &
         style: FontStyle::Normal,
     };
     let label: String = b.text.chars().take(200).collect();
-    let pal = crate::editor::button::palette(&b.color);
+    let pal = crate::rich_text::button::palette(&b.color);
     let run = TextRun { len: label.len(), font: font.clone(), color: pal.text, background_color: None, underline: None, strikethrough: None };
     let line = window.text_system().shape_line(label.into(), px(fs), &[run], None);
     let w = (f32::from(line.width) + 16.).min((row_w - 8.).max(16.));
@@ -955,7 +955,7 @@ pub fn build_runs(
             }
             if m.code && !spec.mono {
                 // iOS's Bold Text: the body a step heavier.
-                font.weight = if m.bold { bold_weight() } else if crate::phone::system().bold { FontWeight::MEDIUM } else { FontWeight::NORMAL };
+                font.weight = if m.bold { bold_weight() } else if crate::platform::system().bold { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             }
             let background_color = mark_bg(spec, m);
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
@@ -1401,7 +1401,7 @@ impl Element for RichTextElement {
         }
         // Vim's block caret, under the glyphs so the character stays readable.
         if self.show_caret && self.block_caret && let Some(c) = self.caret {
-            let next = crate::editor::core::next_grapheme(&self.text.text, c);
+            let next = fdl_core::editor::core::next_grapheme(&self.text.text, c);
             let rect = (c < self.text.len() && !self.text.text[c..].starts_with('\n'))
                 .then(|| layout.rects_for(c..next).into_iter().next())
                 .flatten()
@@ -1547,7 +1547,7 @@ impl RichTextElement {
             // `.docx-button-component__wrapper--selected`, behind the button.
             window.paint_quad(fill(Bounds::new(v.origin, size(v.size.width, px(*wrap_h))), Theme::selection()));
         }
-        let pal = crate::editor::button::palette(color);
+        let pal = crate::rich_text::button::palette(color);
         let pressed = self.pressed(ix);
         let hovered = self.hovered(eq, window);
         let (bg, tc) = if *disabled {
@@ -1560,7 +1560,7 @@ impl RichTextElement {
             (pal.bg, pal.text)
         };
         let lifted = !*disabled && (pressed || hovered || *editing);
-        let shadows = if lifted { crate::editor::button::shadow_s4() } else { crate::editor::button::shadow_s1() };
+        let shadows = if lifted { crate::rich_text::button::shadow_s4() } else { crate::rich_text::button::shadow_s1() };
         // Content stays crisp: buttons in the text round at 5.
         let radius = px(5.);
         window.paint_drop_shadows(v, Corners::all(radius), &shadows);
@@ -1589,7 +1589,7 @@ impl RichTextElement {
         }
         let o = eq.origin;
         let ib = Bounds::new(point(o.x + px(icon[0]), o.y + px(icon[1])), size(px(icon[2]), px(icon[2])));
-        crate::editor::file::paint_type_icon(*kind, ib, window, cx);
+        crate::rich_text::file_kind::paint_type_icon(*kind, ib, window, cx);
         let color = if self.hovered(eq, window) { Theme::link_hover() } else { Theme::link() };
         let run = TextRun { len: line.text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(line.text.clone(), line.font_size, &[run], None);

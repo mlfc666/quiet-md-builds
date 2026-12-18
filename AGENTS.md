@@ -22,7 +22,7 @@ Maintain the code, bundled guides, documentation and assets in this repository. 
 - Quiet's design system is `crate::design` (`src/design/`): shadcn/ui with Nova's colours and Vega's geometry, popovers and cards edged the affectUI way (one 0.5pt ring and a soft drop: `shadow::popover` / `shadow::frame`, not a border plus a shadow), settled 2026-11-22 in docs/design/DESIGN_SYSTEM.md. Corners hang off one base radius, `design::R`; to round the look, move a component up a step (`R - 2.` → `R + 2.`), not `R`. New and migrated UI uses its components (`Button`, `Popover`, `MenuItem`, `Field`, `Switch`, `Dialog`… — docs/design/COMPONENTS.md) and tokens (`design::{color, chip, geo, shadow}`), not `Theme` / `craft` or `ui::popover` / `ui::menu_row`; express states with `selected`, `disabled`, `destructive` rather than restyling hover. A missing value comes from shadcn (Nova for colour, Vega for size), not invented; add new components to the 组件库 panel (`src/gallery/`, opened alone with `scripts/components.sh`) with at least one live instance, and check them there, light and dark. The whole app is moved over except the board's Excalidraw chrome and a few one-off pieces (COMPONENTS.md lists them); `theme.rs` stays for the document, the sidebar and list rows.
 - Look for new icons in Nucleo UI Outline 18 first, to match the existing set. If none fits, draw one and mark it as project artwork in a comment at the top of the SVG. Update the list and counts in THIRD_PARTY.md when adding or removing icons. The Nucleo license allows up to 100 icons in an open-source project.
 - The vendored Zed tree is a pinned upstream snapshot plus patches. After editing it, run the `save` command in `tools/vendor-sync` to record the patch and update vendor/PATCHES.md. Patches keep their numbers; a new one takes `--number` from your line's range (see vendor/PATCHES.md). A failed `check` indicates unrecorded changes.
-- Increment `store::FORMAT` if older versions would misread a library layout change. Add `#[serde(default)]` to all new Meta fields.
+- Increment `library_paths::FORMAT` if older versions would misread a library layout change. Add `#[serde(default)]` to all new Meta fields.
 
 ## Before committing
 
@@ -36,7 +36,7 @@ scripts/check.sh --full           # before a release (CI runs it too): every tes
 
 The first two build in the `quick` profile (Cargo.toml: the workspace at opt-level 1 and incremental, dependencies optimised) into `target/quick`. Only Markdown, `docs/` or `site/` changed: no Rust is built; only `cloud/`: its `npm test`. What the push tier leaves out (the release profile, clippy without `devtools`, Rust when no Rust changed) the nightly full CI covers; a red nightly is fixed first. After changes to the editing engine, run more random seeds with `FDL_FUZZ_SEEDS=2000 cargo test --profile quick -p fdl_core random_edits`.
 
-For refactors that only move code, compare before-and-after screenshots with `tools/harness/compare.py`. They must match pixel for pixel. See tools/harness/README.md.
+For refactors that only move code, compare before-and-after screenshots with `tools/harness/compare.py`. They must match pixel for pixel. See tools/harness/README.md. Once such a commit is on main, add it to `.git-blame-ignore-revs` so `git blame` skips it (run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone).
 
 To check every commit automatically, run `git config core.hooksPath scripts/hooks`.
 

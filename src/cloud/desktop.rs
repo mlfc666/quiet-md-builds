@@ -5,7 +5,8 @@
 use super::Provider;
 use super::runtime::{self, Event, Runtime};
 use super::{Cloud, Keep};
-use fdl_core::remote::cloud::api::{self, FileVersion};
+use fdl_core::object_model::FileVersion;
+use fdl_core::remote::cloud::api;
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::local::{self, Home, Link};
 use fdl_core::remote::cloud::status::*;
@@ -52,15 +53,6 @@ pub fn init(cx: &mut App) {
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if let Some(rt) = the(cx) { rt.retry_account() }
-                // re-ask automatically if a pairing request expired, was refused, or hit a transient error
-                if let Some(rt) = the(cx) && rt.e2ee.due_reask() && let Some(w) = rt.e2ee_with() {
-                    rt.e2ee.start(super::e2ee::Start::Ask, w);
-                }
-                // new devices asking to be let in (允许), every 5 s in front (30 s behind) while this one has the keys
-                if let Some(rt) = the(cx) && rt.e2ee.joins_due() && let Some(w) = rt.e2ee_with() {
-                    rt.e2ee.last_joins = Some(std::time::Instant::now());
-                    super::e2ee::look_for_joins(w);
-                }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
                 else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
@@ -82,9 +74,6 @@ fn apply(e: Event, cx: &mut App) {
             let first = matches!(rt.states.get(&key), Some(SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, .. }));
             rt.states.insert(key.clone(), s);
             if settled && first { rt.refresh_account(true) }
-            // locked while this device thought it had the keys (removed on another device, which lets them go):
-            // the account is looked at now, and this device asks to be let in again, not at the next look (10 min)
-            if matches!(rt.states.get(&key), Some(SyncState::Attention(Reason::Locked))) && rt.e2ee.on() { rt.refresh_account(true) }
             let synced = matches!(rt.states.get(&key), Some(SyncState::Synced { .. }));
             if settled { recount(&key, cx) }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -175,17 +164,11 @@ fn apply(e: Event, cx: &mut App) {
         Event::Connected(base, keep) => {
             rt.switch(&base);
             // a link just made (deployed, or found again with Cloudflare): shown to keep, another device connects with it
-            rt.setup = keep.and_then(|l| local::Connection::parse(&l)).map(|c| Setup::Keep { link: c.link(), app_link: c.app_link() });
-            toast(cx, crate::design::ToastTone::Success, crate::localized_format!("已连接到 {}，现在可以打开文件夹的同步了。", "Connected to {}. You can turn sync on for your folders now.", local::host(&base).replace('_', ":")));
+            rt.setup = keep.and_then(|l| fdl_core::app_url::Connection::parse(&l)).map(|c| Setup::Keep { link: c.link(), app_link: c.app_link() });
+            toast(cx, crate::design::ToastTone::Success, crate::localized_format!("已连接到 {}，现在可以打开文件夹的同步了。", "Connected to {}. You can turn sync on for your folders now.", fdl_core::app_url::host(&base).replace('_', ":")));
         }
-        Event::E2ee(n) => {
-            let with = rt.e2ee_with();
-            let after = rt.e2ee.took(n, with);
-            rt.remember_seen();
-            if after.refresh { rt.refresh_account(true) }
-            if after.sync { rt.sync_now(None) }
-            if let Some(m) = after.toast { toast(cx, crate::design::ToastTone::Success, m) }
-        }
+        // the keys open: the folders sync (made plaintext), and the cloud's folders get their names
+        Event::E2ee(n) => if rt.e2ee.took(n) { rt.sync_now(None); rt.refresh_account(true) },
     }
 }
 
@@ -289,7 +272,7 @@ pub fn rebuild(cx: &mut App) {
     let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone(), cloudflare: rt.cloudflare });
     let space = if signed_in { rt.space.clone() } else { None };
     let pending = conflicts.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.clone())).collect();
-    let e2ee = if signed_in { rt.e2ee.status(&rt.libraries, &c.encrypted) } else { Default::default() };
+    let e2ee = if signed_in { rt.e2ee.status() } else { Default::default() };
     // servers connected before and not now, offered back (not while connected and signed in to one)
     let known: Vec<String> = if server.is_some() && signed_in { vec![] } else { rt.known.iter().filter(|b| server.as_ref().is_none_or(|s| &s.base != *b)).cloned().collect() };
     let mut status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known, sync_off: false };
@@ -298,7 +281,7 @@ pub fn rebuild(cx: &mut App) {
     status.sync_off = match status.account {
         AccountState::SignedIn { .. } | AccountState::Expired { .. } => off,
         AccountState::SigningIn => false,
-        AccountState::SignedOut => !rt.wanting && !super::ui::own::choosing(&status) && c.folders.is_empty(),
+        AccountState::SignedOut => !rt.wanting && !crate::app::cloud::ui::own::choosing(&status) && c.folders.is_empty(),
     };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
     // which cloud folder each folder here is, looked at off the main thread when either side changed
@@ -502,52 +485,14 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     changed(cx)
 }
 
-/// End-to-end encryption's actions (`Cloud::e2ee`).
+/// 输入恢复码 (`Cloud::e2ee`).
 pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
-    use super::E2eeAct as A;
     let Some(rt) = the(cx) else { return };
     let Some(w) = rt.e2ee_with() else { return };
-    match act {
-        A::Allow(id) => rt.e2ee.start(super::e2ee::Start::Allow(id), w),
-        A::Answer(yes) => rt.e2ee.answer(yes),
-        A::Cancel => rt.e2ee.cancel(),
-        A::Retry => rt.e2ee.retry(w),
-        A::ShowQr => rt.e2ee.start(super::e2ee::Start::Show, w),
-        A::JoinQr(uri) => rt.e2ee.start(super::e2ee::Start::Join(uri), w),
-        A::Recover(words) => rt.e2ee.start(super::e2ee::Start::Recover(words), w),
-        A::RecoverPassword(pw) => rt.e2ee.start(super::e2ee::Start::Password(pw), w),
-        A::Remove(id) => super::e2ee::revoke(w, id),
-        A::Ignore(id) => rt.e2ee.ignore(id),
-        A::Dismiss => { let home = rt.home.clone(); rt.e2ee.dismiss(&home) }
-    }
+    match act { super::E2eeAct::Recover(code) => rt.e2ee.recover(code, w) }
     changed(cx)
 }
 
-/// A new recovery code (导出恢复码, `XXXX-XXXX-…`): made now, off the main thread (a few
-/// requests to the service), the one before stops working (no device keeps one, cloud-e2ee.md §6.2).
-pub fn new_recovery_code(cx: &mut App) -> Task<Result<String, String>> {
-    let Some(rt) = the(cx) else { return Task::ready(Err(String::new())) };
-    let (home, http, token) = (rt.home.clone(), rt.http.clone(), rt.token.clone());
-    cx.background_spawn(async move {
-        let mut api = home.api(http, local::platform());
-        api.token = token;
-        home.new_recovery_code(&api).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
-    })
-}
-
-/// 恢复密码 on, changed or off (§6.4): Argon2id and the account's records off the main thread, then a fresh look.
-pub fn set_recovery_password(password: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
-    let Some(w) = the(cx).and_then(|rt| rt.e2ee_with()) else { return Task::ready(Err(String::new())) };
-    cx.background_spawn(async move {
-        let api = w.api();
-        w.home.set_recovery_password(&api, password.as_deref()).map_err(|e| { runtime::log(&format!("cloud: the recovery password: {e}")); e.to_string() })?;
-        if let Some(l) = super::e2ee::look(&w.home, &api) { let _ = w.tx.send(runtime::Event::E2ee(super::e2ee::News::Look(l))); }
-        Ok(())
-    })
-}
-
-/// A toast in the first window (an error the page can't show itself).
-pub fn failed(m: String, cx: &mut App) { toast(cx, crate::design::ToastTone::Error, m) }
 
 /// Signs another device out (a session id from `GET /v1/sessions`); the list is asked for again after.
 pub fn revoke_session(id: &str, cx: &mut App) {
@@ -655,18 +600,6 @@ pub fn focused(cx: &mut App) {
     if let Some(rt) = the(cx) && !rt.off {
         rt.pull_on_focus();
         rt.refresh_account(false);
-        if rt.e2ee.joins_focus_due() && let Some(w) = rt.e2ee_with() {
-            rt.e2ee.last_joins = Some(std::time::Instant::now());
-            super::e2ee::look_for_joins(w);
-        }
-    }
-}
-
-/// Checks for new devices asking to join right now (debounced by `JOINS_FOCUS_GAP`).
-pub fn check_joins(cx: &mut App) {
-    if let Some(rt) = the(cx) && rt.e2ee.joins_focus_due() && let Some(w) = rt.e2ee_with() {
-        rt.e2ee.last_joins = Some(std::time::Instant::now());
-        super::e2ee::look_for_joins(w);
     }
 }
 
@@ -1133,9 +1066,9 @@ fn setup_failed(m: impl Into<String>) -> Event { Event::Setup(Some(Setup::Failed
 /// Connects to a server of the person's own with its link (or address and key), pasted or from a
 /// `quietmd://…connect=` link: pairs off the main thread, then syncs with it from now on.
 pub fn connect(text: &str, cx: &mut App) {
-    let Some(c) = local::Connection::parse(text) else {
+    let Some(c) = fdl_core::app_url::Connection::parse(text) else {
         // the server's address alone: what's missing and where to get it, not 「这不是链接」
-        if let Some(base) = local::Connection::address_only(text) {
+        if let Some(base) = fdl_core::remote::cloud::local::address_only(text) {
             let cloudflare = !super::sync_first() && Home::for_base(&base).cloudflare_token().is_some();
             return setup(Some(Setup::Address { base, cloudflare }), cx);
         }
@@ -1222,7 +1155,7 @@ pub fn pair_device(cx: &mut App) {
     let Some(token) = rt.token.clone() else { return };
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-pair", move |api| {
         let p = api.pair_code()?;
-        let app_link = local::Connection::parse(&p.link).map(|c| c.app_link()).unwrap_or_else(|| p.link.clone());
+        let app_link = fdl_core::app_url::Connection::parse(&p.link).map(|c| c.app_link()).unwrap_or_else(|| p.link.clone());
         Ok(Some(Event::Setup(Some(Setup::Link { link: p.link, app_link, expires: Some(p.expires), key: false }))))
     });
 }
@@ -1233,7 +1166,7 @@ pub fn rotate_key(cx: &mut App) {
     let Some(token) = rt.token.clone() else { return };
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rotate-key", move |api| {
         let k = api.rotate_key()?;
-        let app_link = local::Connection::parse(&k.link).map(|c| c.app_link()).unwrap_or_else(|| k.link.clone());
+        let app_link = fdl_core::app_url::Connection::parse(&k.link).map(|c| c.app_link()).unwrap_or_else(|| k.link.clone());
         Ok(Some(Event::Setup(Some(Setup::Link { link: k.link, app_link, expires: None, key: true }))))
     });
 }
@@ -1300,7 +1233,7 @@ pub fn await_token(recover: Option<String>, cx: &mut App) {
     if finding {
         let url = fdl_core::remote::cloud::deploy::token_page();
         if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
-        super::ui::own::watch(cx);
+        crate::app::cloud::ui::own::watch(cx);
         return changed(cx);
     }
     runtime::background("cloud-country", move || {

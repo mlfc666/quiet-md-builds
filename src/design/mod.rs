@@ -19,6 +19,8 @@ pub mod button;
 pub mod calendar;
 pub mod card;
 pub mod control;
+#[cfg(test)]
+mod contract;
 pub mod dialog;
 pub mod field;
 pub mod focus;
@@ -330,7 +332,7 @@ pub fn window_radius(window: &Window) -> f32 {
             }
         };
         // macOS 26 on: the system's glass is there (`NSGlassEffectView`, new in 26)
-        return read().unwrap_or_else(|| if crate::native_header::supported() { 16. } else { 10. });
+        return read().unwrap_or_else(|| if crate::platform::glass() { 16. } else { 10. });
     }
     #[cfg(target_os = "windows")]
     {
@@ -368,6 +370,8 @@ pub mod menu_w {
 pub mod radius {
     /// Badges and switches (`rounded-4xl` / `rounded-full`).
     pub const PILL: f32 = 999.;
+    /// A sidebar row, and what is dragged as one (a block picked up in a note).
+    pub const ROW: f32 = 9.;
 }
 
 /// Type sizes (Tailwind's text-sm / text-xs).

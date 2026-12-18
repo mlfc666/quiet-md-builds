@@ -107,7 +107,7 @@ fn openable(url: &str) -> bool {
 /// another app's link (`external_link::follow`, which asks first where it should). False when it
 /// does not open.
 pub(crate) fn follow(cx: &mut App, url: &str) -> bool {
-    if crate::external_link::local_path(url).is_some() || crate::external_link::app_scheme(url).is_some() { crate::external_link::follow(cx, url) }
+    if crate::external_link::local_path(url).is_some() || crate::external_link::app_scheme(url).is_some() { crate::app::external_link::follow(cx, url) }
     else { open(cx, &normalize(url)) }
 }
 
@@ -579,7 +579,7 @@ impl Editor {
     pub(super) fn hold_link(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         if !crate::design::touch() { return false }
         let Some(lr) = self.link_under(p) else { return false };
-        crate::phone::haptic(crate::phone::Haptic::Medium);
+        crate::platform::haptic(crate::platform::Haptic::Medium);
         self.touch.menu = false;
         self.link_ui.held = Some(lr);
         cx.notify();
@@ -688,7 +688,7 @@ impl Editor {
         let submenu = more.then(|| {
             let u = url.clone();
             // A file or folder on this computer: where it is, too.
-            let here = crate::external_link::local_path(&url).filter(|_| crate::local_folders::can_reveal() && !cfg!(target_os = "ios"));
+            let here = crate::external_link::local_path(&url).filter(|_| crate::local_files::can_reveal() && !cfg!(target_os = "ios"));
             Popover::new("link-card-more")
                 .menu()
                 .absolute()
@@ -702,7 +702,7 @@ impl Editor {
                     e.link_ui.more = false;
                     e.toast_kind(ToastKind::Success, crate::l10n::text("链接已复制到剪贴板"), cx);
                 })))
-                .when_some(here, |m, p| m.child(menu_item("lc-reveal", "folder", crate::local_folders::show_in_files()).on_click(cx.listener(move |e, _, _, cx| {
+                .when_some(here, |m, p| m.child(menu_item("lc-reveal", "folder", crate::local_files::show_in_files()).on_click(cx.listener(move |e, _, _, cx| {
                     e.link_ui.more = false;
                     if !p.exists() { e.toast_kind(ToastKind::Error, crate::l10n::tr("文件已移走或删除", "The file was moved or deleted"), cx) }
                     else if crate::devtools::scripted() { eprintln!("devtools: reveal {}", p.display()) } else { cx.reveal_path(&p) }
@@ -793,7 +793,7 @@ impl Editor {
         }
         let at = self.button_under(p)?;
         let l = self.core.doc_link_at(at)?;
-        super::text::DOC_TITLES.with(|t| t.borrow().contains_key(&l.id)).then_some(LinkTo::Doc(l.id))
+        crate::rich_text::text::DOC_TITLES.with(|t| t.borrow().contains_key(&l.id)).then_some(LinkTo::Doc(l.id))
     }
 
     /// A middle click: a link to a page opens in a tab behind (a browser's way).

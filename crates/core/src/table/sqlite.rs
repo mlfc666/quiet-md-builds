@@ -57,7 +57,7 @@ pub fn create(path: &Path, base: &Base) -> Result<()> {
 }
 
 /// SQLite writes the file itself, past `vfs`: told to `writers` here, so an agent's table edit is noted like its pages.
-fn wrote(path: &Path) { crate::writers::saw(crate::writers::Op::Write(path.to_path_buf())) }
+fn wrote(path: &Path) { crate::journal::saw(crate::journal::Op::Write(path.to_path_buf())) }
 
 /// Write what `dirty` says changed, in one transaction. Nothing changed:
 /// the file is not touched. (A file that went missing is written whole.)

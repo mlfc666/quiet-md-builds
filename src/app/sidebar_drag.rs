@@ -7,7 +7,8 @@ use gpui::{prelude::FluentBuilder, *};
 use rustc_hash::FxHashMap;
 use std::{collections::HashSet, rc::Rc};
 use web_time::Instant;
-use crate::sidebar_drag::{DWELL, Drag, Drawer, Fade, HOVER_IN, HOVER_OUT, HOVER_SWITCH, Leaving, PITCH, Pill, QUICK, Row, RowCache, RowFx, SHOW, Spring, VANISH, animate_folding, faded, folder_click, group_gaps, row_face, slot_depth, takes_drop, top_slot, vx};
+use crate::sidebar_drag::{DWELL, Drag, Drawer, Leaving, PITCH, Pill, Row, RowCache, RowFx, animate_folding, faded, folder_click, group_gaps, row_face, slot_depth, takes_drop, top_slot, vx};
+use crate::design::motion::{Fade, HOVER_IN, HOVER_OUT, HOVER_SWITCH, QUICK, SHOW, Spring, VANISH};
 
 impl Workspace {
     /// The tree's rows as shown (folded folders' insides left out), each with its depth, for the
@@ -115,7 +116,7 @@ impl Workspace {
         self.arm_folder_drag(id, at, cx);
         if self.folder_drag.active.is_none() { return false; }
         log::info!("touch: sidebar row {id} picked up at {at:?}");
-        crate::phone::haptic(crate::phone::Haptic::Medium);
+        crate::platform::haptic(crate::platform::Haptic::Medium);
         self.lift_folder_drag(window, cx);
         self.project_folder_drop();
         true
@@ -181,7 +182,7 @@ impl Workspace {
         if let Some((i, r)) = folder {
             if d.hover.as_ref().is_none_or(|(id, _)| *id != r.entry.id) {
                 d.hover = Some((r.entry.id.clone(), Instant::now()));
-                crate::phone::haptic(crate::phone::Haptic::Light);
+                crate::platform::haptic(crate::platform::Haptic::Light);
                 d.initial_depth = r.depth + 1; d.start.x = d.at.x;
                 // The folder notices the row: a small bounce as its lid opens.
                 if let Some(f) = self.folder_drag.fx.get_mut(&r.entry.id) { f.pop.v += 3.2; }

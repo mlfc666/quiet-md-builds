@@ -16,7 +16,8 @@ use crate::editor_ui::ToastKind;
 use crate::input::{TextField, TextFieldEvent};
 use crate::model::*;
 use crate::l10n::tr;
-use fdl_core::comments::{self, Reply, Span, Thread};
+use fdl_core::model::{Reply, Thread};
+use fdl_core::comments::{self, Span};
 use crate::editor_ui::TipExt;
 use gpui::{prelude::FluentBuilder, *};
 use std::ops::Range;
@@ -222,7 +223,7 @@ impl CommentUi {
 
 /// A document's title now (renamed since it was linked), from the library's list.
 fn doc_title(id: &str) -> Option<String> {
-    super::text::DOC_TITLES.with(|t| t.borrow().get(id).map(|(t, _)| crate::l10n::display_title(t)))
+    crate::rich_text::text::DOC_TITLES.with(|t| t.borrow().get(id).map(|(t, _)| crate::l10n::display_title(t)))
 }
 
 /// When a reply was written, as 搜索's results say it: 刚刚, N 分钟前, 今天 14:05, 12月6日 14:05, 2025年12月6日.
@@ -1584,7 +1585,7 @@ fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -
     let b = div().id(id).min_h(px(REPLY_H)).px(px(10.)).py(px(4.)).flex().items_center().rounded(px(crate::design::R - 6.)).bg(color::field()).border_1()
                 // 飞书: typing, the edge takes the emphasis colour; ours is every field's focus ring (design::field)
         .map(|d| if focused { d.border_color(color::ring()).shadow(vec![crate::design::shadow::ring(color::focus_ring(), 3.)]) } else { d.border_color(color::input()) });
-    crate::gallery::text_in(f, b, cx)
+    crate::input::text_in(f, b, cx)
 }
 
 /// 取消 and 发送 (or 确认), at the right under a box.

@@ -11,7 +11,8 @@ use crate::design::Pointer;
 use crate::ui::{ROW_RADIUS, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::collections::HashSet;
-use crate::tree::{MoveDialog, Tree, note_faces, one_top, shown_row};
+use crate::tree::{MoveDialog, Tree, one_top, shown_row};
+use crate::entries::note_faces;
 
 impl Workspace {
     /// Ancestors of `id`, top level first.

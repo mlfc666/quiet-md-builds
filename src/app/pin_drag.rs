@@ -1,7 +1,8 @@
 //! The window's side of `pin_drag` (its `impl Workspace`): moved here from src/pin_drag.rs,
 //! which keeps the feature's own types and logic.
 use crate::app::Workspace;
-use crate::sidebar_drag::{Fade, Spring, faded, row_face};
+use crate::sidebar_drag::{faded, row_face};
+use crate::design::motion::{Fade, Spring};
 use crate::theme::{self, Theme};
 use gpui::{prelude::FluentBuilder, *};
 use web_time::Instant;

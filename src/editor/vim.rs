@@ -24,15 +24,6 @@ const WHICH_KEY_DELAY_SPACE: std::time::Duration = std::time::Duration::from_mil
 
 pub fn bind_keys(cx: &mut App) { cx.bind_keys([KeyBinding::new("cmd-shift-j", ToggleVim, None)]); }
 
-impl crate::app::Workspace {
-    /// ⌘⇧J: flips 设置's Vim 编辑模式 (preferences.json) and says what it did.
-    pub fn toggle_vim(&mut self, cx: &mut Context<Self>) {
-        let on = !crate::prefs::vim();
-        self.set_pref(|p| p.vim = on, cx);
-        self.show_toast(if on { tr("Vim 编辑模式已打开", "Vim mode on") } else { tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
-    }
-}
-
 /// The which-key card's delay for what waits for a key (Flash, a prefix, an operator).
 fn which_key_delay(flash: bool, prefix: Option<PendingPrefix>, op: Option<Operator>) -> Option<std::time::Duration> {
     if prefix == Some(PendingPrefix::Space) { return Some(WHICH_KEY_DELAY_SPACE) }
@@ -165,11 +156,11 @@ impl Editor {
                 }
             }
             VimViewCmd::StartFlash => { self.refresh_flash_targets(); cx.notify(); }
-            VimViewCmd::JumpHistory { forward } => window.dispatch_action(if forward { Box::new(crate::nav_history::GoForward) } else { Box::new(crate::nav_history::GoBack) }, cx),
+            VimViewCmd::JumpHistory { forward } => window.dispatch_action(if forward { Box::new(crate::shell::GoForward) } else { Box::new(crate::shell::GoBack) }, cx),
             VimViewCmd::OpenBufferSwitcher => cx.emit(EditorEvent::Search(String::new())),
             VimViewCmd::ToggleCatalogue => { let on = !self.cat_pinned; self.set_cat_pinned(on, cx); }
             VimViewCmd::ToggleSidebar => window.dispatch_action(Box::new(crate::shell::ToggleSidebar), cx),
-            VimViewCmd::ToggleShortcuts => window.dispatch_action(Box::new(crate::modes::ToggleShortcuts), cx),
+            VimViewCmd::ToggleShortcuts => window.dispatch_action(Box::new(crate::shell::ToggleShortcuts), cx),
         }
         true
     }

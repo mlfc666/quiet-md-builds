@@ -161,7 +161,7 @@ pub fn count_docs(path: &Path, limit: usize) -> usize {
 pub fn open(path: &Path) -> anyhow::Result<Source> {
     let mut src = Source { notebooks: vec![], assets: vec![], avs: vec![], unpacked: None };
     if path.fs_is_file() {
-        let bytes = crate::store::read_bounded(path, ZIP_LIMIT)?;
+        let bytes = crate::vfs::read_bounded(path, ZIP_LIMIT)?;
         let dir = crate::vfs::temp_dir().join(format!("quiet-md-siyuan-{}", uuid::Uuid::new_v4()));
         src.unpacked = Some(dir.clone());
         zip::unpack(&bytes, &dir)?;
@@ -296,7 +296,7 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
         }
     }
     let files: Vec<Option<PathBuf>> = lib.iter().map(|id| store.file_path(id)).collect();
-    let mut assets = Assets::new(Store::assets_in(store.top_dir()));
+    let mut assets = Assets::new(crate::library_paths::assets_in(store.top_dir()));
     // The databases as 数据表, before the pages that show them.
     #[cfg(not(target_family = "wasm"))]
     let tables = if dbs.data_tables() { data_tables(store, src, &docs, &index, &lib, &files, &report.folders.clone(), labels, &mut assets, &mut report) } else { HashMap::new() };
@@ -350,7 +350,7 @@ fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<St
         let Some(folder) = folders.get(nb) else { continue };
         let dir = store.folder_dir(Some(folder)).map(|d| table::rel_of(&top, &d)).unwrap_or_default();
         let mut asset = |href: &str| -> Option<String> {
-            let rest = crate::markdown::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
+            let rest = crate::paths::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
             let from = src.assets.iter().map(|d| d.join(&rest)).find(|p| p.fs_is_file())?;
             assets.copy(&from).map(|to| table::rel_of(&top, &to))
         };
@@ -944,7 +944,7 @@ impl Conv<'_> {
     /// Where a 思源 asset path (`assets/…`, beside the document or in the
     /// workspace) is on disk.
     fn asset(&self, href: &str) -> Option<PathBuf> {
-        let href = crate::markdown::percent_decode(href.trim());
+        let href = crate::paths::percent_decode(href.trim());
         let href = href.trim_start_matches("./");
         if let Some(p) = href.strip_prefix("file://").map(PathBuf::from) { return p.fs_is_file().then_some(p) }
         let rest = href.strip_prefix("assets/")?;

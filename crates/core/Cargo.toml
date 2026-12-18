@@ -14,6 +14,14 @@ authors = ["s1dashu"]
 # build, which fetches crates/web-parts for it the first time a page has a diagram.
 default = ["mermaid"]
 mermaid = ["dep:pele-rs"]
+# What the tests make end-to-end encrypted libraries with, as 0.2.8–0.2.13 did (the keys set up, a
+# folder encrypted): for the web client's tests of making them plaintext. Goes with the migration.
+e2ee-fixtures = []
+
+# Needs the fixtures that make an encrypted library (`--features e2ee-fixtures`).
+[[test]]
+name = "cloud_decrypt_staging"
+required-features = ["e2ee-fixtures"]
 
 [dependencies]
 anyhow = "1.0.104"
@@ -47,9 +55,6 @@ sha3 = "0.10"
 x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
 ed25519-dalek = { version = "2", features = ["zeroize"] }
 ml-kem = { version = "0.2", features = ["deterministic", "zeroize"] }
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
-spake2 = { version = "0.4", default-features = false }
-rand_core = "0.6"
 bip39 = { version = "2", default-features = false, features = ["std", "chinese-simplified"] }
 zeroize = "1"
 getrandom = "0.3"

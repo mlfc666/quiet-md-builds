@@ -209,7 +209,7 @@ impl Workspace {
             .on_click(cx.listener(|w, _, _, cx| { w.create_nav.sub = Some(Sub::Import); cx.notify(); }));
         let focus = nav.focus.clone();
         let menu = Popover::new("create-items").menu().fit(crate::design::room(pos, corner)).w(px(menu_w::SM))
-            .modal(crate::docmenu::on_ws(cx, |w, cx| { w.create_menu = None; cx.notify(); }))
+            .modal(crate::app::docmenu::on_ws(cx, |w, cx| { w.create_menu = None; cx.notify(); }))
             .when_some(focus, |d, f| d.track_focus(&f))
             .on_key_down(cx.listener(|w, ev: &KeyDownEvent, window, cx| if w.create_menu_key(&ev.keystroke.key, window, cx) { cx.stop_propagation(); }))
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -405,20 +405,18 @@ impl Workspace {
     pub(crate) fn render_folder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let id = self.folder_current.clone().unwrap_or_default();
         let header = self.topbar(&id, window, cx);
-        // end-to-end encryption needing the person (this device waiting to be let in, a new device asking)
-        let banner = self.e2ee_banner(24., cx);
         let children = self.level_entries(Some(&id));
         // 瀑布流 lists the pictures too; until they are read it shows nothing rather than the wrong view
         let view = self.page_view(&id, &children, cx);
         // a phone's page (in 批量管理 here) has no 瀑布流
         if !self.phone(window) && view.is_none_or(|v| v == crate::masonry::PageView::Masonry) {
             let body = self.render_masonry(&id, &children, window, cx).unwrap_or_else(|| div().flex_1().into_any_element());
-            return div().size_full().flex().flex_col().child(header).children(banner).child(body).into_any_element();
+            return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
         }
         // 表格: the folder's pages as a 数据表, a column per property (`folder_table.rs`)
         if !self.phone(window) && view == Some(crate::masonry::PageView::Table) {
             let body = self.render_folder_table(&id, window, cx);
-            return div().size_full().flex().flex_col().child(header).children(banner).child(body).into_any_element();
+            return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
         }
         // the grid scrolls right up to the header: its 8 above the cards is inside the list (`render_page_grid`),
         // not a band between, where a scrolling row was cut off 8 under the header
@@ -436,7 +434,7 @@ impl Workspace {
             let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
             self.page_keys(items, children.iter().map(|e| e.id.clone()).collect(), window, cx)
         };
-        div().size_full().flex().flex_col().child(header).children(banner).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
+        div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
     }
 
     pub(crate) fn folder_row_menu(&self, m: crate::shell::RowMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -452,11 +450,11 @@ impl Workspace {
         // the page header's "…" leads with 批量管理 over the page (the header has no button of its own), as a
         // top-level folder's "…" does
         let page = m.from.as_deref() == Some(crate::folder_page::header::TB_MORE);
-        let sub = crate::folder_page::row_sort_sub();
+        let sub = crate::app::folder_page::row_sort_sub();
         let menu = crate::design::Popover::new("folder-row-menu").menu().fit(crate::design::room(pos, m.corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, ev: &MouseDownEvent, _, cx| { if crate::folder_page::in_sort_sub(ev.position) { return } w.row_menu = None; cx.notify(); }))
             .on_mouse_move(self.sort_sub_shut(sub.clone(), cx))
-            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
+            .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
             .when(page, |d| d.child(row("fr-batch", "batch", crate::l10n::text("批量管理"))
                 .on_click(cx.listener(|w, _, _, cx| { w.row_menu = None; w.batch = Some(vec![]); w.batch_top = None; w.folder_page.view_menu = false; cx.notify(); }))))
             .when(create, |d| d
@@ -477,7 +475,7 @@ impl Workspace {
             // 文件夹级排序: how this folder sorts what is in it; not in its page's "…", where 显示 › 仅此文件夹
             // is the same thing
             .when(!page, |d| d.child(self.folder_sort_row("fr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx)))
-            .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_folders::can_reveal()), |d, dir| d.child(row("fr-reveal", "folder", crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
+            .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_files::can_reveal()), |d, dir| d.child(row("fr-reveal", "folder", crate::local_files::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
             // the folder as one .zip, its pictures inside wherever the library keeps them (folder_zip)
             .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::folder_zip::offered()), |d, dir| d.child(row("fr-zip", "export", crate::folder_zip::label()).on_click(cx.listener(move |w, _, window, cx| w.export_folder_zip(dir.clone(), window, cx)))))
             .children(crate::app::copy_path::items(&m.id, true, cx))
@@ -518,7 +516,7 @@ impl Workspace {
         let (items, pos, corner) = self.crumb_menu.clone()?;
         let menu = crate::design::Popover::new("crumb-menu").menu().fit(crate::design::room(pos, corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.crumb_menu = None; cx.notify(); }))
-            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.crumb_menu = None; cx.notify(); }))
+            .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.crumb_menu = None; cx.notify(); }))
             .children(items.into_iter().enumerate().map(|(i, (label, target))| crate::design::MenuItem::new(("crumb-item", i)).label(label)
                 .on_click(cx.listener(move |w, _, window, cx| {
                     w.crumb_menu = None;

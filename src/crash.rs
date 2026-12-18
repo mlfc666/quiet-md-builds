@@ -506,7 +506,7 @@ fn send_all() {
         if f.to_string_lossy().ends_with(".sent.json") { continue }
         let Some(rec) = std::fs::read(f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
         let body = payload(&rec, &id);
-        let mut c = crate::update::curl_command(testing());
+        let mut c = crate::curl::curl_command(testing());
         c.args(["--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", &url()])
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         let Ok(mut child) = c.spawn() else { return };

@@ -55,7 +55,7 @@ pub(super) fn step(phase: &str, ws: &mut Workspace, window: &mut Window, cx: &mu
             std::fs::write(path, text.replace("MARK", "DISK")).unwrap();
             // Edit before yielding back to either window's file watcher.
             ws.editor.as_ref().unwrap().update(cx, |e, cx| {
-                e.core.checkpoint(crate::editor::core::EditKind::Other);
+                e.core.checkpoint(fdl_core::editor::core::EditKind::Other);
                 e.core.insert_text("LOCAL");
                 e.changed(window, cx);
             });

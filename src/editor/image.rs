@@ -2021,7 +2021,7 @@ impl Editor {
             // (a phone has no path to give: its pictures are the app's own)
             let shows = !crate::design::touch();
             // (upright on a phone the bar has no room for it either)
-            let target = target.filter(|_| crate::local_folders::can_reveal() && !tight);
+            let target = target.filter(|_| crate::local_files::can_reveal() && !tight);
             if shows || target.is_some() {
                 bar = bar.child(sep());
                 widths.push(tw::SEPARATOR);
@@ -2034,7 +2034,7 @@ impl Editor {
             if let Some(target) = target {
                 bar = bar.child(
                     Button::ghost("itb-reveal").sized(ButtonSize::Sm).icon("folder")
-                        .tip_above(crate::local_folders::show_in_files(), None)
+                        .tip_above(crate::local_files::show_in_files(), None)
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
                             window.prevent_default();
@@ -2257,7 +2257,7 @@ impl Editor {
             if !side && y > 90. {
                 // It fades out from where the finger left it.
                 lb.pull = (0., y);
-                crate::phone::haptic(crate::phone::Haptic::Light);
+                crate::platform::haptic(crate::platform::Haptic::Light);
                 self.close_lightbox(window, cx);
             } else if side && x.abs() > 70. {
                 self.lb_go(if x < 0. { 1 } else { -1 }, cx);
@@ -3285,7 +3285,7 @@ pub(crate) fn local_image_path(line: &str) -> Option<PathBuf> {
 /// (`file:///C:/…` on Windows). None for a URL, `data:` or a relative path.
 pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
     // `file://…?lastModify=…` (Obsidian, Typora): the file without the query.
-    if let Some(p) = crate::markdown::file_url(src) { return p.fs_is_absolute().then_some(p) }
+    if let Some(p) = fdl_core::paths::file_url(src) { return p.fs_is_absolute().then_some(p) }
     let p = Path::new(src);
     (p.fs_is_absolute() && !src.contains("://")).then(|| p.to_path_buf())
 }
