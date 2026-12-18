@@ -429,6 +429,9 @@ pub struct Editor {
     pub history_drawer: bool,
     /// Blocks this snapshot added or rewrote, tinted while 显示改动 is on.
     pub diff_marks: Option<std::collections::HashMap<BlockId, fdl_core::changes::Change>>,
+    /// Fills an embedding app puts behind blocks (`set_block_fills`), drawn where 显示改动's are
+    /// and ahead of them; none by default, which leaves the page as it was.
+    pub(super) block_fills: std::collections::HashMap<BlockId, Hsla>,
     /// Cloud sync's conflict bars over this document (`conflict_bar`), which show the other
     /// side, and where each sits as last placed (`cloud_place`).
     pub cloud_bars: Vec<crate::editor::conflict_bar::Bar>,
@@ -459,6 +462,22 @@ impl EventEmitter<EditorEvent> for Editor {}
 pub struct CloudPlace { pub key: Option<(u64, u64)>, pub at: rustc_hash::FxHashMap<BlockId, Vec<(usize, bool)>>, pub head: Vec<usize>, pub bars: u64, pub stale: rustc_hash::FxHashSet<usize> }
 
 impl Editor {
+    /// A fill behind each of these blocks, for an app that embeds the editor to mark blocks its own
+    /// way (who last changed each, say): set the whole map each time, an empty one clears them.
+    /// They sit where 版本历史's 显示改动 tints do and win over them; blocks the document no longer
+    /// has are ignored. Only the paint changes: no layout, no edit, no undo step.
+    // Nothing in Quiet calls these: they are for apps that build the editor in as a library.
+    #[allow(dead_code)]
+    pub fn set_block_fills(&mut self, fills: std::collections::HashMap<BlockId, Hsla>, cx: &mut Context<Self>) {
+        if fills == self.block_fills { return }
+        self.block_fills = fills;
+        cx.notify();
+    }
+
+    /// The fills `set_block_fills` gave.
+    #[allow(dead_code)]
+    pub fn block_fills(&self) -> &std::collections::HashMap<BlockId, Hsla> { &self.block_fills }
+
     /// New conflict bars for this document (none: they all go).
     pub fn set_cloud_bars(&mut self, bars: Vec<crate::editor::conflict_bar::Bar>, cx: &mut Context<Self>) {
         if bars == self.cloud_bars { return }
@@ -770,6 +789,7 @@ impl Editor {
             locked: false,
             history_drawer: false,
             diff_marks: None,
+            block_fills: Default::default(),
             cloud_bars: vec![],
             cloud_open: Default::default(),
             cloud_place: Default::default(),

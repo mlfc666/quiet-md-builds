@@ -35,6 +35,7 @@
 //! - 9bda46b2 fields undo their typing and a composition .... test: field_ours::undoes_typing (its menu keys: menu::tests)
 //! - 366d03b8 email field: 。＠ full-width to ASCII ........... test: field_ours::email_is_ascii; device: the email keyboard (Android, iOS)
 //! - 8bebfaf8 #143 a long line scrolls with the caret ....... test: field_ours::scrolls_with_the_caret
+//! - (forms) ↩ / Esc reach the form once, ↑↓ too, Tab goes on  test: field_ours::keys_are_the_forms
 //! - f26d249e #620 a tap brings Android's keyboard back ..... device: Android (the test platform has no software keyboard)
 //! - 189476ea iOS paste through the system edit menu ....... device: iOS (UIEditMenuInteraction)
 //! - fe3ea79e touch edit menu on long-press, double tap .... device: a touch screen; its other restores: control::tests, focus::tests
@@ -118,6 +119,27 @@ pub(crate) trait FieldDriver: Sized {
     /// which places an input method's candidates).
     fn field_bounds(&mut self) -> Bounds<Pixels>;
     fn caret_bounds(&mut self) -> Option<Bounds<Pixels>>;
+    /// The events the field sent its form since last asked.
+    fn events(&mut self) -> Vec<crate::input::TextFieldEvent> { FIELD_SAID.with(|e| e.take()) }
+    /// The keys that went on past the field to what is around it, since last asked.
+    fn passed(&mut self) -> Vec<String> { FIELD_PASSED.with(|e| e.take()) }
+}
+
+thread_local! {
+    static FIELD_SAID: std::cell::RefCell<Vec<crate::input::TextFieldEvent>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FIELD_PASSED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What hears a field (`events`, `passed`): its form, and the element around it.
+fn field_heard<T: EventEmitter<crate::input::TextFieldEvent>>(cx: &mut VisualTestContext, field: &Entity<T>) {
+    cx.update(|_, cx| cx.subscribe(field, |_, ev: &crate::input::TextFieldEvent, _| FIELD_SAID.with(|e| e.borrow_mut().push(*ev))).detach());
+}
+/// (taking Tab, as the window's root does: `focus::root`)
+fn around() -> Div {
+    div().size_full().on_key_down(|e: &KeyDownEvent, _, cx| {
+        FIELD_PASSED.with(|p| p.borrow_mut().push(e.keystroke.key.clone()));
+        if e.keystroke.key == "tab" { cx.stop_propagation() }
+    })
 }
 
 // ---- the contract ----
@@ -217,6 +239,27 @@ fn field_scrolls_with_the_caret<F: FieldDriver>(cx: &mut TestAppContext) {
     assert!(caret.left() >= field.left() && caret.left() <= field.right(), "back at the start, in view again: {caret:?} in {field:?}");
 }
 
+/// ↩ submits and Esc cancels the form, once, and the key goes no further (a dialog's own ↩ doesn't
+/// run its action as well); ⇧↩ and ⌘↩ are submits of their own (查找's previous match, 搜索's new
+/// tab); ↑ ↓ are the form's (a list under a search field); Tab goes on, to the window's next control.
+fn field_keys_are_the_forms<F: FieldDriver>(cx: &mut TestAppContext) {
+    use crate::input::TextFieldEvent::*;
+    let mut f = F::open(cx, "name", false);
+    f.events(); f.passed();
+    f.keys("enter");
+    assert_eq!(f.events(), [Submit]);
+    f.keys("shift-enter cmd-enter");
+    assert_eq!(f.events(), [ShiftSubmit, SecondarySubmit]);
+    f.keys("escape");
+    assert_eq!(f.events(), [Cancel]);
+    f.keys("up down");
+    assert_eq!(f.events(), [Up, Down]);
+    assert_eq!(f.passed(), Vec::<String>::new(), "the form's keys stop at the field");
+    f.keys("tab");
+    assert_eq!((f.events(), f.passed()), (vec![], vec!["tab".to_string()]), "Tab goes on to the window");
+    assert_eq!(f.text(), "name");
+}
+
 /// Every field check, as tests named `<implementation>::<check>`.
 macro_rules! field_contract {
     ($imp:ident, $driver:ty) => {
@@ -230,6 +273,7 @@ macro_rules! field_contract {
             #[gpui::test] fn undoes_typing(cx: &mut TestAppContext) { field_undoes_typing::<$driver>(cx) }
             #[gpui::test] fn email_is_ascii(cx: &mut TestAppContext) { field_email_is_ascii::<$driver>(cx) }
             #[gpui::test] fn scrolls_with_the_caret(cx: &mut TestAppContext) { super::field_scrolls_with_the_caret::<$driver>(cx) }
+            #[gpui::test] fn keys_are_the_forms(cx: &mut TestAppContext) { super::field_keys_are_the_forms::<$driver>(cx) }
         }
     };
 }
@@ -240,7 +284,7 @@ struct Host(Entity<crate::input::TextField>, std::rc::Rc<std::cell::Cell<Option<
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let at = self.1.clone();
-        div().size_full().child(div().relative().w(px(240.)).h(px(32.)).child(self.0.clone())
+        around().child(div().relative().w(px(240.)).h(px(32.)).child(self.0.clone())
             .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()))
     }
 }
@@ -268,6 +312,7 @@ impl FieldDriver for OurField {
             t.set_text(text, cx);
             window.focus(&t.focus_handle(cx), cx);
         }));
+        field_heard(&mut vcx, &field);
         vcx.run_until_parked();
         OurField { cx: vcx, field, at }
     }

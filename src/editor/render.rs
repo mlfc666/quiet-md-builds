@@ -2286,14 +2286,10 @@ impl Editor {
 }
 
 impl Editor {
-    /// 版本历史 显示改动: the fill behind a block this snapshot added or
-    /// rewrote. None while the toggle is off (the map itself is dropped).
+    /// The fill behind a block: the embedding app's (`set_block_fills`), else 版本历史 显示改动's
+    /// for one this snapshot added or rewrote. None for most blocks.
     pub(super) fn mark_fill(&self, id: BlockId) -> Option<Hsla> {
-        use fdl_core::changes::Change;
-        Some(match self.diff_marks.as_ref()?.get(&id)? {
-            Change::Added => crate::theme::ca(crate::theme::craft::old::G500, 0.10),
-            Change::Changed => crate::theme::ca(crate::theme::craft::old::O500, 0.12),
-        })
+        mark_fill(id, &self.block_fills, self.diff_marks.as_ref())
     }
 
     /// 放大 / 缩小's percentage at the note's bottom right (shadcn's `Badge`), a
@@ -3032,6 +3028,43 @@ fn block_placeholder(kind: &BlockKind, empty: bool, cell: bool, read_only: bool,
         // Empty headings always show "H1"…"H9", focused or not.
         BlockKind::Heading { level, .. } if empty => Some(format!("H{level}").into()),
         _ => None,
+    }
+}
+
+/// `Editor::mark_fill` with its inputs spelled out; the diff marks are None while 显示改动 is off.
+fn mark_fill(id: BlockId, host: &HashMap<BlockId, Hsla>, marks: Option<&HashMap<BlockId, fdl_core::changes::Change>>) -> Option<Hsla> {
+    use fdl_core::changes::Change;
+    if let Some(f) = host.get(&id) { return Some(*f) }
+    Some(match marks?.get(&id)? {
+        Change::Added => crate::theme::ca(crate::theme::craft::old::G500, 0.10),
+        Change::Changed => crate::theme::ca(crate::theme::craft::old::O500, 0.12),
+    })
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::mark_fill;
+    use crate::model::BlockId;
+    use fdl_core::changes::Change;
+    use gpui::{hsla, Hsla};
+    use std::collections::HashMap;
+
+    #[test]
+    fn host_block_fills_win_over_diff_marks_and_default_to_none() {
+        let (a, b, c) = (BlockId(1), BlockId(2), BlockId(3));
+        let none = HashMap::new();
+        // Nothing set: no fill anywhere, the page as it always was.
+        assert_eq!(mark_fill(a, &none, None), None);
+        let marks: HashMap<_, _> = [(a, Change::Added), (b, Change::Changed)].into();
+        let added = mark_fill(a, &none, Some(&marks)).unwrap();
+        assert_ne!(added, mark_fill(b, &none, Some(&marks)).unwrap());
+        let red: Hsla = hsla(0., 0.8, 0.5, 0.15);
+        let host: HashMap<_, _> = [(a, red), (c, red)].into();
+        // The host's fill wins where both have one, and stands alone where only it does.
+        assert_eq!(mark_fill(a, &host, Some(&marks)), Some(red));
+        assert_eq!(mark_fill(c, &host, None), Some(red));
+        // A block only 显示改动 marks keeps its tint.
+        assert!(mark_fill(b, &host, Some(&marks)).is_some_and(|f| f != red));
     }
 }
 

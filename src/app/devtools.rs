@@ -355,6 +355,19 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     continue
                 }
+                // `hostrows <title>|<row>|<row>…`: the sidebar's host section (`sidebar_tree::host_rows`), as an
+                // app embedding Quiet sets it; a click on a row logs `devtools: host open <row>`. Bare: none.
+                "hostrows" => {
+                    use crate::sidebar_tree::host_rows::{HostRow, HostSection, set};
+                    let mut parts = rest.trim().split('|').map(str::trim).filter(|p| !p.is_empty());
+                    let section = parts.next().map(|title| HostSection {
+                        title: title.to_string(),
+                        rows: parts.map(|t| HostRow { id: t.to_lowercase(), title: t.to_string(), icon: "doc" }).collect(),
+                        open: std::rc::Rc::new(|id, _, _| eprintln!("devtools: host open {id}")),
+                    });
+                    cx.update(|cx| { set(section, cx); });
+                    continue
+                }
                 // `listed`: waits up to 10 minutes for the library's listing (a first read of a big
                 // library on Windows), so that what follows finds the parse cache written.
                 "listed" => {

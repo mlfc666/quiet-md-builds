@@ -75,6 +75,18 @@ impl Workspace {
             if in_batch { fixed = fixed.child(div().when(first, |d| d.mt(px(-SECTION_TOP))).child(self.sidebar_section(1, crate::l10n::text("我的文档"), cx))); }
             list = list.child(self.render_folder_rows(window, cx));
         }
+        // An embedding app's rows (`sidebar_tree::host_rows`, agent-im's 与我共享), after the folders under
+        // a heading of their own, folded as 置顶's is (the third fold).
+        if let Some(host) = crate::sidebar_tree::host_rows::get(cx) {
+            list = list.child(div().h(px(GROUP_GAP - SECTION_TOP))).child(self.sidebar_section(2, &host.title, cx));
+            if !self.sidebar.read(cx).folded[2] {
+                let open = host.open.clone();
+                let to: crate::sidebar_tree::host_rows::OnHost = Rc::new(move |a, window, cx| match a {
+                    crate::sidebar_tree::host_rows::HostAct::Open(id) => open(&id, window, cx),
+                });
+                list = list.child(crate::sidebar_tree::host_rows::rows(&host, &to));
+            }
+        }
         // The first listing still running: grey rows in place of the tree, fading out over it once it is here.
         let load = if crate::loading::adding(cx) { crate::loading::Phase::Gone } else { crate::loading::phase(cx) };
         if load.loading() { list = div().flex().flex_col().px(px(SB_X)).pb(px(8.)).child(crate::loading::sidebar_rows(load, crate::loading::t(cx))); }

@@ -58,3 +58,4 @@ impl Sidebar {
 pub(crate) mod rows;
 pub(crate) mod row_menu;
 pub(crate) mod footer;
+pub mod host_rows;

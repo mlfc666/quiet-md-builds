@@ -411,7 +411,7 @@ fn main() {
     crash::install();
     hotpatch::start();
     // the design system's 组件库 panel alone: no library, no main window (src/gallery)
-    if gallery::wanted() { return gallery::run(); }
+    if gallery::wanted() { devtools::set_driver(app::devtools::start); return gallery::run(); }
     // `quiet render`: one document drawn into a PNG, nothing on screen, then quit (src/render.rs)
     if let Some(r) = render::wanted() { return render::run(r); }
     let scripted = devtools::scripted();
