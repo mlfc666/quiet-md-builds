@@ -86,7 +86,7 @@ use gpui::prelude::FluentBuilder;
 impl Editor {
     /// The table with the focus, if one has it, and what is selected in it (an agent's context).
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    pub(super) fn table_pick(&self, window: &Window, cx: &App) -> Option<(BlockId, Option<crate::agent_panel::TablePick>)> {
+    pub(super) fn table_pick(&self, window: &Window, cx: &App) -> Option<(BlockId, Option<crate::agent_context::TablePick>)> {
         self.datatables.views.iter().find(|(_, (v, _))| v.read(cx).focus.contains_focused(window, cx)).map(|(id, (v, _))| (*id, crate::table::ask_pick(v.read(cx), cx)))
     }
 

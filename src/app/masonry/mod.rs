@@ -1,6 +1,5 @@
 //! The window's side of `masonry` (its `impl Workspace`): moved here from src/masonry/mod.rs,
 //! which keeps the feature's own types and logic.
-pub(crate) mod viewer;
 use crate::app::Workspace;
 use crate::design::{self, color, shadow};
 use crate::folder_page::{PageSort, SortDir};
@@ -196,7 +195,7 @@ impl Workspace {
         m.springs.retain(|k, _| seen.contains(k));
         // ---- decoding: more decoders while this shows, those on screen first (nearest the
         // middle), then those coming
-        crate::editor::image::boost_decoders();
+        crate::pictures::boost_decoders();
         let mid = top + view_h / 2.;
         // the viewer's picture and its neighbours before all, then the one under the pointer
         // the picture the pointer rests on (not one passing under it as the view scrolls): it leans
@@ -216,7 +215,7 @@ impl Workspace {
             (pics[pi].path.clone(), 4 + d as u32 + if on { 0 } else { 1 << 20 })
         }).collect();
         for (r, p) in first.into_iter().enumerate() { ranks.insert(p, r as u32); }
-        crate::editor::image::rank_pictures(ranks);
+        crate::pictures::rank_pictures(ranks);
         let vp = window.viewport_size();
         let (vw, vh) = (f32::from(vp.width) - mz.left.get(), f32::from(vp.height));
         // ---- decode size: held while a slider is; the last size drawn while the next decodes
@@ -242,14 +241,14 @@ impl Workspace {
                 Kind::Pic(pi) => {
                     let pic = &pics[pi];
                     let (path, path2, ratio) = (pic.path.clone(), pic.path.clone(), pic.ratio());
-                    let (key, folder) = (c.key.clone(), folder.to_string());
+                    let key = c.key.clone();
                     let (all, order) = (pics.clone(), cards.pics.clone());
                     // Until it decodes: its last decode a few pixels a side, stretched soft as a blur
                     // (or its colour); then it comes in over it. Once in, the card has no fill: the
                     // picture's edge pixels are sampled half transparent, and a dark picture's mean
                     // colour showed through them as a black rim.
-                    let tiny = crate::editor::image::tiny(&path);
-                    let t = crate::editor::image::picture_ready(&path, decode_long(dec, ratio), cx).map_or(0., |r| (now.duration_since(r).as_secs_f32() / FADE).min(1.));
+                    let tiny = crate::pictures::tiny(&path);
+                    let t = crate::pictures::picture_ready(&path, decode_long(dec, ratio), cx).map_or(0., |r| (now.duration_since(r).as_secs_f32() / FADE).min(1.));
                     if t < 1. { fading = true; }
                     let shown_a = 1. - (1. - t) * (1. - t);
                     // under the pointer: in slowly, out quickly, from wherever it is
@@ -265,16 +264,16 @@ impl Workspace {
                         .children(tiny.filter(|_| t < 1.).map(|(im, _)| img(ImageSource::Render(im)).absolute().inset_0().size_full().rounded(px(RADIUS)).object_fit(ObjectFit::Cover)))
                         // grown, the picture is painted past the card's box and clipped to its round corners
                         .when(zoomed, |d| d.child(canvas(|_, _, _| {}, move |b, _, window, cx| {
-                            let Some(im) = crate::editor::image::board_picture(&path3, long * 1.5, window, cx).or_else(|| crate::editor::image::board_picture(&path3, long, window, cx)) else { return };
+                            let Some(im) = crate::pictures::board_picture(&path3, long * 1.5, window, cx).or_else(|| crate::pictures::board_picture(&path3, long, window, cx)) else { return };
                             let fit = ObjectFit::Cover.get_bounds(b, im.size(0));
                             let (w, h) = (fit.size.width * zoom, fit.size.height * zoom);
                             let c = fit.center();
                             let _ = window.paint_image(b, Bounds::new(point(c.x - w / 2., c.y - h / 2.), size(w, h)), Corners::all(px(RADIUS)), im, 0, false);
                         }).absolute().inset_0()))
-                        .child(crate::editor::image::picture_eager(&path, decode_long(dec, ratio)).absolute().inset_0().size_full().rounded(px(RADIUS)).object_fit(ObjectFit::Cover).opacity(if zoomed { 0. } else { shown_a })
-                            .when(dec_prev != dec, |im| im.with_loading(move || crate::editor::image::picture_eager(&path2, decode_long(dec_prev, ratio)).size_full().rounded(px(RADIUS)).object_fit(ObjectFit::Cover).into_any_element())))
+                        .child(crate::pictures::picture_eager(&path, decode_long(dec, ratio)).absolute().inset_0().size_full().rounded(px(RADIUS)).object_fit(ObjectFit::Cover).opacity(if zoomed { 0. } else { shown_a })
+                            .when(dec_prev != dec, |im| im.with_loading(move || crate::pictures::picture_eager(&path2, decode_long(dec_prev, ratio)).size_full().rounded(px(RADIUS)).object_fit(ObjectFit::Cover).into_any_element())))
                         // under the pointer, it decodes at the viewer's size, so it opens sharp
-                        .when(dwelt == Some(pi), |d| d.child(crate::editor::image::picture_eager(&pic.path, crate::masonry::viewer::shown_long(pic, vw, vh)).absolute().size_0().opacity(0.)))
+                        .when(dwelt == Some(pi), |d| d.child(crate::pictures::picture_eager(&pic.path, crate::masonry::viewer::shown_long(pic, vw, vh)).absolute().size_0().opacity(0.)))
                         .on_hover(cx.listener(move |w, on: &bool, _, cx| {
                             let h = &w.folder_page.masonry.hover;
                             if *on { h.set(Some((pi, Instant::now()))); cx.notify(); } else if h.get().is_some_and(|(p, _)| p == pi) { h.set(None); cx.notify(); }
@@ -282,7 +281,7 @@ impl Workspace {
                         .on_click(cx.listener(move |w, _, window, cx| {
                             let Some(at) = order.iter().position(|o| *o == pi) else { return };
                             let from = w.folder_page.masonry.motion.borrow().shown.get(&key).copied();
-                            w.open_picture(&folder, all.clone(), order.clone(), at, from, window, cx);
+                            w.folder_page.masonry.open_picture(all.clone(), order.clone(), at, from, window, cx); cx.notify();
                         }))
                         .into_any_element()
                 }
@@ -314,7 +313,7 @@ impl Workspace {
                     .child(div().text_size(px(12.)).line_height(px(18.)).text_color(color::muted_foreground()).child(tr("图片瀑布流只排列图片", "Masonry shows pictures only"))))));
         let left = mz.left.clone();
         Some(div().relative().flex_1().min_h_0().flex().flex_col().child(canvas(move |b, _, _| left.set(f32::from(b.left())), |_, _, _, _| {}).absolute().inset_0()).child(content).child(mz.bar.render(&mz.scroll))
-            .children(self.render_viewer(window, cx)).into_any_element())
+            .children(self.folder_page.masonry.render_viewer(window)).into_any_element())
     }
 
     /// The subfolders above a 瀑布流, one row however many there are, scrolled sideways: the

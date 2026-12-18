@@ -138,7 +138,7 @@ pub(crate) fn selection_bar(v: &TableView, cx: &Context<TableView>) -> Option<An
 
 /// The selection as an agent's context quotes it (`agent_panel::TablePick`): ticked rows with the columns in
 /// sight, else the columns picked down every row of the view, else the cell range.
-pub(crate) fn ask_pick(v: &TableView, cx: &App) -> Option<crate::agent_panel::TablePick> {
+pub(crate) fn ask_pick(v: &TableView, cx: &App) -> Option<crate::agent_context::TablePick> {
     let st = v.state.read(cx);
     let base = &st.doc.base;
     let t = base.table(v.table)?;
@@ -156,7 +156,7 @@ pub(crate) fn ask_pick(v: &TableView, cx: &App) -> Option<crate::agent_panel::Ta
         (cells.first()?.iter().map(|c| c.1).collect(), cells.iter().filter_map(|r| r.first().map(|c| c.0)).collect())
     };
     if fields.is_empty() || rows.is_empty() { return None; }
-    Some(crate::agent_panel::TablePick { table: t.name.clone(), header: fields.iter().map(name).collect(), rows: rows.into_iter().map(|r| (r, fields.iter().map(|f| show(r, *f)).collect())).collect() })
+    Some(crate::agent_context::TablePick { table: t.name.clone(), header: fields.iter().map(name).collect(), rows: rows.into_iter().map(|r| (r, fields.iter().map(|f| show(r, *f)).collect())).collect() })
 }
 
 /// Delete the ticked rows, or else the rows of the selected cells.

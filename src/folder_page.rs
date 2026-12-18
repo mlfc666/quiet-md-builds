@@ -13,13 +13,14 @@ use crate::l10n::display_title;
 use crate::model::BlockKind;
 use crate::search::doc_icon;
 use crate::store::Entry;
-use crate::editor::image::picture;
+use crate::pictures::picture;
 use crate::theme::Theme;
 use crate::ui::icon;
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+pub(crate) use crate::page_order::*;
 
 /// A card's title steps this far right in 批量管理, past its checkbox (`geo.checkbox` and a gap).
 pub(crate) const CHECK_ROOM: f32 = 24.;
@@ -177,7 +178,7 @@ pub(crate) fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, d
                 // The file and missing dimensions found once per cached thumbnail, not each frame:
                 // finding the file asks the disk (`moved_asset`), which a frame must not wait on.
                 let path = fdl_core::library_paths::image_path_in(&card_root(), src);
-                let dimensions = path.as_deref().and_then(crate::editor::image::shown_dims);
+                let dimensions = path.as_deref().and_then(crate::pictures::shown_dims);
                 let (iw, ih) = dimensions.map(|(w, h)| (w.max(1) as f32, h.max(1) as f32)).unwrap_or((690., 460.));
                 let w = width.unwrap_or_else(|| height.map(|h| h * iw / ih).unwrap_or(iw)).max(1.);
                 let h = height.unwrap_or(w * ih / iw).max(1.);
@@ -439,65 +440,6 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
     node.into_any_element()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SortDir { Asc, Desc }
-impl SortDir {
-    pub(crate) fn key(self) -> &'static str { match self { Self::Asc => "asc", Self::Desc => "desc" } }
-    pub(crate) fn of(key: &str) -> Self { if key == "asc" { Self::Asc } else { Self::Desc } }
-    pub(crate) fn flip(self) -> Self { match self { Self::Asc => Self::Desc, Self::Desc => Self::Asc } }
-    pub(crate) fn label(self) -> &'static str { crate::l10n::tr(if self == Self::Asc { "升序" } else { "降序" }, if self == Self::Asc { "Ascending" } else { "Descending" }) }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title, Kind }
-/// The orders as every 排序 menu lists them (显示, the sidebar's, 仅此文件夹 without 手动排序).
-pub(crate) const SORTS: [PageSort; 6] = [PageSort::Manual, PageSort::Title, PageSort::Created, PageSort::Modified, PageSort::Visited, PageSort::Kind];
-impl PageSort {
-    pub(crate) fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title", Self::Kind => "kind" } }
-    pub(crate) fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, "kind" => Self::Kind, "visited" => Self::Visited, _ => Self::Manual } }
-}
-impl PageSort {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Manual => crate::l10n::tr("手动排序", "Manual order"),
-            Self::Visited => "最近访问时间",
-            Self::Modified => "最近修改时间",
-            Self::Created => "创建时间",
-            Self::Title => "标题",
-            Self::Kind => "类型",
-        }
-    }
-    /// The direction a column sorts by the first time it is picked.
-    pub(crate) fn default_dir(self) -> SortDir { if matches!(self, Self::Title | Self::Kind) { SortDir::Asc } else { SortDir::Desc } }
-    /// 手动排序 has no direction; the others do.
-    pub(crate) fn directional(self) -> bool { self != Self::Manual }
-    /// A folder's own sort as saved (`Settings::folder_sorts`): `None` for a key this
-    /// build does not know. 手动排序 is never one of them: a folder's own sort is automatic.
-    fn parse(key: &str) -> Option<Self> {
-        match key { "visited" => Some(Self::Visited), "modified" => Some(Self::Modified), "created" => Some(Self::Created), "title" => Some(Self::Title), "kind" => Some(Self::Kind), _ => None }
-    }
-}
-
-/// The field and direction one folder sorts by on its own (文件夹级排序), read from
-/// `Settings::folder_sorts`. Its subtree shows by it until a folder inside sets another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SortSpec { pub field: PageSort, pub dir: SortDir }
-
-/// Folder id → the sort it set for itself; the global one (`PageSort` / `SortDir` on
-/// `FolderPage`) is what every folder without a nearer folder here follows.
-pub(crate) type FolderSorts = HashMap<String, SortSpec>;
-
-/// `Settings::folder_sorts` read as sorts: an entry whose field this build does not
-/// know is ignored, and a missing or unknown direction is the field's first. Ids are
-/// kept exactly as saved, so a folder that leaves and comes back keeps its sort; one
-/// that no longer names a folder is never looked up and costs nothing.
-pub(crate) fn parse_folder_sorts(saved: &HashMap<String, crate::store::FolderSort>) -> FolderSorts {
-    saved.iter().filter_map(|(id, s)| {
-        let field = PageSort::parse(s.sort.as_deref()?)?;
-        let dir = s.dir.as_deref().and_then(|d| match d { "asc" => Some(SortDir::Asc), "desc" => Some(SortDir::Desc), _ => None }).unwrap_or_else(|| field.default_dir());
-        Some((id.clone(), SortSpec { field, dir }))
-    }).collect()
-}
 
 /// A sort as `Settings::folder_sorts` saves it.
 fn saved_sort(spec: SortSpec) -> crate::store::FolderSort {
@@ -530,8 +472,6 @@ pub struct FolderPage {
 
     pub(crate) grid_scrollbar: Rc<crate::design::ScrollBar>,
     pub(crate) list_scrollbar: Rc<crate::design::ScrollBar>,
-    /// The 搜索 dialog's results (`search.rs`).
-    pub(crate) search_scrollbar: Rc<crate::design::ScrollBar>,
     pub(crate) sort: PageSort,
     pub(crate) sort_dir: SortDir,
     pub(crate) folders_first: bool,
@@ -560,9 +500,7 @@ pub struct FolderPage {
     /// both sides of it hide (`ui::row_line`); the trash list shares it.
     pub(crate) list_hover: Option<SharedString>,
     /// 瀑布流 (`masonry`): its scroll, springs, pictures and viewer.
-    pub(crate) masonry: crate::masonry::Masonry,
-    /// 表格 (文件夹表): the tables open, by folder page.
-    pub(crate) tables: crate::folder_table::FolderTables,
+    pub(crate) masonry: Rc<crate::masonry::Masonry>,
 }
 
 pub(crate) struct Level { pub(crate) key: (u64, u64), pub(crate) parent: Option<String>, pub(crate) order: Order, pub(crate) entries: Rc<Vec<Entry>> }
@@ -581,7 +519,6 @@ impl Default for FolderPage {
             // both run down to the window's bottom corner
             grid_scrollbar: Rc::new(crate::design::ScrollBar::corners(0., crate::design::scroll::WINDOW_R)),
             list_scrollbar: Rc::new(crate::design::ScrollBar::corners(0., crate::design::scroll::WINDOW_R)),
-            search_scrollbar: Default::default(),
             // Manual: the sidebar's order (`Meta::place`), so both lists read the same.
             sort: PageSort::Manual,
             sort_dir: SortDir::Desc,
@@ -598,7 +535,6 @@ impl Default for FolderPage {
             level: Default::default(),
             list_hover: None,
             masonry: Default::default(),
-            tables: Default::default(),
         }
     }
 }
@@ -664,6 +600,16 @@ impl FolderPage {
         self.anchors.borrow().get(key).copied()
     }
 
+    /// Where the buttons recorded here are, for another view that records its own (`tracker`) and
+    /// hangs its menus from them.
+    pub(crate) fn anchors(&self) -> Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>> { self.anchors.clone() }
+
+    /// `track` for another view: a page drawn by it records its buttons here.
+    pub(crate) fn tracker(&self) -> Rc<dyn Fn(&'static str) -> AnyElement> {
+        let rec = self.anchors.clone();
+        Rc::new(move |key| { let rec = rec.clone(); canvas(move |b, _, _| { rec.borrow_mut().insert(key, b); }, |_, _, _, _| {}).absolute().inset_0().into_any_element() })
+    }
+
     /// Records the element's bounds under `key` each frame.
     pub(crate) fn track(&self, key: &'static str) -> impl IntoElement {
         let rec = self.anchors.clone();
@@ -709,69 +655,9 @@ pub(crate) fn level_of(entries: &[Entry], parent: Option<&str>, order: Order) ->
     v
 }
 
-/// How pages are ordered, as one value: the folder pages' setting, used there and by the
-/// sidebar's tree so both lists always agree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Order {
-    pub field: PageSort,
-    pub dir: SortDir,
-    pub folders_first: bool,
-}
-
-impl Order {
-    pub(crate) fn cmp(&self, a: &Entry, b: &Entry) -> std::cmp::Ordering {
-        // 在文件夹内置顶 (#735): first in their folder whatever the order, in it among themselves.
-        let pin = b.meta.folder_pinned.cmp(&a.meta.folder_pinned);
-        if pin != std::cmp::Ordering::Equal { return pin }
-        // 手动排序: every row keeps the hand order on disk, top-level folders' rows included
-        // (`folders.json`'s order, which a drag rewrites).
-        if self.field == PageSort::Manual {
-            return (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
-        }
-        // 降序 is 升序 turned over whole, ties included (the Finder, Explorer): equal values keep the
-        // hand order going up and reverse it coming down, so a switch of direction always shows.
-        let order = match self.field {
-            // As the Finder lists names: `第2章` before `第10章`, `apple` beside `Apple`.
-            PageSort::Title => fdl_core::natural::cmp(&a.title, &b.title),
-            PageSort::Visited => visited(a).cmp(&visited(b)),
-            PageSort::Modified => a.meta.modified.cmp(&b.meta.modified),
-            PageSort::Created => a.meta.created.cmp(&b.meta.created),
-            PageSort::Kind => kind_class(a).cmp(&kind_class(b)).then_with(|| fdl_core::natural::cmp(&a.title, &b.title)),
-            PageSort::Manual => std::cmp::Ordering::Equal,
-        }.then_with(|| a.meta.place().cmp(&b.meta.place())).then_with(|| a.id.cmp(&b.id));
-        let order = if self.dir == SortDir::Asc { order } else { order.reverse() };
-        // 文件夹优先 holds in either direction.
-        let group = if self.folders_first { b.meta.folder.is_some().cmp(&a.meta.folder.is_some()) } else { std::cmp::Ordering::Equal };
-        group.then(order)
-    }
-}
-
 /// Folders never given a view open as cards unless a list was picked: one choice for both
 /// layouts, a phone's old one (`page_phone_list`, before 0.2.11) when the wide layout kept none.
 pub(crate) fn grid_of(s: &crate::store::Settings) -> bool { !(s.page_list || s.page_phone_list) }
-
-/// 按类型: folders, documents, Markdown, 画板, then 数据表. Names order equals kinds.
-fn kind_class(e: &Entry) -> u8 {
-    use crate::doc_kind::DocKind;
-    match e.meta.kind {
-        _ if e.meta.folder.is_some() => 0,
-        DocKind::Doc => if e.meta.markdown { 2 } else { 1 },
-        DocKind::Board => 3,
-        DocKind::Table => 4,
-    }
-}
-
-pub(crate) fn visited(e: &Entry) -> u64 {
-    if let Some(t) = HELD.with_borrow(|h| if h.1.is_empty() { None } else { h.1.get(&e.id).map(|v| v.1) }) { return t; }
-    if e.meta.opened > 0 { e.meta.opened } else { e.meta.modified }
-}
-
-thread_local! {
-    /// 最近访问时间: what was just opened keeps its place in the lists on screen (飞书 and Finder
-    /// keep the sidebar still), sorted by the visit it had until its folder is shown or unfolded
-    /// again (`release_visits`). The generation, then id → (parent, visit sorted by).
-    static HELD: RefCell<(u64, HashMap<String, (Option<String>, u64)>)> = Default::default();
-}
 
 /// `level_of`, made once for the windows that show the same rows (entries.rs): a folder of
 /// 15,000 pages is a dozen MB of cards a window. Held while some window holds it.
@@ -787,27 +673,6 @@ pub(crate) fn shared_level(rows: &std::sync::Arc<Vec<Entry>>, parent: Option<&st
         made.push((std::sync::Arc::downgrade(rows), held, parent.map(str::to_string), order, Rc::downgrade(&level)));
         level
     })
-}
-
-/// Bumps whenever `HELD` changes, so the cached orders (`Level`, the sidebar's rows) are redone.
-pub(crate) fn held_generation() -> u64 { HELD.with_borrow(|h| h.0) }
-
-/// Names sort another way (the interface language changed, `fdl_core::natural`): the cached orders are redone.
-pub(crate) fn names_resorted() { HELD.with_borrow_mut(|h| h.0 += 1) }
-
-/// `e` sorts by the visit it has now until released; one held already keeps the first.
-pub(crate) fn hold(e: &Entry) {
-    let t = visited(e);
-    HELD.with_borrow_mut(|h| if !h.1.contains_key(&e.id) { h.1.insert(e.id.clone(), (e.meta.parent.clone(), t)); h.0 += 1; });
-}
-
-/// Sort what is in `parent` (`None`: everything) by its latest visits again.
-pub(crate) fn release_visits(parent: Option<&str>) {
-    HELD.with_borrow_mut(|h| {
-        let n = h.1.len();
-        h.1.retain(|_, v| parent.is_some_and(|p| v.0.as_deref() != Some(p)));
-        if h.1.len() != n { h.0 += 1; }
-    });
 }
 
 pub(crate) fn cell_text(e: &Entry, c: Col) -> String {
@@ -868,9 +733,9 @@ mod sort_tests {
 
     #[test]
     fn manual_unless_picked() {
-        assert!(crate::app::Workspace::sorts_by_hand(&crate::store::Settings::default()), "never set: 手动排序");
+        assert!(crate::page_order::sorts_by_hand(&crate::store::Settings::default()), "never set: 手动排序");
         let s: crate::store::Settings = serde_json::from_str(r#"{"home_sort":"visited","home_sort_dir":"asc"}"#).unwrap();
-        assert!(!crate::app::Workspace::sorts_by_hand(&s), "a 最近访问时间 picked stays");
+        assert!(!crate::page_order::sorts_by_hand(&s), "a 最近访问时间 picked stays");
         assert_eq!((s.page_sort.as_deref(), s.page_sort_dir.as_deref()), (Some("visited"), Some("asc")));
         for (key, sort) in [("manual", PageSort::Manual), ("visited", PageSort::Visited), ("modified", PageSort::Modified), ("created", PageSort::Created), ("title", PageSort::Title)] {
             assert_eq!(PageSort::of(key), sort);

@@ -20,9 +20,7 @@ impl Workspace {
         s(&mut self.save_task, &mut t.save_task);
         s(&mut self.dirty_since, &mut t.dirty_since);
         s(&mut self.unsaved, &mut t.unsaved);
-        s(&mut self.history, &mut t.history);
-        s(&mut self.preview, &mut t.preview);
-        s(&mut self.version_rename, &mut t.version_rename);
+        s(&mut self.versions, &mut t.versions);
         s(&mut self.conflicts_for, &mut t.conflicts_for);
         s(&mut self.nav, &mut t.nav);
         s(&mut self.folder_page, &mut t.folder_page);
@@ -131,7 +129,7 @@ impl Workspace {
     /// `st` into the `Workspace`'s fields; what was there comes back, parked. A page still being
     /// read for the one leaving is opened when it comes back.
     fn install(&mut self, mut st: Box<TabState>, cx: &mut Context<Self>) -> Box<TabState> {
-        if self.history.is_some() { self.close_history(cx); }
+        if self.history_open(cx) { self.close_history(cx); }
         self.remember_scroll(cx);
         let reading = self.opening.take().or_else(|| self.downloading.take());
         self.preloaded = None;
@@ -144,8 +142,8 @@ impl Workspace {
 
     /// A tab just came forward: what it waits to open, the keys, the top-level folder in front.
     fn came_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.row_menu = None; self.doc_menu = false; self.doc_sub = None; self.mode_menu = false; self.create_menu = None;
-        self.crumb_menu = None; self.doc_info = None; self.trash_menu = None; self.tabs.menu = None;
+        self.row_menu = None; self.doc_menu = false; self.doc_sub = None; self.mode_menu = false; self.shut_create_menu(cx);
+        self.crumb_menu = None; self.doc_info = None; self.trash_page.update(cx, |p, _| p.close_menus()); self.tabs.menu = None;
         // a folder page's view and order are the window's preferences, changed meanwhile maybe in another tab
         self.load_page_view();
         // its page went away while it waited behind

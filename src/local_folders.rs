@@ -8,12 +8,6 @@ use crate::l10n::tr;
 use gpui::*;
 use std::path::PathBuf;
 
-/// The dialog for a library that couldn't be made at `at` (#660).
-pub(crate) fn library_failed(at: PathBuf, err: &anyhow::Error) -> crate::app::Confirm {
-    let denied = err.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
-    crate::app::Confirm::LibraryFailed { at, why: crate::l10n::diagnostic(&format!("{err:#}")), denied }
-}
-
 /// Folders to open: the system open panel, or a scripted answer.
 pub(crate) fn pick(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
     let picked = crate::devtools::take_pick();

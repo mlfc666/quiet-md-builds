@@ -144,7 +144,7 @@ impl Workspace {
         let photo = pose.papers.first().zip(photos.first()).map(|(p, path)| {
             // a hairline inside the print's edge, so a white picture still reads as a print
             div().absolute().left(px(p.cx - p.w / 2.)).top(px(p.cy - p.h / 2.)).w(px(p.w)).h(px(p.h)).p(px(4.)).rounded(px(10.)).overflow_hidden()
-                .child(crate::editor::image::picture(path, p.w.max(p.h)).size_full().rounded(px(7.)).object_fit(ObjectFit::Cover))
+                .child(crate::pictures::picture(path, p.w.max(p.h)).size_full().rounded(px(7.)).object_fit(ObjectFit::Cover))
         });
         let title = pose.papers.first().zip(kids.first()).map(|(p, k)| if front_face == Face::Content {
             div().absolute().left(px(p.cx - p.w / 2.)).top(px(p.cy - p.h / 2.)).w(px(p.w)).h(px(p.h)).rounded(px(10.)).overflow_hidden()
@@ -165,7 +165,7 @@ impl Workspace {
         let hover_id = id.clone();
         // Named alone, the buttons float over the label's end and the name gives way to them only
         // as they come, so a narrow card's name reads whole at rest.
-        let float = !counted && self.batch.is_none();
+        let float = !counted && !self.batch.read(cx).on();
         let room = if float { reveal * (2. * crate::design::geo().tool_h + 8.) } else { 0. };
         let label = div().absolute().left(px(16.)).right(px(14.)).bottom(px(14. - lift)).flex().items_end().gap(px(8.))
             .child(div().flex_1().min_w_0().mr(px(room)).flex().flex_col()
@@ -174,7 +174,7 @@ impl Workspace {
                 .when(counted, |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
                     .child(crate::localized_count!(count, "{} 项", "{} item", "{} items", count)))))
             // touch: no hover to show them by (a long press is the folder's menu), and they would take the name's room
-            .when(self.batch.is_none() && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
+            .when(!self.batch.read(cx).on() && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
                 // Outline buttons floating on the tile, round.
                 .child(crate::design::Button::outline(SharedString::from(format!("page-fnew-{id}"))).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal)
                     .tip(crate::l10n::tr("新建文档", "New document"), None)
@@ -183,7 +183,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.new_child(&new_id, window, cx); })))
                 .child(self.card_more(e, format!("page-fmore-{id}"), cx).variant(crate::design::ButtonVariant::Outline).sized(crate::design::ButtonSize::Tool).rounded_full().opacity(reveal))));
         // 批量管理: checked like a document card, its box where a card's is (12 into the folder's body).
-        let check = self.card_check(e).map(|c| div().absolute().left(px(12.)).top(px(TAB * h + 12. + lift)).child(c));
+        let check = self.card_check(e, cx).map(|c| div().absolute().left(px(12.)).top(px(TAB * h + 12. + lift)).child(c));
         div().id(SharedString::from(format!("page-folder-{id}"))).relative().w_full().min_w_0().h(px(h)).cursor_control()
             .on_hover(cx.listener(move |w, on: &bool, _, cx| {
                 if *on { w.folder_page.folders.hovered = Some(hover_id.clone()); }
@@ -194,19 +194,19 @@ impl Workspace {
                 // A press sinks the front a little; the release springs it back (not a tap, which just opens it).
                 if !crate::design::touch() && let Some(f) = w.folder_page.folders.fx.get_mut(&id) { f.dip.v += 2.2; }
                 // Picked up like a document card (not in 批量管理, where a press checks it).
-                if w.batch.is_none() { w.arm_card_drag(&id, ev.position, cx); }
+                if !w.batch.read(cx).on() { w.arm_card_drag(&id, ev.position, cx); }
                 cx.notify();
             }}))
-            .on_mouse_up(MouseButton::Middle, cx.listener({ let id = open_id.clone(); move |w, _, window, cx| if w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
-            .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if w.batch.is_some() { w.card_click(&open_id, window, cx) } else { w.open_in(&open_id, crate::shell::OpenIn::click(&ev.modifiers(), cx), window, cx); }))
-            .when(self.batch.is_none(), |d| d
+            .on_mouse_up(MouseButton::Middle, cx.listener({ let id = open_id.clone(); move |w, _, window, cx| if !w.batch.read(cx).on() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
+            .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if w.batch.read(cx).on() { w.card_click(&open_id, window, cx) } else { w.open_in(&open_id, crate::shell::OpenIn::click(&ev.modifiers(), cx), window, cx); }))
+            .when(!self.batch.read(cx).on(), |d| d
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                     w.row_menu = Some(RowMenu { id: menu_id.clone(), pos: crate::design::menu::at_pointer(ev.position), corner: Anchor::TopLeft, sub: false, batch: false, from: None });
                     cx.notify();
                 })))
             .child(back).children(photo).children(title).child(front_glass).child(label).children(check)
             // Touch: a long press picks it up (a phone's page: its menu first, `phone.rs`).
-            .when(self.batch.is_none() && crate::design::touch(), |d| d.child(self.doc_card_hold(&id, cx)))
+            .when(!self.batch.read(cx).on() && crate::design::touch(), |d| d.child(self.doc_card_hold(&id, cx)))
             .children(crate::devtools::anchor_probe(format!("card:{}", display_title(&e.title))))
             .into_any_element()
     }

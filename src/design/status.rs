@@ -181,8 +181,8 @@ impl RenderOnce for Notice {
             .child(div().h(px(line)).flex().items_center().child(StatusDot::new()))
             .child(div().flex_1().min_w_0().flex().flex_wrap().items_start().gap(px(8.))
                 .child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(220.)).min_w_0().flex().flex_col().gap(px(2.))
-                    .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(line)).child(crate::ui::ui_para(t))))
-                    .child(div().line_height(px(line)).text_color(color::muted_foreground()).child(crate::ui::ui_para(self.text))))
+                    .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(line)).child(crate::design::ui_text::ui_para(t))))
+                    .child(div().line_height(px(line)).text_color(color::muted_foreground()).child(crate::design::ui_text::ui_para(self.text))))
                 .when(!self.actions.is_empty(), |d| d.child(div().flex_none().when(!plain, |d| d.mt(px(-2.)).mr(px(-4.))).flex().items_center().gap(px(8.)).children(self.actions))));
         d.style().refine(&caller);
         d

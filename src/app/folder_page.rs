@@ -54,18 +54,18 @@ pub(crate) fn view_sort_sub() -> SortSubSet {
 impl Workspace {
     /// In 批量管理 a click checks or unchecks; otherwise it opens.
     pub(crate) fn card_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.batch.is_none() { return self.open(id, window, cx) }
-        if !self.in_batch_scope(id) { return }
-        if !self.toggle_check(id) {
+        if !self.batch.read(cx).on() { return self.open(id, window, cx) }
+        if !self.in_batch_scope(id, cx) { return }
+        if !self.toggle_check(id, cx) {
             self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("一次最多选择 {} 项", "Select up to {} items at a time", crate::sidebar::BATCH_LIMIT), cx);
         }
         cx.notify();
     }
 
     /// The row's / card's checkbox while 批量管理 is on.
-    pub(crate) fn card_check(&self, e: &Entry) -> Option<crate::design::Checkbox> {
+    pub(crate) fn card_check(&self, e: &Entry, cx: &App) -> Option<crate::design::Checkbox> {
         use crate::sidebar::{BATCH_LIMIT, Check, checkbox};
-        let sel = self.batch.as_ref().filter(|_| self.in_batch_scope(&e.id))?;
+        let sel = self.batch.read(cx).ids.as_ref().filter(|_| self.in_batch_scope(&e.id, cx))?;
         let on = sel.contains(&e.id);
         Some(checkbox(if on { Check::On } else { Check::Off }, !on && sel.len() >= BATCH_LIMIT))
     }
@@ -270,7 +270,7 @@ impl Workspace {
         }
         let name = self.entries.iter().find(|e| e.id == folder).map(|e| display_title(&e.title).to_string()).unwrap_or_default();
         let title = crate::localized_format!("「{}」的排序", "Sort “{}”", name);
-        Some(crate::app::settings::phone_sheet("folder-sort-sheet", title.into(), false, crate::settings::sheet_rows("folder-sort-list", rows), |w, _, cx| { w.folder_page.sort_sheet = None; cx.notify(); }, window, cx))
+        Some(crate::settings::phone_sheet("folder-sort-sheet", title.into(), false, crate::settings::sheet_rows("folder-sort-list", rows), |w, _, cx| { w.folder_page.sort_sheet = None; cx.notify(); }, window, cx))
     }
 
     /// Pick a sort field. Picking the current one flips 升序 / 降序; picking
@@ -431,8 +431,8 @@ impl Workspace {
 
     /// Folder pages as cards: the desktop's choice, or on a phone the folder's view as near as
     /// a phone shows it (`phone_list`; 批量管理 there keeps the cards it had).
-    pub(crate) fn shows_grid(&self, window: &Window) -> bool {
-        if crate::theme::compact(f32::from(window.viewport_size().width)) { !self.phone_list() || self.batch.is_some() } else { self.folder_page.grid }
+    pub(crate) fn shows_grid(&self, window: &Window, cx: &App) -> bool {
+        if crate::theme::compact(f32::from(window.viewport_size().width)) { !self.phone_list() || self.batch.read(cx).on() } else { self.folder_page.grid }
     }
 
     fn open_row_menu(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
@@ -470,9 +470,6 @@ impl Workspace {
     }
 
     /// The folder pages' view and sort order are remembered (`settings.json`).
-    /// Whether folder pages list by hand (手动排序) under these settings, as `load_page_view` reads them.
-    pub(crate) fn sorts_by_hand(s: &crate::store::Settings) -> bool { s.page_sort.as_deref().map(PageSort::of).unwrap_or(PageSort::Manual) == PageSort::Manual }
-
     pub(crate) fn load_page_view(&mut self) {
         let s = self.store.settings();
         self.folder_page.grid = grid_of(&s);
@@ -503,7 +500,7 @@ impl Workspace {
 
     /// No folder open (2.8): nothing to list or sort, a way to open one.
     pub(crate) fn render_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let header = crate::app::trash::page_header_with(self, div(), 18., cx);
+        let header = crate::app::regions::page_header_with(self, div(), 18., cx);
         div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(self.empty_main(cx)).into_any_element()
     }
 
@@ -559,7 +556,7 @@ impl Workspace {
                 let e = &entries[i];
                 let (id, id2, arm) = (e.id.clone(), e.id.clone(), e.id.clone());
                 let menu_on = ws.row_menu.as_ref().is_some_and(|m| m.id == e.id);
-                let check = ws.card_check(e);
+                let check = ws.card_check(e, cx);
                 let key = SharedString::from(format!("page-row-{}", e.id));
                 // Carried away: its place an empty row, as a card's is.
                 if ws.card_dragging(&e.id) {
@@ -583,8 +580,8 @@ impl Workspace {
                     .hover(row_hover)
                     .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.folder_page.hover_row(&key, *on) { cx.notify() }))
                     .when(menu_on, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
-                    .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id.clone(); move |w, _, window, cx| if w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
-                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { w.card_click(&id, window, cx) }))
+                    .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id.clone(); move |w, _, window, cx| if !w.batch.read(cx).on() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && !w.batch.read(cx).on() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -606,7 +603,7 @@ impl Workspace {
                 for c in &cols {
                     row = row.child(col_cell().pl(px(24.)).text_size(px(13.)).text_color(Theme::text_caption()).whitespace_nowrap().overflow_hidden().child(cell_text(e, *c)));
                 }
-                row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(ws.batch.is_none(), |d| d.child(ws.card_more(e, format!("page-more-{}", e.id), cx))));
+                row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(!ws.batch.read(cx).on(), |d| d.child(ws.card_more(e, format!("page-more-{}", e.id), cx))));
                 div().px(px(24.)).child(ws.card_motion(&e.id, row.into_any_element())).into_any_element()
             }).collect::<Vec<_>>()
         })).flex_1().min_h_0().pb(px(24.)).track_scroll(list_scroll).into_any_element() };
@@ -719,7 +716,7 @@ impl Workspace {
             let thumb = self.thumb(e);
             let radius = 32.;
             let menu_on = self.row_menu.as_ref().is_some_and(|m| m.id == e.id);
-            let check = self.card_check(e);
+            let check = self.card_check(e, cx);
             // 批量管理: the title steps aside for the checkbox, which sits on its first line.
             let page = self.thumb_page_with(e, &thumb, 18., if check.is_some() { CHECK_ROOM } else { 0. }, card_h);
             let arm = e.id.clone();
@@ -743,8 +740,8 @@ impl Workspace {
                     .cursor_control()
                     // Inset as the folder card's shadow box is (6 a side, 10 from the top).
                     .child(div().absolute().left(px(6.)).right(px(6.)).top(px(10.)).bottom_0().rounded(px(radius * 0.6)).shadow(crate::design::shadow::sheet()))
-                    .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id.clone(); move |w, _, window, cx| if w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
-                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && w.batch.is_none() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { w.card_click(&id, window, cx) }))
+                    .on_mouse_up(MouseButton::Middle, cx.listener({ let id = id.clone(); move |w, _, window, cx| if !w.batch.read(cx).on() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } }))
+                    .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| if ev.modifiers().secondary(cx) && !w.batch.read(cx).on() { w.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { w.card_click(&id, window, cx) }))
                     .when(check.is_none(), |d| d.on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -759,7 +756,7 @@ impl Workspace {
                         .when(!menu_on, |d| d.opacity(0.).group_hover("page-card", |s| s.opacity(1.)))
                         .child(crate::ui::squircle_outline(radius + RING, RING, Theme::ring_sheet())))
                     .when_some(check, |d, c| d.child(div().absolute().top(px(18.)).left(px(18.)).h(px(20.)).flex().items_center().child(c)))
-                    .when(self.batch.is_none() && !crate::design::touch(), |d| d.child(
+                    .when(!self.batch.read(cx).on() && !crate::design::touch(), |d| d.child(
                         div().absolute().top(px(8.)).right(px(8.))
                             .when(!menu_on, |d| d.opacity(0.).group_hover("page-card", |s| s.opacity(1.)))
                             .child(self.card_more(e, format!("page-gmore-{}", e.id), cx).rounded_full().bg(Theme::bg_overlay())),
@@ -779,7 +776,7 @@ impl Workspace {
         };
         if self.folder_page.view_menu && let Some(b) = self.folder_page.anchor("page-view") {
             let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
-            out.push(place(pos, corner, self.view_menu(self.phone_pages(window), cx)));
+            out.push(place(pos, corner, self.view_menu(self.phone_pages(window, cx), cx)));
             if let Some(folder) = self.folder_current.as_deref() { out.extend(self.folder_sort_sub(folder, self.folder_page.sort_sub, view_sort_sub(), cx)); }
         }
         out

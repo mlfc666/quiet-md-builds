@@ -27,7 +27,7 @@ impl Workspace {
         if !d.started {
             if d.order.len() < 2 || f32::from(at.x - d.start.x).hypot(f32::from(at.y - d.start.y)) < 4. { return; }
             d.started = true; d.lift.to = 1.;
-            self.row_menu = None; self.create_menu = None;
+            self.row_menu = None; self.create.update(cx, |m, _| m.open = None);
             window.focus(&self.focus, cx);
         }
         let laid = laid.borrow();

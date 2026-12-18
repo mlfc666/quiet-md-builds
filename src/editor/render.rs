@@ -711,7 +711,7 @@ impl R<'_> {
         let id = b.id;
         // An item that reads right to left (see `text::row_starts`) keeps its
         // marker on the right, beside the text.
-        let rtl = b.align == crate::model::Align::Left && crate::rich_text::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
+        let rtl = b.align == crate::model::Align::Left && crate::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
         let marker: AnyElement = match b.kind {
             // Drawn rather than typeset so the dot size (5.5) and its centring
             // on the line don't depend on how the font's bullet glyph renders.
@@ -2616,7 +2616,7 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
         let id = b.id;
         // An item that reads right to left (see `text::row_starts`) keeps its
         // marker on the right, beside the text.
-        let rtl = b.align == crate::model::Align::Left && crate::rich_text::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
+        let rtl = b.align == crate::model::Align::Left && crate::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or(""));
         let marker: AnyElement = match b.kind {
             // Drawn rather than typeset so the dot size (5.5) and its centring
             // on the line don't depend on how the font's bullet glyph renders.
@@ -3019,7 +3019,7 @@ fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> D
 fn block_rtl(b: &Block) -> bool {
     match &b.kind {
         BlockKind::Quote | BlockKind::Callout { .. } => b.children.first().is_some_and(block_rtl),
-        _ => b.align == Align::Left && crate::rich_text::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or("")),
+        _ => b.align == Align::Left && crate::bidi::rtl_line(b.text.text.split('\n').next().unwrap_or("")),
     }
 }
 

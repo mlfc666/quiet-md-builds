@@ -19,7 +19,7 @@ impl Workspace {
     /// sidebar row's: what acts on the folder, and 新建 with 导入 at its end.
     pub(crate) fn topbar(&self, folder: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let main = self.main_w(window);
-        if let Some(sel) = &self.batch { return self.batch_bar(folder, sel.len(), main, cx) }
+        if let Some(sel) = &self.batch.read(cx).ids { return self.batch_bar(folder, sel.len(), main, cx) }
         // the clip leaves room for a crumb's focus ring, in where it stood
         let ring = crate::design::focus::RING_W;
         let left = div().relative().min_w_0().m(px(-ring)).p(px(ring)).overflow_hidden().flex().items_center().child(self.folder_crumbs(folder, main < 640., cx));
@@ -51,7 +51,7 @@ impl Workspace {
         // its "+", last and in sight: the 新建 menu every "+" opens, its 导入 submenu at its end (`render_create_menu`)
         let primary = {
             let parent = Some(folder.to_string());
-            let open = self.create_menu.as_ref().is_some_and(|m| m.2 == "create-folder");
+            let open = self.create.read(cx).open_from("create-folder");
             icon_btn("folder-new", "plus").relative().has_popup().selected(open).child(self.folder_page.track("create-folder"))
                 .when(!open, |d| d.tip(tr("新建", "New"), Some(crate::shortcuts::hint("workspace::NewDoc", "⌘ + N"))))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -59,20 +59,20 @@ impl Workspace {
         };
         let right = div().relative().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP))
             .child(primary).child(display).child(search).child(more).child(self.folder_page.track("tb-right"));
-        crate::app::trash::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none()).child(right).into_any_element()
+        crate::app::regions::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none()).child(right).into_any_element()
     }
 
     /// 批量管理's row: 全选 and the count where the path was, the actions where the controls were.
     fn batch_bar(&self, folder: &str, n: usize, main: f32, cx: &mut Context<Self>) -> AnyElement {
         use crate::sidebar::{BATCH_LIMIT, Check, checkbox};
         let ids: Vec<String> = self.level_entries(Some(folder)).iter().take(BATCH_LIMIT).map(|e| e.id.clone()).collect();
-        let all = n > 0 && ids.iter().all(|id| self.batch.as_ref().is_some_and(|s| s.contains(id)));
+        let all = n > 0 && ids.iter().all(|id| self.batch.read(cx).has(id));
         let compact = main < 640.;
         let left = div().flex().items_center().min_w_0()
             .child(div().id("page-batch-all").no_drag().flex_none().ml(px(4.)).size(px(16.)).flex().items_center().justify_center().cursor_control().group("page-batch-all")
                 .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                 .tip(crate::l10n::text("全选"), None)
-                .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
+                .on_click(cx.listener(move |w, _, _, cx| { w.batch.update(cx, |b, _| b.ids = Some(if all { vec![] } else { ids.clone() })); cx.notify(); })))
             .child(div().ml(px(8.)).text_size(px(15.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).whitespace_nowrap()
                 .child(crate::localized_format!("已选 {n} 项", "Selected: {n}")));
         let act = |id: &'static str, ic: &'static str, label: &'static str| Button::ghost(id).icon(ic).no_drag().disabled(n == 0).relative().children(crate::devtools::anchor_probe(id))
@@ -83,8 +83,8 @@ impl Workspace {
             .child(act("page-batch-delete", "bin", crate::l10n::text("删除")).when(n > 0, |d| d.on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx)))))
             .child(Button::secondary("page-batch-exit").sized(ButtonSize::Sm).no_drag().ml(px(6.)).label(tr("完成", "Done")).relative().child(self.folder_page.track("page-batch-exit"))
                 .tip(crate::l10n::text("退出批量操作"), None)
-                .on_click(cx.listener(|w, _, _, cx| { w.batch = None; w.row_menu = None; cx.notify(); })));
-        crate::app::trash::page_header_with(self, left, 18., cx).child(right).into_any_element()
+                .on_click(cx.listener(|w, _, _, cx| { w.batch.update(cx, |b, _| b.ids = None); w.row_menu = None; cx.notify(); })));
+        crate::app::regions::page_header_with(self, left, 18., cx).child(right).into_any_element()
     }
 
     /// The sort rows, shared by the sort dropdown and 显示: the orders, then 升序 / 降序 for

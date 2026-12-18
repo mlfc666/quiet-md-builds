@@ -962,7 +962,7 @@ impl Render for TextField {
 fn line_rtl_at(text: &str, offset: usize) -> bool {
     let o = offset.min(text.len());
     let start = text[..o].rfind('\n').map_or(0, |i| i + 1);
-    crate::rich_text::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
+    crate::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
 }
 
 /// Where ⌥⌫ (back) or ⌥⌦ (forward) from `cursor` deletes to.
@@ -990,6 +990,7 @@ thread_local! {
 }
 
 /// Whether `e` has the keyboard.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn typing(e: &Entity<TextField>, window: &Window, cx: &App) -> bool { MIRROR.with(|m| m.get()).is_none() && e.read(cx).is_focused(window) }
 /// The text input `e` in `base` (a `Field` or `Textarea`): clicking the box types in it.
 pub(crate) fn text_in<B: ParentElement + InteractiveElement + Styled>(e: &Entity<TextField>, base: B, cx: &App) -> B {

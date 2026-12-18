@@ -8,7 +8,7 @@
 use super::*;
 use crate::ui::TipExt as _;
 use crate::design::{Button, ButtonSize, Item, Notice, Segment, Segmented, Spinner, alpha, color, geo, icon};
-use crate::settings::group;
+use crate::design::rows::group;
 use fdl_core::remote::cloud::api::{ClearHistory, LibrarySpace, SpaceFile, SpaceList, SpaceSort, SpaceType, Usage};
 use gpui::prelude::FluentBuilder;
 use gpui::FontWeight;

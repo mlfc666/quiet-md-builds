@@ -212,6 +212,22 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     eprintln!("devtools: url selected {picked:?}");
                     continue
                 }
+                // `aside <quietmd://…>`: a link shown as an agent's `quiet open` shows one (`show_aside`, even
+                // though this is a script; run with FDL_NOPARK); `probe` then reads its state.
+                "aside" => {
+                    let link = rest.trim().to_string();
+                    let _ = handle.update(cx, |root, window, cx| {
+                        if let Ok(ws) = root.downcast::<crate::app::Workspace>() { ws.update(cx, |w, cx| w.open_link(&link, window, cx)) }
+                        crate::show_aside::present(window, crate::show_aside::On::from_pref(&crate::prefs::prefs().agent_open_on), cx);
+                    });
+                    continue
+                }
+                // `probe`: the window's state after `aside` (`show_aside::probe`), as `devtools: probe front=… key=…`.
+                "probe" => {
+                    #[cfg(target_os = "macos")]
+                    { let state = handle.update(cx, |_, window, _| crate::show_aside::probe(window)).unwrap_or_default(); eprintln!("devtools: probe {state}") }
+                    continue
+                }
                 // `openfile <path>`: a file handed over as the Finder's Open With hands one (`on_open_urls`);
                 // a moment later it is open (`Incoming::deliver`).
                 "openfile" => {
@@ -392,7 +408,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                             if window.needs_draw() { window.draw(cx).clear(cx); }
                             let ws = root.downcast::<crate::app::Workspace>().ok()?;
                             let w = ws.read(cx);
-                            Some(if w.view == crate::shell::View::Settings { -f32::from(w.settings_scroll.offset().y) }
+                            Some(if w.view == crate::shell::View::Settings { -f32::from(w.settings.read(cx).settings_scroll.offset().y) }
                                  else { f32::from(w.editor.as_ref()?.read(cx).list.scroll_px_offset_for_scrollbar().y).abs() })
                         }).ok().flatten();
                         eprintln!("devtools: trace {label} {:.1} {}", start.elapsed().as_secs_f64() * 1e3, y.map_or("none".into(), |y| format!("{y:.1}")));
@@ -838,7 +854,7 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
         }
         // Synthesized right-button NSEvents report buttonNumber 0, so GPUI would
         // read them as left clicks; feed the right click to GPUI directly.
-        "forget-uploads" => eprintln!("devtools: forgot {} uploads", crate::editor::image::forget_uploads(window, cx)),
+        "forget-uploads" => eprintln!("devtools: forgot {} uploads", crate::pictures::forget_uploads(window, cx)),
         "mclick" => {
             let n = nums(rest);
             if n.len() >= 2 {

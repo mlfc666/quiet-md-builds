@@ -74,7 +74,7 @@ impl Workspace {
         d.at = at;
         // A top-level folder's row moves among the others only (`project_folder_drop`), never into one; in 批量操作 not at all.
         let top = crate::shared_store::top_of_row(&d.id).is_some();
-        if !d.started && (!top || (self.batch.is_none() && self.store.shown_tops().len() > 1)) && (f32::from(at.x - d.start.x).hypot(f32::from(at.y - d.start.y)) >= 4.) {
+        if !d.started && (!top || (!self.batch.read(cx).on() && self.store.shown_tops().len() > 1)) && (f32::from(at.x - d.start.x).hypot(f32::from(at.y - d.start.y)) >= 4.) {
             self.lift_folder_drag(window, cx);
         }
         self.project_folder_drop();
@@ -99,7 +99,7 @@ impl Workspace {
         d.started = true; d.lift.to = 1.;
         self.folder_drag.icon_press = false;
         self.folder_drag.icon_alt = false;
-        self.row_menu = None; self.create_menu = None;
+        self.row_menu = None; self.shut_create_menu(cx);
         window.focus(&self.focus, cx);
     }
 
@@ -266,7 +266,7 @@ impl Workspace {
         let cancel = cancel || reorder || tops.as_ref().is_some_and(|(was, now)| was == now);
         // 锁定: a locked page (or one in a locked folder) goes back where it was, and so does one dropped into a locked folder
         let cancel = cancel || (top.is_none() && self.folder_drag.active.as_ref().map(|d| (d.id.clone(), d.parent.clone()))
-            .is_some_and(|(id, parent)| self.refuse_locked(&id, cx) || self.refuse_locked_folder(parent.as_deref(), cx)));
+            .is_some_and(|(id, parent)| crate::lock_ui::refuse(&self.store, &id, self.window, cx) || crate::lock_ui::refuse_folder(&self.store, parent.as_deref(), self.window, cx)));
         let Some(d) = self.folder_drag.active.as_mut() else { return };
         let mut movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0, joined: false };
         let depth = if cancel { d.original_depth } else { d.depth };
@@ -298,7 +298,7 @@ impl Workspace {
                 Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx),
             }
             self.tops_changed(cx);
-        } else if !cancel && let Some(sel) = self.batch.clone().filter(|b| b.len() > 1 && b.contains(&movement.id)) {
+        } else if !cancel && let Some(sel) = self.batch.read(cx).ids.clone().filter(|b| b.len() > 1 && b.contains(&movement.id)) {
             // the checked rows go together, in the list's order, before the first sibling there not among them
             let before = rows.iter().skip(index).filter(|r| r.entry.meta.parent == movement.parent).map(|r| r.entry.id.clone()).find(|id| !sel.contains(id));
             self.place_docs(&sel, movement.parent.clone(), before, crate::l10n::tr("拖拽移动", "Drag move"), cx);
@@ -317,7 +317,7 @@ impl Workspace {
 
     /// Put `id` last in `folder` (a drop on a folder card), saved like a sidebar drop.
     pub(crate) fn move_into_folder(&mut self, id: &str, folder: &str, cx: &mut Context<Self>) {
-        if self.refuse_locked(id, cx) || self.refuse_locked(folder, cx) { return cx.notify() }
+        if crate::lock_ui::refuse(&self.store, id, self.window, cx) || crate::lock_ui::refuse(&self.store, folder, self.window, cx) { return cx.notify() }
         let mut movement = PendingMove { id: id.to_string(), parent: Some(folder.to_string()), before: None, history: 0, joined: false };
         let file_before = self.entries.to_vec();
         self.apply_tree_move(&movement);
@@ -331,7 +331,7 @@ impl Workspace {
     /// saved and undone like a sidebar drop.
     pub(crate) fn reorder_page_item(&mut self, id: &str, before: Option<String>, cx: &mut Context<Self>) {
         let parent = self.entries.iter().find(|e| e.id == id).and_then(|e| e.meta.parent.clone());
-        if self.refuse_locked(id, cx) || self.refuse_locked_folder(parent.as_deref(), cx) { return cx.notify() }
+        if crate::lock_ui::refuse(&self.store, id, self.window, cx) || crate::lock_ui::refuse_folder(&self.store, parent.as_deref(), self.window, cx) { return cx.notify() }
         let mut movement = PendingMove { id: id.to_string(), parent, before, history: 0, joined: false };
         let file_before = self.entries.to_vec();
         self.apply_tree_move(&movement);
@@ -710,7 +710,7 @@ impl Workspace {
             let [x, y, w] = s.p;
             container = container.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(row_h).rounded(radius).bg(Theme::sidebar_drop_slot().opacity(a.unit())));
         }
-        let batch = self.batch.clone();
+        let batch = self.batch.read(cx).ids.clone();
         // Landing cards last, so a dropped folder sinks over the rows opening under it.
         let mut order: Vec<usize> = (0..rows.len()).filter(|&i| on_screen(drawn[i][1])).collect();
         order.sort_by_key(|&i| fd.fx[&rows[i].entry.id].lift.p > 0.005);
@@ -762,7 +762,7 @@ impl Workspace {
     pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.folder_drag.batch_press) {
             self.folder_drag.icon_press = false; self.folder_drag.icon_alt = false;
-            if self.batch.is_some() { self.toggle_check(id); cx.notify(); return }
+            if self.batch.read(cx).on() { self.toggle_check(id, cx); cx.notify(); return }
         }
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);

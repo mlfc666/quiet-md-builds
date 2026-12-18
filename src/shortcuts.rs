@@ -197,7 +197,7 @@ mod tests {
     /// on PCs, never Ctrl+Alt (AltGr), nor Ctrl+Shift+C (行内代码 there).
     #[test]
     fn copy_path_keys() {
-        use crate::copy_path::{CopyPath, CopyRelativePath, KEYS};
+        use crate::shell::{CopyPath, CopyRelativePath, COPY_PATH_KEYS as KEYS};
         let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(|k| { let m = k.modifiers(); (m.control, m.alt, m.shift, m.platform, k.key().to_string()) }).collect::<Vec<_>>();
         assert_eq!(keys(KeyBinding::new(KEYS[0], CopyPath, None)), [(false, true, true, false, "c".to_string())]);
         assert_eq!(keys(KeyBinding::new(KEYS[1], CopyRelativePath, None)), [(false, true, true, false, "r".to_string())]);
