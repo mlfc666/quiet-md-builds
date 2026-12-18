@@ -7,28 +7,36 @@ mod entries;
 mod create;
 mod file_history;
 mod folder_tables;
+mod folder_view;
+mod folder_menus;
+mod folder_header;
+mod card_drag;
+mod folder_nav;
+mod sidebar_rows;
+mod pin_rows;
+mod sidebar_drop;
+mod tree_keys;
+mod row_menus;
+mod sidebar_view;
+mod folder_cards;
+pub(crate) use card_drag::card_hold;
 mod import;
 #[cfg(not(target_family = "wasm"))]
 mod folder_history;
+pub(crate) mod top_folders;
 mod search;
 mod trash;
 mod tree;
 mod tree_writes;
 pub(crate) use entries::share_with_all;
 pub(crate) use tree_writes::TreeWrites;
+pub(crate) use folder_menus::row_sort_sub;
 
 use crate::app::Workspace;
 use crate::shell::{Changed, Then};
 use gpui::*;
 
 impl Workspace {
-    /// The library as the window shows it now, for its features (`shell::Library`): updated as the
-    /// window is drawn, its readers notified only when it changed.
-    pub(crate) fn publish_library(&mut self, cx: &mut Context<Self>) {
-        let now = crate::shell::Library { generation: self.entries.generation(), view: self.view, current: self.current.clone(), folder_current: self.folder_current.clone(), tabs_on: self.tabs_on() };
-        self.library.update(cx, |l, cx| if *l != now { *l = now; cx.notify(); });
-    }
-
     /// Page `id` as it is now (the open one with its edits), with its child pages' titles.
     pub(crate) fn page_now(&mut self, id: &str, cx: &mut Context<Self>) -> Option<(crate::model::Document, Vec<String>)> {
         let doc = self.doc_of(id, cx)?;
@@ -51,10 +59,10 @@ impl Workspace {
     /// library's warnings said, the files kept for 撤销.
     pub(crate) fn library_changed(&mut self, c: &Changed, window: &mut Window, cx: &mut Context<Self>) {
         if c.made { self.search_open = false; self.doc_info = None; }
-        if c.list { self.entries.set(self.store.list()); self.sort(); }
-        if let Some(p) = &c.expand { self.expanded.insert(p.clone()); }
+        if c.list { self.entries.set(self.store.list()); self.sort(cx); }
+        if let Some(p) = &c.expand { self.sidebar.update(cx, |s, _| s.expanded.insert(p.clone())); }
         if let Some(id) = &c.open {
-            self.reveal_in_tree(id);
+            self.reveal_in_tree(id, cx);
             self.open(id, window, cx);
             let folder = self.entries.iter().any(|e| &e.id == id && e.meta.folder.is_some() && e.note.is_none());
             if c.made && !folder && let Some(ed) = &self.editor { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }

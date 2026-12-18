@@ -58,6 +58,8 @@
 //! - 101194e8 toasts on touch: shorter, a tap closes them ... device: a touch screen
 //! - 8cff2224 toasts sit below the header, clear of the crumbs  shot: a toast over a page with breadcrumbs
 //! - 6df22320 a pressed trigger's tooltip stays hidden ...... test: tooltip_ours::hides_after_a_press
+//! - (shadcn: no delay, below its trigger 4pt off, flipped) test: tooltip_ours::comes_and_goes_with_the_pointer, sits_below_and_flips
+//! - 0d84cd58 (Base UI: the keyboard's ring shows a trigger's tooltip) test: tooltip_ours::follows_the_ring
 //! - d39df8c2 tooltips stay dark in both looks ............. shot: a tooltip, light and dark
 //!
 //! Scrollbars (`design::scroll`)
@@ -317,6 +319,9 @@ const MENU_WINDOW: f32 = 800.;
 /// How far a submenu may cover its menu: the menu's padding (`p-1`), and a point of rounding.
 const OVERLAP: f32 = 5.;
 
+/// Longer than any menu's entrance (`design::motion`).
+const MENU_SETTLE: u64 = 300;
+
 fn mid(b: Bounds<Pixels>) -> Point<Pixels> { b.center() }
 
 /// 80c51ea9: a disabled row takes no click.
@@ -490,7 +495,8 @@ impl MenuDriver for OurMenu {
         vcx.update(|window, cx| { super::menu::set_viewport(window); window.refresh(); let _ = cx; });
         vcx.run_until_parked();
         let mut m = OurMenu { cx: vcx, host };
-        m.rest(16);
+        // past the menu's entrance (it slides in 8pt): rows are read where they settle
+        m.rest(MENU_SETTLE);
         m
     }
     fn row(&mut self, label: &str) -> Option<Bounds<Pixels>> {
@@ -504,12 +510,7 @@ impl MenuDriver for OurMenu {
     }
     fn move_to(&mut self, p: Point<Pixels>) { self.cx.simulate_mouse_move(p, None, Modifiers::default()); self.cx.run_until_parked(); }
     fn click(&mut self, p: Point<Pixels>) { self.cx.simulate_click(p, Modifiers::default()); self.cx.run_until_parked(); }
-    fn rest(&mut self, ms: u64) {
-        self.cx.executor().advance_clock(std::time::Duration::from_millis(ms));
-        self.cx.run_until_parked();
-        self.cx.update(|window, _| window.refresh());
-        self.cx.run_until_parked();
-    }
+    fn rest(&mut self, ms: u64) { frames(&mut self.cx, ms) }
     fn wheel(&mut self, p: Point<Pixels>, dy: f32) {
         self.cx.simulate_event(ScrollEvent { position: p, delta: ScrollDelta::Pixels(point(px(0.), px(dy))), ..Default::default() });
         self.cx.run_until_parked();
@@ -538,6 +539,52 @@ pub(crate) trait DialogDriver: Sized {
     fn click(&mut self, p: Point<Pixels>);
     /// Whether the button under the dialog was clicked, and whether it is lit (hovered).
     fn button_state(&mut self) -> (bool, bool);
+    /// The dialog closed, the keyboard on the button under it (as on what opened it); `open_again`
+    /// opens it from there.
+    fn close_from_keyboard(&mut self);
+    fn open_again(&mut self);
+    fn key(&mut self, k: &'static str);
+    /// Whether the dialog is open, what has the keyboard (`Focus`), and which of its buttons ran.
+    fn is_open(&mut self) -> bool;
+    fn focused(&mut self) -> Focus;
+    fn answer(&mut self) -> Option<&'static str>;
+}
+
+/// Where a dialog's driver finds the keyboard: the button under it, the dialog's cancel or action
+/// button, the dialog itself, nothing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Focus { Under, Cancel, Action, Dialog, None }
+
+/// shadcn (Radix / Base UI's focus scope): opening, the keyboard goes to the dialog's marked
+/// button; Tab and ⇧Tab go round its buttons and never out; Esc closes it and the keyboard goes back
+/// to where it was.
+fn dialog_keeps_the_keyboard<D: DialogDriver>(cx: &mut TestAppContext) {
+    let mut d = D::open(cx);
+    d.close_from_keyboard();
+    assert!(!d.is_open());
+    assert_eq!(d.focused(), Focus::Under);
+    d.open_again();
+    assert_eq!(d.focused(), Focus::Action, "opening: on the marked button");
+    for _ in 0..3 { d.key("tab"); assert!(matches!(d.focused(), Focus::Cancel | Focus::Action), "Tab stays inside: {:?}", d.focused()); }
+    for _ in 0..3 { d.key("shift-tab"); assert!(matches!(d.focused(), Focus::Cancel | Focus::Action), "⇧Tab stays inside: {:?}", d.focused()); }
+    d.key("escape");
+    assert!(!d.is_open(), "Esc closes it");
+    assert_eq!(d.answer(), Some("cancel"), "Esc is cancel");
+    assert_eq!(d.focused(), Focus::Under, "the keyboard goes back");
+}
+
+/// `Dialog::keys`: ↩ runs the dialog's action, unless the keyboard is on another button, which it
+/// clicks.
+fn dialog_enter_runs_the_focused_button<D: DialogDriver>(cx: &mut TestAppContext) {
+    let mut d = D::open(cx);
+    d.close_from_keyboard();
+    d.open_again();
+    d.key("enter");
+    assert_eq!((d.is_open(), d.answer()), (false, Some("action")), "↩ on the marked button: the action");
+    d.open_again();
+    while d.focused() != Focus::Cancel { d.key("tab"); }
+    d.key("enter");
+    assert_eq!((d.is_open(), d.answer()), (false, Some("cancel")), "↩ on cancel: cancel");
 }
 
 /// #472: the scrim takes the pointer: nothing behind a dialog lights up or takes a click.
@@ -552,30 +599,48 @@ fn dialog_scrim_takes_the_pointer<D: DialogDriver>(cx: &mut TestAppContext) {
 macro_rules! dialog_contract {
     ($imp:ident, $driver:ty) => {
         mod $imp {
-            use super::{TestAppContext, dialog_scrim_takes_the_pointer};
+            use super::{TestAppContext, dialog_scrim_takes_the_pointer, dialog_keeps_the_keyboard, dialog_enter_runs_the_focused_button};
             #[gpui::test] fn scrim_takes_the_pointer(cx: &mut TestAppContext) { dialog_scrim_takes_the_pointer::<$driver>(cx) }
+            #[gpui::test] fn keeps_the_keyboard(cx: &mut TestAppContext) { dialog_keeps_the_keyboard::<$driver>(cx) }
+            #[gpui::test] fn enter_runs_the_focused_button(cx: &mut TestAppContext) { dialog_enter_runs_the_focused_button::<$driver>(cx) }
         }
     };
 }
 
 // ---- our own dialog (`design::dialog`) ----
 
-struct DialogHost { clicked: bool, hovered: bool, at: Option<Bounds<Pixels>> }
+/// The dialog's two buttons are plain tab stops in a `Button` key context (as `Button`'s), so the
+/// driver knows which has the keyboard.
+struct DialogHost { clicked: bool, hovered: bool, at: Option<Bounds<Pixels>>, open: bool, answer: Option<&'static str>, under: FocusHandle, scope: super::dialog::DialogFocus, cancel: FocusHandle, action: FocusHandle }
+impl DialogHost {
+    fn close(&mut self, answer: &'static str, cx: &mut Context<Self>) { self.open = false; self.answer = Some(answer); cx.notify(); }
+}
 impl Render for DialogHost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
-        let button = div().id("under").absolute().top(px(20.)).left(px(20.)).w(px(120.)).h(px(32.))
+        self.scope.sync(self.open, window, cx);
+        let button = div().id("under").track_focus(&self.under).absolute().top(px(20.)).left(px(20.)).w(px(120.)).h(px(32.))
             .on_hover(cx.listener(|h, on: &bool, _, cx| { if *on { h.hovered = true; cx.notify(); } }))
             .on_click(cx.listener(|h, _, _, cx| { h.clicked = true; cx.notify(); }))
             .child(canvas(move |b, _, cx| { let _ = me.update(cx, |h, _| h.at = Some(b)); }, |_, _, _, _| {}).absolute().inset_0());
-        div().size_full().child(button).child(super::dialog::scrim().child(super::dialog::Dialog::new("contract-dialog").title("Delete?")))
+        let (esc, ent) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let dialog = self.open.then(|| super::dialog::scrim().child(super::dialog::Dialog::alert("contract-dialog").title("Delete?")
+            .keys(&self.scope, move |_, cx| { let _ = esc.update(cx, |h, cx| h.close("cancel", cx)); }, Some(move |_: &mut Window, cx: &mut App| { let _ = ent.update(cx, |h, cx| h.close("action", cx)); }))
+            .footer(div().flex().gap(px(8.))
+                .child(div().id("cancel").key_context("Button").track_focus(&self.cancel).w(px(80.)).h(px(32.)).on_click(cx.listener(|h, _, _, cx| h.close("cancel", cx))))
+                .child(div().id("action").key_context("Button").track_focus(&self.action).w(px(80.)).h(px(32.)).on_click(cx.listener(|h, _, _, cx| h.close("action", cx)))))));
+        if self.open { super::focus::autofocus(&self.action); }
+        super::focus::root(div().id("dialog-host").size_full().child(button).children(dialog))
     }
 }
 
 pub(crate) struct OurDialog { cx: VisualTestContext, host: Entity<DialogHost> }
+impl OurDialog {
+    fn settle(&mut self) { self.cx.run_until_parked(); frames(&mut self.cx, 50); }
+}
 impl DialogDriver for OurDialog {
     fn open(cx: &mut TestAppContext) -> Self {
-        let (host, vcx) = cx.add_window_view(|_, _| DialogHost { clicked: false, hovered: false, at: None });
+        let (host, vcx) = cx.add_window_view(|_, cx| DialogHost { clicked: false, hovered: false, at: None, open: true, answer: None, under: cx.focus_handle().tab_stop(true), scope: super::dialog::DialogFocus::new(cx), cancel: cx.focus_handle().tab_stop(true), action: cx.focus_handle().tab_stop(true) });
         let mut vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(800.), px(600.)));
         vcx.run_until_parked();
@@ -587,27 +652,77 @@ impl DialogDriver for OurDialog {
     fn move_to(&mut self, p: Point<Pixels>) { self.cx.simulate_mouse_move(p, None, Modifiers::default()); self.cx.run_until_parked(); }
     fn click(&mut self, p: Point<Pixels>) { self.cx.simulate_click(p, Modifiers::default()); self.cx.run_until_parked(); }
     fn button_state(&mut self) -> (bool, bool) { let host = self.host.clone(); self.cx.update(|_, cx| { let h = host.read(cx); (h.clicked, h.hovered) }) }
+    fn close_from_keyboard(&mut self) {
+        let host = self.host.clone();
+        self.cx.update(|window, cx| host.update(cx, |h, cx| { h.open = false; h.answer = None; window.focus(&h.under, cx); cx.notify(); }));
+        self.settle();
+    }
+    fn open_again(&mut self) {
+        let host = self.host.clone();
+        self.cx.update(|_, cx| host.update(cx, |h, cx| { h.open = true; h.answer = None; cx.notify(); }));
+        self.settle();
+    }
+    /// Pressed and let go: GPUI clicks a focused control as the key comes up.
+    fn key(&mut self, k: &'static str) {
+        self.cx.simulate_keystrokes(k);
+        let keystroke = Keystroke::parse(k).expect("a key");
+        self.cx.simulate_event(KeyUpEvent { keystroke });
+        self.settle();
+    }
+    fn is_open(&mut self) -> bool { let host = self.host.clone(); self.cx.update(|_, cx| host.read(cx).open) }
+    fn answer(&mut self) -> Option<&'static str> { let host = self.host.clone(); self.cx.update(|_, cx| host.read(cx).answer) }
+    fn focused(&mut self) -> Focus {
+        let host = self.host.clone();
+        self.cx.update(|window, cx| {
+            let h = host.read(cx);
+            if h.under.is_focused(window) { return Focus::Under }
+            if h.action.is_focused(window) { return Focus::Action }
+            if h.cancel.is_focused(window) { return Focus::Cancel }
+            if window.focused(cx).is_none() { Focus::None } else { Focus::Dialog }
+        })
+    }
 }
 
 dialog_contract!(dialog_ours, super::OurDialog);
 
+/// `ms` of the test's clock a frame (16ms) at a time, each frame drawn: what opens on the way (a
+/// submenu, a tooltip) is born on time and its entrance runs as on screen.
+fn frames(cx: &mut VisualTestContext, ms: u64) {
+    let mut left = ms;
+    loop {
+        let step = left.min(16);
+        cx.executor().advance_clock(std::time::Duration::from_millis(step));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if left <= 16 { break }
+        left -= 16;
+    }
+}
+
 // ---- tooltips ----
 
-/// A button with a tooltip, in a window of its own.
+/// A button with a tooltip, in a window of its own (600 × 400), its top left at `at`.
 pub(crate) trait TooltipDriver: Sized {
-    fn open(cx: &mut TestAppContext) -> Self;
+    fn open(cx: &mut TestAppContext, at: Point<Pixels>) -> Self;
     fn trigger(&mut self) -> Bounds<Pixels>;
     fn move_to(&mut self, p: Point<Pixels>);
     fn press(&mut self, p: Point<Pixels>);
     fn rest(&mut self, ms: u64);
-    /// Whether a tooltip is on screen.
-    fn shown(&mut self) -> bool;
+    /// Tab (⇧Tab with `back`) from the keyboard: the focus to the next stop (the trigger, then a
+    /// plain stop after it).
+    fn tab(&mut self, back: bool);
+    /// The bubble on screen, where it is painted.
+    fn bubble(&mut self) -> Option<Bounds<Pixels>>;
+    fn shown(&mut self) -> bool { self.bubble().is_some() }
 }
+
+const TIP_WINDOW: (f32, f32) = (600., 400.);
 
 /// 6df22320 (Radix, Base UI): a pressed trigger's tooltip stays hidden until the pointer leaves
 /// it — no label over the menu the press opened — and shows again on the next visit.
 fn tooltip_hides_after_a_press<T: TooltipDriver>(cx: &mut TestAppContext) {
-    let mut t = T::open(cx);
+    let mut t = T::open(cx, point(px(40.), px(40.)));
     let b = t.trigger();
     t.move_to(b.center());
     t.rest(1500);
@@ -625,35 +740,97 @@ fn tooltip_hides_after_a_press<T: TooltipDriver>(cx: &mut TestAppContext) {
     assert!(t.shown(), "left and come back: it shows again");
 }
 
+/// shadcn's `TooltipProvider` `delayDuration = 0`: the bubble is there as soon as the pointer is;
+/// it goes when the pointer does.
+fn tooltip_comes_and_goes_with_the_pointer<T: TooltipDriver>(cx: &mut TestAppContext) {
+    let mut t = T::open(cx, point(px(40.), px(40.)));
+    let b = t.trigger();
+    t.move_to(b.center());
+    t.rest(50);
+    assert!(t.shown(), "no delay before it shows");
+    t.move_to(point(b.right() + px(200.), b.bottom() + px(200.)));
+    t.rest(500);
+    assert!(!t.shown(), "away from the trigger it goes");
+}
+
+/// 0d84cd58 (Base UI): a trigger the keyboard's ring reaches (Tab) shows its tooltip, the pointer elsewhere;
+/// the ring going on takes it away.
+fn tooltip_follows_the_ring<T: TooltipDriver>(cx: &mut TestAppContext) {
+    let mut t = T::open(cx, point(px(200.), px(40.)));
+    let b = t.trigger();
+    t.move_to(point(px(10.), px(TIP_WINDOW.1 - 10.)));
+    t.rest(100);
+    assert!(!t.shown(), "nothing hovered, nothing focused: no tooltip");
+    t.tab(false);
+    t.rest(300);
+    let tip = t.bubble().expect("Tab onto the trigger shows its tooltip");
+    assert!(tip.top() >= b.bottom(), "below its trigger: {tip:?} {b:?}");
+    t.tab(false);
+    t.rest(300);
+    assert!(!t.shown(), "Tab on past it: gone");
+    t.tab(true);
+    t.rest(300);
+    assert!(t.shown(), "⇧Tab back: shown again");
+}
+
+/// The chrome's tooltip (`TipExt::tip`): below its trigger, centred on it, `sideOffset` 4 off it
+/// (the arrow in between); where there is no room below, above.
+fn tooltip_sits_below_and_flips<T: TooltipDriver>(cx: &mut TestAppContext) {
+    let mut t = T::open(cx, point(px(200.), px(40.)));
+    let b = t.trigger();
+    t.move_to(b.center());
+    t.rest(300);
+    let tip = t.bubble().expect("shown");
+    let gap = f32::from(tip.top() - b.bottom());
+    assert!((2. ..=8.).contains(&gap), "below the trigger, about 4pt off: {gap} ({tip:?} {b:?})");
+    assert!(f32::from(tip.center().x - b.center().x).abs() <= 1.5, "centred on it: {tip:?} {b:?}");
+    let mut t = T::open(cx, point(px(200.), px(TIP_WINDOW.1 - 40.)));
+    let b = t.trigger();
+    t.move_to(b.center());
+    t.rest(300);
+    let tip = t.bubble().expect("shown");
+    let gap = f32::from(b.top() - tip.bottom());
+    assert!((2. ..=8.).contains(&gap), "no room below: above, about 4pt off: {gap} ({tip:?} {b:?})");
+    assert!(tip.bottom() <= px(TIP_WINDOW.1) && tip.top() >= px(0.), "inside the window");
+}
+
 macro_rules! tooltip_contract {
     ($imp:ident, $driver:ty) => {
         mod $imp {
             use super::TestAppContext;
             #[gpui::test] fn hides_after_a_press(cx: &mut TestAppContext) { super::tooltip_hides_after_a_press::<$driver>(cx) }
+            #[gpui::test] fn comes_and_goes_with_the_pointer(cx: &mut TestAppContext) { super::tooltip_comes_and_goes_with_the_pointer::<$driver>(cx) }
+            #[gpui::test] fn sits_below_and_flips(cx: &mut TestAppContext) { super::tooltip_sits_below_and_flips::<$driver>(cx) }
+            #[gpui::test] fn follows_the_ring(cx: &mut TestAppContext) { super::tooltip_follows_the_ring::<$driver>(cx) }
         }
     };
 }
 
 // ---- our own tooltip (`ui::TipExt`) ----
 
-struct TipHost(std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>);
+/// A trigger at `.0` and a plain stop after it, under the window's focus root (`.2`, focused first).
+struct TipHost(Point<Pixels>, std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>, FocusHandle);
 impl Render for TipHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::design::tooltip::TipExt;
-        let at = self.0.clone();
-        div().size_full().child(div().id("trigger").absolute().top(px(40.)).left(px(40.)).w(px(32.)).h(px(32.)).on_click(|_, _, _| {})
-            .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
-            .tip("Rename", None))
+        let at = self.1.clone();
+        let trigger = div().id("trigger").absolute().left(self.0.x).top(self.0.y).w(px(32.)).h(px(32.)).on_click(|_, _, _| {})
+            .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0());
+        let trigger = crate::design::focus::control(trigger, 4., false, false, window, cx).tip("Rename", None);
+        let next = crate::design::focus::control(div().id("next").absolute().left(px(10.)).top(px(180.)).w(px(32.)).h(px(32.)).on_click(|_, _, _| {}), 4., false, false, window, cx);
+        crate::design::focus::root(div().id("tip-host").track_focus(&self.2).size_full().child(trigger).child(next))
     }
 }
 
 pub(crate) struct OurTooltip { cx: VisualTestContext, at: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> }
 impl TooltipDriver for OurTooltip {
-    fn open(cx: &mut TestAppContext) -> Self {
+    fn open(cx: &mut TestAppContext, p: Point<Pixels>) -> Self {
         let at = std::rc::Rc::new(std::cell::Cell::new(None));
-        let (_, vcx) = { let at = at.clone(); cx.add_window_view(move |_, _| TipHost(at)) };
-        let vcx = vcx.clone();
-        vcx.simulate_window_resize(vcx.window_handle(), size(px(600.), px(400.)));
+        let (v, vcx) = { let at = at.clone(); cx.add_window_view(move |_, cx| TipHost(p, at, cx.focus_handle())) };
+        let mut vcx = vcx.clone();
+        vcx.simulate_window_resize(vcx.window_handle(), size(px(TIP_WINDOW.0), px(TIP_WINDOW.1)));
+        let host = v.read_with(&vcx, |h, _| h.2.clone());
+        vcx.update(|window, cx| window.focus(&host, cx));
         vcx.run_until_parked();
         let mut t = OurTooltip { cx: vcx, at };
         t.rest(16);
@@ -662,16 +839,13 @@ impl TooltipDriver for OurTooltip {
     fn trigger(&mut self) -> Bounds<Pixels> { self.at.get().expect("the trigger is drawn") }
     fn move_to(&mut self, p: Point<Pixels>) { self.cx.simulate_mouse_move(p, None, Modifiers::default()); self.cx.run_until_parked(); }
     fn press(&mut self, p: Point<Pixels>) { self.cx.simulate_click(p, Modifiers::default()); self.cx.run_until_parked(); }
-    fn rest(&mut self, ms: u64) {
-        for _ in 0..(ms / 50).max(1) { self.cx.executor().advance_clock(std::time::Duration::from_millis(50)); self.cx.run_until_parked(); }
+    fn rest(&mut self, ms: u64) { frames(&mut self.cx, ms) }
+    fn tab(&mut self, back: bool) { self.cx.simulate_keystrokes(if back { "shift-tab" } else { "tab" }); self.cx.run_until_parked(); }
+    fn bubble(&mut self) -> Option<Bounds<Pixels>> {
+        crate::design::tooltip::TIP_AT.set(None);
         self.cx.update(|window, _| window.refresh());
         self.cx.run_until_parked();
-    }
-    fn shown(&mut self) -> bool {
-        crate::ui::TIP_DRAWN.set(false);
-        self.cx.update(|window, _| window.refresh());
-        self.cx.run_until_parked();
-        crate::ui::TIP_DRAWN.get()
+        crate::design::tooltip::TIP_AT.get()
     }
 }
 
@@ -742,17 +916,13 @@ impl ButtonDriver for OurButton {
     fn bounds(&mut self) -> Bounds<Pixels> { let host = self.host.clone(); self.cx.update(|_, cx| host.read(cx).at.get()).expect("the button is drawn") }
     fn move_to(&mut self, p: Point<Pixels>) { self.cx.simulate_mouse_move(p, None, Modifiers::default()); self.cx.run_until_parked(); }
     fn click(&mut self, p: Point<Pixels>) { self.cx.simulate_click(p, Modifiers::default()); self.cx.run_until_parked(); }
-    fn rest(&mut self, ms: u64) {
-        for _ in 0..(ms / 50).max(1) { self.cx.executor().advance_clock(std::time::Duration::from_millis(50)); self.cx.run_until_parked(); }
-        self.cx.update(|window, _| window.refresh());
-        self.cx.run_until_parked();
-    }
+    fn rest(&mut self, ms: u64) { frames(&mut self.cx, ms) }
     fn clicks(&mut self) -> usize { let host = self.host.clone(); self.cx.update(|_, cx| host.read(cx).clicks) }
     fn shown(&mut self) -> bool {
-        crate::ui::TIP_DRAWN.set(false);
+        crate::design::tooltip::TIP_AT.set(None);
         self.cx.update(|window, _| window.refresh());
         self.cx.run_until_parked();
-        crate::ui::TIP_DRAWN.get()
+        crate::design::tooltip::TIP_AT.get().is_some()
     }
 }
 

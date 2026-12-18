@@ -29,6 +29,8 @@ pub(crate) struct CreateNav {
 /// Where a breadcrumb goes: the default page (None), or a page or folder by id.
 pub(crate) type Crumb = (String, Option<String>);
 
+pub(crate) mod row_menu;
+
 use crate::design::{MenuItem, MenuSeparator, Popover, menu_w};
 use crate::l10n::tr;
 use crate::ui::icon;

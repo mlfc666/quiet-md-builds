@@ -66,7 +66,7 @@ impl Workspace {
         self.sync_peers(cx, &entries, Some(&trash));
         self.entries.set(entries);
         self.trash = trash;
-        self.sort();
+        self.sort(cx);
         if open {
             let view = self.view;
             self.open(id, window, cx);
@@ -145,7 +145,7 @@ impl Workspace {
                 if let Some(entries) = entries {
                     w.sync_peers(cx, &entries, None);
                     w.entries.set(entries);
-                    w.sort();
+                    w.sort(cx);
                 }
                 w.remember_file_changes(changes, label);
                 w.sync_sub_pages(cx);
@@ -156,7 +156,7 @@ impl Workspace {
                 }
                 // the copy is on disk and the window's: the task is over, so opening it (`save_before`) isn't held back
                 drop(task_guard);
-                if open && let [new] = &made[..] { w.reveal_in_tree(new); w.open_beside(new, keys, window, cx); }
+                if open && let [new] = &made[..] { w.reveal_in_tree(new, cx); w.open_beside(new, keys, window, cx); }
                 cx.notify();
             });
         }).detach();

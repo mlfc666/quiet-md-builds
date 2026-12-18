@@ -134,7 +134,7 @@ impl Workspace {
         self.status = crate::shell::SaveStatus::Saved;
         self.sync_document(window, cx);
         self.entries.set(self.store.list());
-        self.sort();
+        self.sort(cx);
         self.show_toast_kind(crate::editor_ui::ToastKind::Success, done, cx);
     }
 
@@ -149,7 +149,7 @@ impl Workspace {
             match self.store.copy_table_version(&id, &name, &title) {
                 Ok(new) => {
                     self.entries.set(self.store.list());
-                    self.sort();
+                    self.sort(cx);
                     self.close_history(cx);
                     self.open(&new, window, cx);
                 }
@@ -169,7 +169,7 @@ impl Workspace {
                 match self.store.create_from(&doc) {
                     Ok(new) => {
                         self.entries.set(self.store.list());
-                        self.sort();
+                        self.sort(cx);
                         self.close_history(cx);
                         self.open(&new, window, cx);
                     }

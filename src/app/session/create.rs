@@ -71,8 +71,8 @@ impl Workspace {
                 self.search_open = false;
                 self.doc_info = None;
                 self.entries.set(self.store.list());
-                self.sort();
-                self.reveal_in_tree(&id);
+                self.sort(cx);
+                self.reveal_in_tree(&id, cx);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
@@ -95,8 +95,8 @@ impl Workspace {
                 self.search_open = false;
                 self.doc_info = None;
                 self.entries.set(self.store.list());
-                self.sort();
-                self.reveal_in_tree(&id);
+                self.sort(cx);
+                self.reveal_in_tree(&id, cx);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -117,8 +117,8 @@ impl Workspace {
                 self.search_open = false;
                 self.doc_info = None;
                 self.entries.set(self.store.list());
-                self.sort();
-                self.reveal_in_tree(&id);
+                self.sort(cx);
+                self.reveal_in_tree(&id, cx);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -135,8 +135,8 @@ impl Workspace {
         self.shut_create_menu(cx);
         match self.store.create_folder(tr("未命名文件夹", "Untitled folder"), parent.as_deref()) {
             Ok(id) => {
-                self.entries.set(self.store.list()); self.sort();
-                if let Some(p) = parent { self.expanded.insert(p); }
+                self.entries.set(self.store.list()); self.sort(cx);
+                if let Some(p) = parent { self.sidebar.update(cx, |s, _| s.expanded.insert(p)); }
                 // Select and open the new folder (like 新建文档), then focus its name
                 // field. open_folder focuses the pane, so start_rename must follow it.
                 if self.open_in(&id, crate::shell::OpenIn::Here, window, cx) {

@@ -580,11 +580,11 @@ mod tests {
             // `try_open`'s folder and 正文 turns; a deleted page's folder shown in its place; 退出 a board
             ("app.rs", 4),
             // `open_folder`'s 正文 turn and its wait for a save
-            ("app/folders.rs", 2),
+            ("app/session/folder_nav.rs", 2),
             // the web's page as it was left, at load
             ("app/web_state.rs", 2),
             // a phone's: one page, no tabs (a card held over a folder, 返回, the folder list)
-            ("app/folder_card.rs", 1), ("app/cloud/mod.rs", 1),
+            ("app/session/card_drag.rs", 1), ("app/cloud/mod.rs", 1),
             // a phone's page stack going back (‹, the edge swipe, the system's back)
             ("app/nav_history.rs", 1),
             ("selftest.rs", 1),

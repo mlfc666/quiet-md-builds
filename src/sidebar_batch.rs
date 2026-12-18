@@ -24,6 +24,14 @@ impl Batch {
         self.top.as_ref().is_none_or(|k| entries.iter().any(|e| e.id == id && &e.top == k))
     }
 
+    /// A card's or a page row's checkbox while 批量管理 is on (`entries`: the library's).
+    pub(crate) fn card_check(&self, e: &Entry, entries: &[Entry]) -> Option<crate::design::Checkbox> {
+        use crate::sidebar::{Check, checkbox};
+        let sel = self.ids.as_ref().filter(|_| self.in_scope(&e.id, entries))?;
+        let on = sel.contains(&e.id);
+        Some(checkbox(if on { Check::On } else { Check::Off }, !on && sel.len() >= BATCH_LIMIT))
+    }
+
     /// Check or uncheck a row (entering 批量操作 if needed); false when the 50-page limit blocks it.
     pub(crate) fn toggle(&mut self, id: &str) -> bool {
         if crate::shared_store::top_of_row(id).is_some() { return false; }

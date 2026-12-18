@@ -25,8 +25,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # docs/ARCHITECTURE.md (Layering). Feature layers of one level are listed one after the other: a use
 # from a later one to an earlier one is counted as a violation only where `SIBLINGS` says so.
 LAYERS = [
-    ('核心·基础', r'core/(time|lang|paths|app_dirs|emoji|palette|highlight|natural|spell|file_ids|vfs|order_key|hash|provenance|xml|drop_later|journal|image_bytes|disk|device|\(root\))$'),
-    ('核心·实体', r'core/(model|props|comments|block_ref|diagram|picture|spacing|table_model|board_model|app_url|changes|library_paths|object_model|doc_kind|feishu_link)$'),
+    ('核心·基础', r'core/(time|lang|paths|app_dirs|proxy|emoji|palette|highlight|natural|spell|file_ids|vfs|order_key|hash|provenance|xml|drop_later|journal|image_bytes|disk|device|\(root\))$'),
+    ('核心·实体', r'core/(model|props|comments|block_ref|diagram|picture|spacing|table_model|board_model|app_url|changes|library_paths|app_settings|object_model|doc_kind|feishu_link)$'),
     ('核心·画板引擎', r'core/board$'),
     ('核心·格式读写', r'core/(markdown|docxml|comment_sidecar|diff|merge|paste|html_page|template|guides|proofing|whiteboard|doc_stats)$'),
     ('核心·编辑内核', r'core/editor$'),
@@ -60,9 +60,9 @@ EXCEPTIONS = {
         'by design. The table is the layer above; the embed is the exception.',
 }
 # Numbers that must stay under a ceiling, whatever the baseline.
-# 过渡: 25 while the features are moved out of the window (2026-12); back to 20 once the hubs are cut
-# (prefs → store and the like), the last step of the refactor.
-CEILINGS = {'propagation_cost': 25}
+# Fail at or above, whatever the baseline: the propagation cost; `impl Workspace` outside the window's
+# own files and a `过渡` left behind, held at none.
+CEILINGS = {'propagation_cost': 20, 'workspace_impls_in_features': 1, 'transitional': 1}
 
 def test_only(root):
     """Files that are `#[cfg(test)] mod x;` of their parent: tests, not the architecture."""
@@ -160,7 +160,7 @@ def components(nodes, edges):
 # it makes itself (session, and src/app/session/).
 def shell_file(f): return f in SHELL_FILES or f.startswith('src/app/session/')
 
-SHELL_FILES = {f'src/app/{n}.rs' for n in ('tabs', 'regions', 'focus', 'on_top', 'zoom', 'sidebar_slide', 'nav_history', 'page_keys', 'restore', 'local_files', 'page', 'session', 'quick_note', 'settings', 'confirm', 'versions')} | {'src/app.rs'}
+SHELL_FILES = {f'src/app/{n}.rs' for n in ('tabs', 'regions', 'focus', 'on_top', 'zoom', 'sidebar_slide', 'nav_history', 'page_keys', 'restore', 'local_files', 'page', 'session', 'quick_note', 'settings', 'confirm', 'versions', 'phone')} | {'src/app.rs'}
 
 def measure():
     nodes, edges = graph()
@@ -187,7 +187,10 @@ def measure():
     # The blocks left, counted down to that (docs/ARCHITECTURE.md, Layering); those outside the
     # window's own files (SHELL_FILES) counted down to none.
     impls = re.compile(r'^\s*impl(?:<[^>]*>)?\s+(?:crate::app::)?Workspace\b', re.M)
-    blocks = Counter({os.path.relpath(p, ROOT): len(impls.findall(strip(open(p, errors='ignore').read()))) for ps in apps.values() for p in ps})
+    blocks = Counter({os.path.relpath(p, ROOT).replace(os.sep, "/"): len(impls.findall(strip(open(p, errors='ignore').read()))) for ps in apps.values() for p in ps})
+    # A step of a refactor that leaves the code in between says so (`// 过渡: …`, what it waits for);
+    # none may stay behind: counted, and held at none.
+    marks = sum(open(os.path.join(dp, f), errors='ignore').read().count('过渡:') for top in ('src', 'crates') for dp, _, fs in os.walk(os.path.join(ROOT, top)) if '/target' not in dp for f in fs if f.endswith('.rs'))
     return {
         'modules': len(nodes), 'module_edges': len(edges), 'layer_edges': sum(pairs.values()), 'violations': sum(up.values()),
         'largest_cycle_app': cyc('app/'), 'largest_cycle_core': cyc('core/'),
@@ -197,9 +200,10 @@ def measure():
         'workspace_outside_shell': len(outside),
         'workspace_impls': sum(blocks.values()), 'workspace_impl_files': sum(1 for v in blocks.values() if v),
         'workspace_impls_in_features': sum(v for f, v in blocks.items() if not shell_file(f)),
+        'transitional': marks,
     }, pairs, up, edges, blocks
 
-RATCHET = ('violations', 'largest_cycle_app', 'largest_cycle_core', 'shell_used_by', 'workspace_outside_shell', 'workspace_impls', 'workspace_impl_files', 'workspace_impls_in_features')
+RATCHET = ('violations', 'largest_cycle_app', 'largest_cycle_core', 'shell_used_by', 'workspace_outside_shell', 'workspace_impls', 'workspace_impl_files', 'workspace_impls_in_features', 'transitional')
 
 def svg(pairs, numbers, path):
     names = [n for n in ORDER if any(n in k for k in pairs)]

@@ -106,27 +106,6 @@ pub fn ask(window: AnyWindowHandle, ask: Ask, cx: &mut App) {
     if let Some(f) = ASKER.get().copied() { cx.defer(move |cx| f(window, ask, cx)) }
 }
 
-/// What the window shows of the library, for the features drawn in it to read: one entity the
-/// window makes and gives them, updated as it is drawn (`Workspace::publish_library`), notifying
-/// only on a change. The rows themselves aren't in it (each change would copy 15,000 of them): a
-/// feature is handed `&Entries` as it is drawn, and `generation` says when they changed.
-#[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // 过渡: read as the sidebar and the folder page become entities of their own
-pub struct Library {
-    /// The rows' `Entries::generation`: equal means the same rows.
-    pub generation: u64,
-    pub view: View,
-    /// The open page, and the folder whose page is open.
-    pub current: Option<String>,
-    pub folder_current: Option<String>,
-    /// 标签页 shown (not 紧凑).
-    pub tabs_on: bool,
-}
-
-impl Default for Library {
-    fn default() -> Self { Library { generation: 0, view: View::Doc, current: None, folder_current: None, tabs_on: true } }
-}
-
 /// What a sidebar drop would import: files and folders from the Finder.
 #[derive(Clone, Debug)]
 pub enum DropImport { Files(Vec<std::path::PathBuf>) }

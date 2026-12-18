@@ -9,7 +9,7 @@ use gpui::{prelude::FluentBuilder, *};
 use crate::tabs::{Anchors, Axis, CARD_BAND, CLOSED_MAX, Closed, DIVIDER_GRAB, DividerDrag, DocAt, DocDrop, DraggedTab, EDGE, EDGE_STEP, FLARE, FOOT, Glyph, Landing, Layout, Node, OVERLAP, PANE_MIN_H, PANE_MIN_W, Pane, Places, SETTINGS, STRIP_H, STRIP_TOP, SavedNode, SavedTab, TAB_MAX_W, TAB_MIN_W, TITLE_W, TRASH, Tab, TabState, Zone, drop_bar, drop_shade, landing, non_settings, saved_target_of, scroll_by, strip_bar, tab_face, target_of, zone_at};
 
 impl Workspace {
-    fn swap_tab(&mut self, t: &mut TabState) {
+    fn swap_tab(&mut self, t: &mut TabState, cx: &mut App) {
         use std::mem::swap as s;
         s(&mut self.current, &mut t.current);
         s(&mut self.editor, &mut t.editor);
@@ -23,7 +23,7 @@ impl Workspace {
         s(&mut self.versions, &mut t.versions);
         s(&mut self.conflicts_for, &mut t.conflicts_for);
         s(&mut self.nav, &mut t.nav);
-        s(&mut self.folder_page, &mut t.folder_page);
+        self.folder_page.update(cx, |p, _| std::mem::swap(p, &mut t.folder_page));
         s(&mut self.page_nav, &mut t.page_nav);
         s(&mut self.settings_from, &mut t.settings_from);
     }
@@ -134,7 +134,7 @@ impl Workspace {
         let reading = self.opening.take().or_else(|| self.downloading.take());
         self.preloaded = None;
         let pending = st.pending.take();
-        self.swap_tab(&mut st);
+        self.swap_tab(&mut st, cx);
         st.pending = reading;
         self.tab_pending = pending;
         st
@@ -145,7 +145,7 @@ impl Workspace {
         self.row_menu = None; self.doc_menu = false; self.doc_sub = None; self.mode_menu = false; self.shut_create_menu(cx);
         self.crumb_menu = None; self.doc_info = None; self.trash_page.update(cx, |p, _| p.close_menus()); self.tabs.menu = None;
         // a folder page's view and order are the window's preferences, changed meanwhile maybe in another tab
-        self.load_page_view();
+        self.load_page_view(cx);
         // its page went away while it waited behind
         if self.view == View::Doc && self.current.as_ref().is_some_and(|c| !self.entries.iter().any(|e| &e.id == c)) {
             self.current = None; self.editor = None; self.editor_sub = None; self.view = View::Default;
@@ -411,7 +411,7 @@ impl Workspace {
             self.activate_tab(t, window, cx);
         }
         // with no sidebar kept (restore.rs): the way to the page in front unfolds, as `open_start` does
-        if reveal && let Some(id) = self.current.clone() { self.reveal_in_tree(&id); }
+        if reveal && let Some(id) = self.current.clone() { self.reveal_in_tree(&id, cx); }
         true
     }
 
@@ -910,7 +910,7 @@ impl Workspace {
         let pi = self.tabs.pane_ix(p)?;
         let ai = self.tabs.panes[pi].active;
         let mut st = self.tabs.panes[pi].tabs[ai].state.take()?;
-        self.swap_tab(&mut st);
+        self.swap_tab(&mut st, cx);
         self.swap_anchors(pi);
         self.tabs.corner.set(!self.sidebar_open && !strip && tl == p);
         self.tabs.pane_w.set(w);
@@ -918,7 +918,7 @@ impl Workspace {
         let main = self.render_main(window, cx);
         let el = self.pane_shell(p, main, strip, tl, window, cx);
         self.swap_anchors(pi);
-        self.swap_tab(&mut st);
+        self.swap_tab(&mut st, cx);
         self.tabs.panes[pi].tabs[ai].state = Some(st);
         Some(el)
     }

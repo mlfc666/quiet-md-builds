@@ -1,10 +1,12 @@
-//! The window's side of `folders` (its `impl Workspace`): moved here from src/folders.rs,
-//! which keeps the feature's own types and logic.
+//! The window's side of a folder's page and its navigation: opening a folder, its header's path
+//! and the crumbs a long path folds, the page laid out in its view, a folder's row menu (its
+//! rows `folders::row_menu`'s), and where a new page goes.
 use crate::app::Workspace; use crate::shell::View;
 use crate::design::Pointer;
 use crate::l10n::{display_title, tr};
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
+use std::rc::Rc;
 use crate::folders::Crumb;
 
 impl Workspace {
@@ -35,15 +37,15 @@ impl Workspace {
         self.editor = None;
         // Left as when another page opens: what was written last stays a version (#488).
         if let Some(previous) = self.current.take() && self.document_peers(&previous, window, cx).is_empty() { self.store.forget_loaded(&previous); }
-        if self.folder_current.as_deref() != Some(id) { self.reset_folder_scroll(); }
+        if self.folder_current.as_deref() != Some(id) { self.reset_folder_scroll(cx); }
         // Shown again: what was opened in it sorts by its latest visit; the folder itself holds its place.
         crate::folder_page::release_visits(Some(id));
-        self.hold_visit(id);
+        self.hold_visit(id, cx);
         if let Some(meta) = { let _s = crate::devtools::span("folder-touch"); self.store.touch(id) } && self.entries.iter().any(|e| e.id == id) {
             self.edit_rows_everywhere(cx, |rows| if let Some(entry) = rows.iter_mut().find(|e| e.id == id) { entry.meta = meta; });
         }
         self.schedule_view_state(cx);
-        if self.manual_page_sort() { let _s = crate::devtools::span("manual-order"); self.prepare_manual_order(false, cx); }
+        if self.manual_page_sort(cx) { let _s = crate::devtools::span("manual-order"); self.prepare_manual_order(false, cx); }
         self.folder_current = Some(id.to_string());
         self.view = View::Folder;
         self.row_menu = None;
@@ -58,7 +60,7 @@ impl Workspace {
     /// Shuts a row's menu, or the 新建 menu unless it has the keys (its own Esc shuts its submenu
     /// first): whether one was open.
     pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if self.folder_page.sort_sheet.take().is_some() { crate::phone::sheet_closed("folder-sort-sheet"); cx.notify(); return true }
+        if self.folder_page.update(cx, |p, _| p.sort_sheet.take()).is_some() { crate::phone::sheet_closed("folder-sort-sheet"); cx.notify(); return true }
         let create = { let m = self.create.read(cx); m.open.is_some() && !m.has_keys(window) };
         // a row's menu with the keys shuts itself on Esc and gives the focus back (`Popover::keyboard`)
         let row = self.row_menu.is_some() && !crate::design::menu_has_focus(window);
@@ -132,7 +134,7 @@ impl Workspace {
     pub(crate) fn render_folder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let id = self.folder_current.clone().unwrap_or_default();
         let header = self.topbar(&id, window, cx);
-        let children = self.level_entries(Some(&id));
+        let children = self.level_entries(Some(&id), cx);
         // 瀑布流 lists the pictures too; until they are read it shows nothing rather than the wrong view
         let view = self.page_view(&id, &children, cx);
         // a phone's page (in 批量管理 here) has no 瀑布流
@@ -142,7 +144,7 @@ impl Workspace {
         }
         // 表格: the folder's pages as a 数据表, a column per property (`folder_table.rs`)
         if !self.phone(window) && view == Some(crate::masonry::PageView::Table) {
-            let (dir, views) = (self.table_dir(&id), self.folder_page.masonry.table_views(&id));
+            let (dir, views) = (self.table_dir(&id), self.folder_page.read(cx).masonry.table_views(&id));
             let body = self.folder_tables.update(cx, |t, cx| t.body(&id, dir, views, window, cx));
             return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
         }
@@ -165,57 +167,51 @@ impl Workspace {
         div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
     }
 
+    /// A folder's row menu (`folders::row_menu`), and its 排序 submenu when open.
     pub(crate) fn folder_row_menu(&self, m: crate::shell::RowMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (doc, folder, rename, dup, mv, del, win, cm) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
-        let (tpl, pin) = (m.id.clone(), m.id.clone());
-        let pinned = self.entries.iter().any(|e| e.id == m.id && e.meta.pinned);
-        let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
-        let pos = m.pos;
-        // The row's "…" only manages the folder (新建 is the "+" beside it); a
-        // right-click still creates straight from the menu. The folder page's header "…"
-        // is this same menu, its "+" the same 新建 menu.
-        let create = m.from.is_none();
-        // the page header's "…" leads with 批量管理 over the page (the header has no button of its own), as a
-        // top-level folder's "…" does
+        use crate::folders::row_menu::{FolderMenu, folder_menu};
         let page = m.from.as_deref() == Some(crate::folder_page::header::TB_MORE);
-        let sub = crate::app::folder_page::row_sort_sub();
-        let menu = crate::design::Popover::new("folder-row-menu").menu().fit(crate::design::room(pos, m.corner)).w(px(crate::design::menu_w::SM))
-            .on_mouse_down_out(cx.listener(|w, ev: &MouseDownEvent, _, cx| { if crate::folder_page::in_sort_sub(ev.position) { return } w.row_menu = None; cx.notify(); }))
-            .on_mouse_move(self.sort_sub_shut(sub.clone(), cx))
-            .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
-            .when(page, |d| d.child(row("fr-batch", "batch", crate::l10n::text("批量管理"))
-                .on_click(cx.listener(|w, _, _, cx| { w.row_menu = None; w.batch.update(cx, |b, _| (b.ids, b.top) = (Some(vec![]), None)); w.folder_page.view_menu = false; cx.notify(); }))))
-            .when(create, |d| d
-                .child(row("fr-new-doc", "doc", tr("新建文档", "New document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&doc, window, cx); })))
-                .child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(Some(folder.clone()), window, cx); }))))
-            // as a page's row menu has it (after 新建, before the rest): its page in a window of its own
-            .child(row("fr-tab", "plus", tr("在新标签页中打开", "Open in New Tab")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in(&id, crate::shell::OpenIn::Tab, window, cx); } })))
-            .child(row("fr-side", "page-width", tr("在右侧打开", "Open to the Side")).on_click(cx.listener({ let id = win.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in(&id, crate::shell::OpenIn::Side, window, cx); } })))
-            .when(!cfg!(any(target_family = "wasm", mobile)), |d| d.child(row("fr-window", "copy", crate::l10n::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| { w.open_in(&win, crate::shell::OpenIn::Window, window, cx); }))))
-            // 所有评论 under it (comments.md 6)
-            .child(row("fr-comments", "comment", tr("查看评论", "Comments")).on_click(cx.listener(move |w, _, window, cx| w.open_comments_page(Some(cm.clone()), window, cx))))
-            .child(row("fr-rename", "pen-line", tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| w.start_rename(&rename, window, cx))))
-            // the folder with everything in it, in the background, as a document's 创建副本 is
-            .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))
-            // a folder as a template: a project's pages made at once (从模板新建)
-            .when(crate::templates::can_save_as(&self.entries, &tpl), |d| d.child(row("fr-template", "template", tr("存为模板", "Save as Template")).on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); w.row_menu = None; crate::templates::save_as(&w.store, &tpl, w.window, cx) }))))
-            .child(row("fr-move", "folder-input", tr("移动到", "Move to")).on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))))
-            // 文件夹级排序: how this folder sorts what is in it; not in its page's "…", where 显示 › 仅此文件夹
-            // is the same thing
-            .when(!page, |d| d.child(self.folder_sort_row("fr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx)))
-            .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_files::can_reveal()), |d, dir| d.child(row("fr-reveal", "folder", crate::local_files::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
-            // the folder as one .zip, its pictures inside wherever the library keeps them (folder_zip)
-            .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::folder_zip::offered()), |d, dir| d.child(row("fr-zip", "export", crate::folder_zip::label()).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; cx.notify(); crate::folder_zip::export(&w.store, dir.clone(), window, cx) }))))
-            .children(crate::copy_path::items(&m.id, true, self.closes_row_menu(cx)))
-            // 置顶 takes a folder as it takes a page: its row there opens the folder's page
-            .child(row("fr-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::l10n::text("从“置顶”移除") } else { crate::l10n::text("添加到“置顶”") })
-                .on_click(cx.listener(move |w, _, _, cx| w.toggle_pin(&pin, cx))))
-            // 锁定 / 解锁 (lock_ui.rs): everything in it, also what is put in later
-            .child(crate::lock_ui::lock_row("fr-lock", &m.id, &self.store, self.window))
-            .child(row("fr-delete", "bin", tr("删除", "Delete")).on_click(cx.listener(move |w, _, _, cx| w.ask_delete(&del, cx))));
-        let mut out = vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element()];
+        let sub = crate::app::session::row_sort_sub();
+        let info = FolderMenu {
+            pos: m.pos, corner: m.corner, page,
+            create: m.from.is_none(),
+            pinned: self.entries.iter().any(|e| e.id == m.id && e.meta.pinned),
+            template: crate::templates::can_save_as(&self.entries, &m.id),
+            reveal: self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_files::can_reveal()),
+            zip: self.store.folder_dir(Some(&m.id)).filter(|_| crate::folder_zip::offered()),
+        };
+        let sort = (!page).then(|| self.folder_sort_row("fr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx));
+        let copy = crate::copy_path::items(&m.id, true, self.closes_row_menu(cx));
+        let lock = crate::lock_ui::lock_row("fr-lock", &m.id, &self.store, self.window);
+        let (ws, id) = (cx.entity().downgrade(), m.id.clone());
+        let to: crate::folders::row_menu::OnRow = Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| w.folder_row_act(&id, a, window, cx)); });
+        let menu = folder_menu(info, sort, copy, lock, self.sort_sub_shut(sub.clone(), cx), &to);
+        let mut out = vec![deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element()];
         out.extend(self.folder_sort_sub(&m.id, m.sub, sub, cx));
         out
+    }
+
+    fn folder_row_act(&mut self, id: &str, a: crate::folders::row_menu::RowAct, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::folders::row_menu::RowAct;
+        use crate::shell::OpenIn;
+        let id = id.to_string();
+        match a {
+            RowAct::Close => { self.row_menu = None; cx.notify(); }
+            RowAct::Batch => { self.row_menu = None; self.batch.update(cx, |b, _| (b.ids, b.top) = (Some(vec![]), None)); self.folder_page.update(cx, |p, _| p.view_menu = false); cx.notify(); }
+            RowAct::NewDoc => { self.row_menu = None; self.new_child(&id, window, cx); }
+            RowAct::NewFolder => { self.row_menu = None; self.new_folder(Some(id), window, cx); }
+            RowAct::Open(OpenIn::Window) => { self.open_in(&id, OpenIn::Window, window, cx); }
+            RowAct::Open(how) => { self.row_menu = None; self.open_in(&id, how, window, cx); }
+            RowAct::Comments => self.open_comments_page(Some(id), window, cx),
+            RowAct::Rename => self.start_rename(&id, window, cx),
+            RowAct::Duplicate => self.duplicate_doc(&id, window, cx),
+            RowAct::Template => { self.close_doc_menu(cx); self.row_menu = None; crate::templates::save_as(&self.store, &id, self.window, cx) }
+            RowAct::Move => self.open_move(vec![id], window, cx),
+            RowAct::Reveal(dir) => { self.row_menu = None; cx.reveal_path(&dir); cx.notify(); }
+            RowAct::Zip(dir) => { self.row_menu = None; cx.notify(); crate::folder_zip::export(&self.store, dir, window, cx) }
+            RowAct::Pin => self.toggle_pin(&id, cx),
+            RowAct::Delete => self.ask_delete(&id, cx),
+        }
     }
 }
 
@@ -227,12 +223,12 @@ impl Workspace {
         let open = self.crumb_menu.is_some();
         crate::design::focus::focusable(div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_control()
             .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page())).when(open, |d| d.text_color(crate::ui::crumb_page()))
-            .child(self.folder_page.track(key)).child("…")
+            .child(self.folder_page.read(cx).track(key)).child("…")
             .when(!open, |d| d.tip(&path, None)), 4.)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                 // hung from the measured "…", never the pointer
-                let Some(b) = w.folder_page.anchor(key) else { return };
+                let Some(b) = w.folder_page.read(cx).anchor(key) else { return };
                 let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, None);
                 w.crumb_menu = if w.crumb_menu.is_some() { None } else { Some((hidden.clone(), pos, corner)) };
                 cx.notify();
