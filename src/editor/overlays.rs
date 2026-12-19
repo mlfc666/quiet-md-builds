@@ -87,7 +87,7 @@ pub(super) fn at(rel: Point<Pixels>, corner: Anchor, el: impl IntoElement) -> An
                     .snap_to_window_with_margin(crate::design::menu::margin())
                     .child(el),
             )
-            .with_priority(1),
+            .with_priority(crate::design::layer::DOC),
         )
         .into_any_element()
 }
@@ -102,7 +102,7 @@ pub(super) fn at_beside(menu: Bounds<Pixels>, gap: f32, el: impl IntoElement) ->
         .absolute()
         .top_0()
         .left_0()
-        .child(deferred(crate::design::beside(menu, gap, false).position_mode(AnchoredPositionMode::Local).child(el)).with_priority(1))
+        .child(deferred(crate::design::beside(menu, gap, false).position_mode(AnchoredPositionMode::Local).child(el)).with_priority(crate::design::layer::DOC))
         .into_any_element()
 }
 

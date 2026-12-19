@@ -207,7 +207,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
     let (right, menu_top) = (at.x, at.y);
     let mut out = vec![
         deferred(anchored().anchor(Anchor::TopRight).position(point(right, menu_top)).child(menu.fit(crate::design::room(point(right, menu_top), Anchor::TopRight))))
-            .with_priority(2)
+            .with_priority(crate::design::layer::MENU)
             .into_any_element(),
     ];
     // Submenus open to the left, 4px from their row's menu, level with their row; on the right when
@@ -228,7 +228,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
     // a submenu beside its row as last painted (shadcn's `DropdownMenuSubContent`): off the row's
     // edge, its top `SUB_RISE` above the row's
     let beside_row = |key: &'static str, el: AnyElement| crate::design::painted_row(key)
-        .map(|row| deferred(crate::design::beside_row(row, true).child(el)).with_priority(2).into_any_element());
+        .map(|row| deferred(crate::design::beside_row(row, true).child(el)).with_priority(crate::design::layer::MENU).into_any_element());
     let view = || sub_menu("dm-view-menu", lists.view.clone(), DocSub::View, None, crate::design::menu_w::LG);
     let subs: Vec<(&'static str, AnyElement)> = match sub {
         Some(DocSub::View) => vec![("dm-view", view())],

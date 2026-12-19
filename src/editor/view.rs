@@ -14,7 +14,7 @@ use crate::store::PageWidth;
 use fdl_core::editor::json::{JsonFormat, JsonFormatError};
 use gpui::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -207,6 +207,8 @@ pub struct Editor {
     /// `item_keys` before the rows' editor-state nonces, and the generation and seed they were
     /// listed at: typing then hashes only the rows it typed in (`sync_items`).
     pub(super) items_base: (Option<(u64, u64)>, Vec<u64>),
+    /// The top-level blocks' ids as `items` were listed for (`splice_rows`).
+    pub(super) items_tops: Vec<BlockId>,
     /// Scroll request applied once this frame's layout is known.
     pub(super) reveal: Option<(super::render::Reveal, u8)>,
     pub(super) frame: super::render::Frame,
@@ -335,12 +337,14 @@ pub struct Editor {
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
+    /// The rows `cat_entries` are on are to be found once the rows are listed (`settle_cat_items`).
+    pub(super) cat_stale: bool,
     /// The `[TOC]` lines (toc.rs), and the `core.generation` they were found at.
     pub(super) tocs: (Option<u64>, Vec<BlockId>),
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
-    /// The outline's measured width, and the generation and UI font it was measured for.
-    pub(super) cat_width: (Option<(u64, &'static str)>, f32),
+    /// The outline's measured width, and the UI font it was measured for (None: its labels changed).
+    pub(super) cat_width: (Option<&'static str>, f32),
     /// Each outline label's semibold width as last measured, by label and size, for the UI font in
     /// `.0`: an edit measures only the labels it changed (shaping every heading of a long
     /// document took most of a keystroke).
@@ -680,6 +684,7 @@ impl Editor {
             item_keys: vec![],
             items_key: None,
             items_base: (None, vec![]),
+            items_tops: vec![],
             rich: Default::default(),
             reveal: None,
             frame: Default::default(),
@@ -753,6 +758,7 @@ impl Editor {
             cat_float: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
+            cat_stale: false,
             tocs: Default::default(),
             cat_generation: None,
             cat_width: (None, 0.),
@@ -1798,22 +1804,32 @@ impl Editor {
 
     /// True when every selected character has the mark (toolbar active state).
     pub fn mark_active(&self, get: fn(&Marks) -> bool) -> bool {
+        // blocks selected whole, or a selection in one block: no need of the page's units (listed for
+        // every button of the toolbar, they took a frame ~5 ms in a million characters)
+        if let Some(whole) = self.whole_blocks() {
+            let mut any = false;
+            for id in whole {
+                if id == TITLE || !self.core.block(id).is_some_and(|b| b.kind.has_text()) || self.core.is_hidden(id) { continue }
+                let Some(t) = self.core.text_of(id) else { continue };
+                any = true;
+                if !t.all_marks(0..t.len(), get) { return false }
+            }
+            return any;
+        }
+        if self.core.sel.anchor.block == self.core.sel.head.block {
+            let (s, e) = self.core.ordered();
+            let id = s.block;
+            return id != TITLE && !self.core.is_hidden(id) && s.offset < e.offset
+                && self.core.text_of(id).is_some_and(|t| t.all_marks(s.offset..e.offset, get));
+        }
         let us = self.core.units();
-        let whole: Option<HashSet<BlockId>> = self.whole_blocks().map(|v| v.into_iter().collect());
+        let (s, e) = self.core.ordered_in(&us);
+        let (Some(si), Some(ei)) = (us.iter().position(|u| u.id == s.block), us.iter().position(|u| u.id == e.block)) else { return false };
         let mut any = false;
-        for u in us.iter().filter(|u| u.text && u.id != TITLE) {
+        for (i, u) in us.iter().enumerate().take(ei + 1).skip(si).filter(|(_, u)| u.text && u.id != TITLE) {
             let Some(t) = self.core.text_of(u.id) else { continue };
-            let r = if let Some(whole) = &whole {
-                if !whole.contains(&u.id) {
-                    continue;
-                }
-                0..t.len()
-            } else {
-                match self.core.range_in(u.id, &us) {
-                    Some(r) if !r.is_empty() => r,
-                    _ => continue,
-                }
-            };
+            let r = (if i == si { s.offset } else { 0 })..(if i == ei { e.offset } else { t.len() });
+            if r.is_empty() { continue }
             any = true;
             if !t.all_marks(r, get) {
                 return false;
@@ -1930,7 +1946,7 @@ impl Editor {
 
     fn move_v_in(&mut self, down: bool, extend: bool, vim: bool) {
         let h = self.core.sel.head;
-        let us = self.core.units();
+        let us = self.core.units_near(h.block);
         let Some(i) = us.iter().position(|u| u.id == h.block) else { return };
         let cache = self.cache.clone();
         let cache = cache.borrow();
@@ -3075,7 +3091,7 @@ impl Editor {
         let ids = self.core.selected_blocks();
         let (Some(first), Some(last)) = (ids.first().copied(), ids.last().copied()) else { return };
         // Swap with the sibling before / after the selected range.
-        let Some(path) = core::find_path(&self.core.doc.blocks, if down { last } else { first }) else { return };
+        let Some(path) = self.core.path(if down { last } else { first }) else { return };
         let siblings: Vec<BlockId> = match core::parent_path(&path) {
             None => self.core.doc.blocks.iter().map(|b| b.id).collect(),
             Some(pp) => match core::block_at(&self.core.doc.blocks, pp) {

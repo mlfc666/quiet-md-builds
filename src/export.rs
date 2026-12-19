@@ -162,6 +162,6 @@ impl Render for ExportMd {
                     .child(Button::outline("export-md-cancel").label(crate::l10n::text("取消")).min_w(px(80.)).on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::Close))))
                     .child(Button::primary("export-md-ok").label(crate::l10n::text("导出")).min_w(px(80.)).on_click(cx.listener(|e, _, window, cx| e.export(window, cx)))),
             );
-        deferred(scrim().id("export-md-mask").on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Ask::Close))).child(dialog)).with_priority(3)
+        deferred(scrim().id("export-md-mask").on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Ask::Close))).child(dialog)).with_priority(crate::design::layer::DIALOG)
     }
 }

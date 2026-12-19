@@ -133,7 +133,7 @@ impl Render for DocInfo {
                     )
                     .child(modal),
             )
-        .with_priority(3)
+        .with_priority(crate::design::layer::DIALOG)
     }
 }
 
