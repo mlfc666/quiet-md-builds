@@ -56,6 +56,7 @@ pub(crate) mod regions;
 pub(crate) mod on_top;
 pub(crate) mod zoom;
 pub(crate) mod phone;
+pub(crate) mod autosave;
 // The window's shared words and sizes live at the bottom, in `shell` and `design`.
 use crate::shell::{Ask, View, SaveStatus, RowMenu, DropImport, NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, RevealInSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit, HideApp, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, ToggleDarkMode, ConfirmOk, ConfirmCancel};
 use crate::design::{HEADER_H, DOC_MIN_W};
@@ -584,6 +585,8 @@ pub struct Workspace {
     pub shortcuts: bool,
     pub(crate) focus: FocusHandle,
     pub(crate) save_task: Option<Task<()>>,
+    /// The open page's saves written on other threads (autosave.rs).
+    pub(crate) autosave: crate::app::autosave::Autosave,
     /// Writes 最近打开 and 阅读位置 once switching documents stops (#324).
     view_state_task: Option<Task<()>>,
     /// 原位恢复 (restore.rs): the place in front as last seen, and its write waiting for it to stand still.
@@ -725,7 +728,8 @@ impl Workspace {
             cx.on_app_quit(|this, cx| {
                 crate::quick_note::persist(cx);
                 this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs(); this.save_place(cx);
-                // A rename or move still on its way is made before the app goes.
+                // A save on another thread lands, and a rename or move still on its way is made, before the app goes.
+                this.finish_save_job(cx);
                 if !this.store.file_task_busy() { this.settle_tree_writes(cx); }
                 if !this.store.file_task_busy() && !this.flush(cx) && let Some(ed) = &this.editor
                     && let Err(error) = this.store.recover_later(&ed.read(cx).core.doc) {
@@ -865,6 +869,7 @@ impl Workspace {
             import_apps: None,
             focus,
             save_task: None,
+            autosave: Default::default(),
             view_state_task: None,
             place_seen: None,
             place_task: None,
@@ -1839,7 +1844,7 @@ impl Workspace {
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             Self::tree_writes_landed(&this, cx).await;
-            let _ = this.update(cx, |w, cx| w.flush_in_use(cx));
+            let _ = this.update(cx, |w, cx| { let _s = crate::devtools::span("autosave"); w.autosave(cx) });
         }));
         cx.notify();
     }
@@ -1890,7 +1895,7 @@ impl Workspace {
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::doc_kind::DocKind::Table { return true }
         if self.unsaved {
-            self.flush_in_use(cx);
+            self.autosave(cx);
             return true
         }
         // A 画板 in the middle of a drag or a text: its file is looked at again once it ends.
@@ -1974,28 +1979,46 @@ impl Workspace {
     /// `flush` under someone still at work in the page (the autosave, a round of sync): a cell being
     /// edited stays open and is kept when it is done, never shut halfway through a word.
     pub(crate) fn flush_in_use(&mut self, cx: &mut Context<Self>) -> bool {
+        // One on another thread lands first: this save then starts from what it wrote.
+        self.finish_save_job(cx);
+        let Some((id, ed)) = self.save_target(true, cx) else { return true };
+        let doc = &ed.read(cx).core.doc;
+        let row = crate::store::SavedRow::of(doc);
+        // When the oldest unsaved edit was made: a change on disk from before it was never taken in.
+        let since = self.dirty_since.and_then(|t| web_time::SystemTime::now().checked_sub(t.elapsed()));
+        let r = self.store.with(Some(&id), |s| s.save_editor_naming_later_since(&id, doc, since));
+        self.after_saving(&id, &ed, row, r, true, cx)
+    }
+
+    /// What a save of the open page writes, when it has one to write (`unsaved`): the table
+    /// cells being edited go in first, and a rename or move on its way lands (`links`: and the
+    /// links a move rewrote on disk are followed).
+    pub(crate) fn save_target(&mut self, links: bool, cx: &mut Context<Self>) -> Option<(String, Entity<Editor>)> {
         self.save_task = None;
         if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.save_table_notes(cx)); }
         crate::table::flush_all(cx);
         // 版本历史 preview: the editor holds an older snapshot, so writing it
         // would overwrite the live document with history.
-        if self.previewing(cx) { return true }
-        if !self.unsaved {
-            return true;
-        }
+        if self.previewing(cx) || !self.unsaved { return None }
         let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) else {
             self.unsaved = false;
-            return true;
+            return None;
         };
         // A rename or move on its way lands first: this save then goes where the file is.
         self.settle_tree_writes(cx);
-        self.follow_moved_links(cx);
-        let doc = &ed.read(cx).core.doc;
-        let (title, icon, body, reminders, links, tags, aliases) = (doc.title.text.clone(), doc.icon.clone(), doc.plain_text(), doc.reminders(), doc.doc_links(), doc.tags(), doc.aliases());
-        // When the oldest unsaved edit was made: a change on disk from before it was never taken in.
-        let since = self.dirty_since.and_then(|t| web_time::SystemTime::now().checked_sub(t.elapsed()));
-        match self.store.with(Some(&id), |s| s.save_editor_naming_later_since(&id, doc, since)) {
+        if links { self.follow_moved_links(cx); }
+        Some((id, ed))
+    }
+
+    /// A save of `id` (shown in `ed`) done, here or on another thread: the lists, the other
+    /// windows and the top bar follow. `clean`: nothing was typed since what was written was
+    /// taken, so the page is saved; otherwise the autosave due already writes the rest.
+    pub(crate) fn after_saving(&mut self, id: &str, ed: &Entity<Editor>, row: crate::store::SavedRow, r: anyhow::Result<(crate::store::Meta, bool)>, clean: bool, cx: &mut Context<Self>) -> bool {
+        let id = id.to_string();
+        match &r {
             Ok((meta, name_due)) => {
+                let (meta, name_due) = (meta.clone(), *name_due);
+                let crate::store::SavedRow { title, icon, body, reminders, links, tags, aliases } = row;
                 // The file's name follows the new title off this thread (links to it are rewritten, a 正文's folder moves).
                 if name_due { self.queue_tree_write(crate::tree_writes::TreeWrite::Rename(crate::tree_writes::PendingRename { id: id.clone(), title: title.trim().to_string(), gesture: None }), cx); }
                 if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
@@ -2035,7 +2058,7 @@ impl Workspace {
                 self.sync_links(cx);
                 // A 本机文件 may be an attachment of a page open in another tab or window: its card follows (size, preview).
                 if meta.local() {
-                    let mut eds: Vec<_> = self.all_editors().into_iter().filter(|e| e != &ed).collect();
+                    let mut eds: Vec<_> = self.all_editors().into_iter().filter(|e| e != ed).collect();
                     for peer in Self::other_workspaces(cx) { eds.extend(peer.read(cx).all_editors()); }
                     for e in eds { e.update(cx, |e, cx| e.files_changed(cx)); }
                 }
@@ -2046,17 +2069,70 @@ impl Workspace {
                     if let Some(p) = &moved { e.table_file_at(p, cx); }
                     cx.notify();
                 });
-                self.status = SaveStatus::Saved;
-                self.unsaved = false;
+                if clean {
+                    self.status = SaveStatus::Saved;
+                    self.unsaved = false;
+                }
                 self.sort(cx);
                 self.take_outside_merge(&id, cx);
             }
             Err(e) => self.status = SaveStatus::Failed(crate::localized_format!("保存失败：{}", "Could not save: {}", crate::l10n::diagnostic(&e.to_string()))),
         }
-        // A failed save tries again SAVE_MAX_DELAY after this attempt, not on every keystroke.
-        self.dirty_since = self.unsaved.then(Instant::now);
+        // A failed save tries again SAVE_MAX_DELAY after this attempt, not on every keystroke
+        // (typed in while it was written: the edits since are as old as they are).
+        if clean || r.is_err() { self.dirty_since = self.unsaved.then(Instant::now); }
         cx.notify();
         !self.unsaved
+    }
+
+    /// The autosave: the open page handed to other threads when it can be (autosave.rs), otherwise saved here.
+    pub(crate) fn autosave(&mut self, cx: &mut Context<Self>) { self.autosave_copying(false, cx) }
+
+    /// `autosave`; `slowly`: the page copied a slice a frame if it must be (`Autosave::copy`).
+    fn autosave_copying(&mut self, slowly: bool, cx: &mut Context<Self>) {
+        if cfg!(target_family = "wasm") || self.store.nests() { self.flush_in_use(cx); return }
+        // one on its way: what was typed since is saved once it lands
+        if self.autosave.busy() { self.save_task = None; return }
+        // (a link a move rewrote on disk: the job finds the file not as it was, and the save here follows it)
+        let Some((id, ed)) = self.save_target(false, cx) else { return };
+        let (copy, generation) = match self.autosave.copy(&ed, slowly, cx) {
+            crate::app::autosave::Copied::Copy(c, g) => (c, g),
+            crate::app::autosave::Copied::Later(after) => {
+                self.save_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(after).await;
+                    let _ = this.update(cx, |w, cx| { let _s = crate::devtools::span("autosave"); w.autosave_copying(true, cx) });
+                }));
+                return
+            }
+        };
+        let Some(job) = self.store.with(Some(&id), |s| Ok(s.save_job(&id, move || copy.make()))).ok().flatten() else { self.flush_in_use(cx); return };
+        let (ticket, made) = self.autosave.start(id, ed, generation, job, cx);
+        cx.spawn(async move |this, cx| {
+            made.await;
+            let _ = this.update(cx, |w, cx| if w.autosave.is(&ticket) {
+                let _s = crate::devtools::span("autosave-ready");
+                let Some(written) = w.autosave.ready(&w.store, cx) else { w.flush_in_use(cx); return };
+                cx.spawn(async move |this, cx| {
+                    written.await;
+                    let _ = this.update(cx, |w, cx| if w.autosave.is(&ticket) { let _s = crate::devtools::span("autosave-land"); w.land_save_job(true, cx) });
+                }).detach();
+            });
+        }).detach();
+    }
+
+    /// The save on another thread, if any, waited for and taken back (`flush_in_use`, 退出): the
+    /// caller saves what was typed meanwhile itself.
+    pub(crate) fn finish_save_job(&mut self, cx: &mut Context<Self>) { self.land_save_job(false, cx) }
+
+    /// `finish_save_job`; `again`: then a save of what was typed while it was on its way.
+    fn land_save_job(&mut self, again: bool, cx: &mut Context<Self>) {
+        let Some(l) = self.autosave.land(&self.store, self.current.as_deref(), self.editor.as_ref(), cx) else { return };
+        match l.done {
+            Some((row, r)) => { let failed = r.is_err(); self.after_saving(&l.id, &l.ed, row, r, l.clean && !failed, cx); }
+            // Not as it was when taken (changed outside, moved): saved here, which merges.
+            None => if l.here { self.unsaved = true; self.flush_in_use(cx); },
+        }
+        if again && l.here && self.unsaved && self.save_task.is_none() && !matches!(self.status, SaveStatus::Failed(_)) { self.autosave(cx); }
     }
 
     /// Save the open document before something replaces it. When the save
@@ -3041,7 +3117,7 @@ impl Workspace {
                 cx.notify();
             }))
             .on_key_down(cx.listener(|w, ev: &KeyDownEvent, window, cx| {
-                // The theme dropdown: ↑ ↓ preview, ↩ applies, Esc closes it (not 设置).
+                // A ⋯ actions menu in 设置: ↑ ↓, ↩ runs the row, Esc closes it (not 设置).
                 if w.settings.update(cx, |s, cx| s.menu_key(&ev.keystroke.key, cx)) {
                     // ↩ picked a row: its release doesn't click the focused trigger open again
                     crate::design::focus::eat_key_up();

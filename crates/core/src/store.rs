@@ -29,6 +29,8 @@ use crate::library_paths::FORMAT;
 use crate::links;
 use web_time::UNIX_EPOCH;
 mod file_history;
+mod save_job;
+pub use save_job::{SaveJob, SavedRow, Written};
 pub use file_history::{FileState, FileDelta, FileChanges};
 mod layout;
 pub use layout::file_link;
@@ -390,6 +392,8 @@ pub struct Store {
     /// another file name, which it leaves to `follow_name` (`None`: every
     /// other save follows the title itself).
     name_later: std::cell::Cell<Option<bool>>,
+    /// Pages a `save_job` is writing, and how many (`save_done` takes one off).
+    saving: std::cell::RefCell<HashMap<String, u32>>,
     /// An editor's save that found its file changed outside and merged the two
     /// (`save_editor_since`): the merged document, for the editor to take up.
     outside: std::cell::RefCell<HashMap<String, OutsideMerge>>,
@@ -505,9 +509,7 @@ fn parsed_cache_version() -> String { format!("list-{PARSED_CACHE}") }
 
 /// Beside the other things this computer keeps about `root` (named by `key`), in the cache folder.
 fn parsed_cache_path(root: &Path, key: &str) -> PathBuf {
-    let tmp = crate::vfs::temp_dir();
-    let base = if cfg!(test) || root.starts_with(&tmp) { tmp.join("quiet-md-local") } else { crate::app_dirs::cache().unwrap_or(tmp).join("quiet-md") };
-    base.join("list").join(format!("{key}.json"))
+    crate::app_dirs::cache_base(root).join("list").join(format!("{key}.json"))
 }
 
 /// One write to the indexes: several copies of the app may share a library
@@ -1522,7 +1524,7 @@ impl Store {
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
-            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+            v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
             store.index.retain(|id, _| safe_entry_id(id));
@@ -2172,13 +2174,11 @@ impl Store {
 
     /// The other way: mentions of documents in the library (or in the 回收站,
     /// by where they were) as paths relative to `dir`.
-    fn links_to_paths(&self, dir: &str, doc: &mut Document) {
-        layout::each_inline(doc, &mut |i| {
-            let Some(l) = i.doc_link().cloned() else { return };
-            if docxml::doc_link_href(&i.xml).is_some() { return; }
-            let target = self.index.get(&l.id).or_else(|| self.trash.get(&l.id).map(|t| &t.meta)).filter(|m| !m.local() && m.folder.is_none() && !m.rel.is_empty());
-            if let Some(m) = target { i.xml = docxml::doc_link_href_xml(&crate::paths::relative(dir, &m.rel), &l.title); }
-        });
+    fn links_to_paths(&self, dir: &str, doc: &mut Document) { links_to_paths_by(dir, doc, &|id| self.link_path(id)) }
+
+    /// Where a mention of `id` points as a path: its file's, from the library's top (`links_to_paths`).
+    fn link_path(&self, id: &str) -> Option<String> {
+        self.index.get(id).or_else(|| self.trash.get(id).map(|t| &t.meta)).filter(|m| !m.local() && m.folder.is_none() && !m.rel.is_empty()).map(|m| m.rel.clone())
     }
 
     /// What `relocate` looks at to tell whether `id`'s file needs rewriting: its links to
@@ -2321,16 +2321,45 @@ impl Store {
     /// (`.assets/x.png`; docs/FORMAT.md; the innermost of `library_tops` that holds
     /// the file), None when it has none to change. Files outside keep their absolute
     /// path. (A Markdown page writes its own relative to its file: `markdown::Options::dir`.)
-    fn portable_sources(&self, id: &str, doc: &Document) -> Option<Document> {
-        let tops = self.library_tops(id);
-        let portable = |src: &str| Path::new(src).fs_is_absolute().then(|| tops.iter().find_map(|t| crate::paths::portable_in(Path::new(src), t))).flatten();
-        let cover = doc.cover.as_ref().map(|c| c.src.as_str());
-        if !doc.asset_sources().iter().map(String::as_str).chain(cover).any(|s| portable(s).is_some()) { return None }
-        let mut out = doc.clone();
-        out.map_sources(portable);
-        Some(out)
-    }
+    fn portable_sources(&self, id: &str, doc: &Document) -> Option<Document> { portable_sources_in(&self.library_tops(id), doc) }
 
+    fn record_previous_at(&self, rel: &str, previous: &[u8], force: bool) {
+        if let Some(o) = self.objects() { record_previous_in(&o, &self.top_dir, rel, previous, force) }
+    }
+}
+
+/// `Store::links_to_paths`, `path` saying where a mention of a page points (from the library's top).
+fn links_to_paths_by(dir: &str, doc: &mut Document, path: &dyn Fn(&str) -> Option<String>) {
+    layout::each_inline(doc, &mut |i| {
+        let Some(l) = i.doc_link().cloned() else { return };
+        if docxml::doc_link_href(&i.xml).is_some() { return; }
+        if let Some(rel) = path(&l.id) { i.xml = docxml::doc_link_href_xml(&crate::paths::relative(dir, &rel), &l.title); }
+    });
+}
+
+/// `Store::record_previous_at` in folder `top`'s object store `o`.
+fn record_previous_in(o: &crate::objects::Objects, top: &Path, rel: &str, previous: &[u8], force: bool) {
+    let head = o.head().and_then(|c| o.commit(&c));
+    let latest = head.as_ref().and_then(|c| o.item_at(&c.tree, rel)).map(|i| i.sha);
+    let recent = head.is_some_and(|c| crate::time::now_ms().saturating_sub(c.time) < crate::versions::MIN_INTERVAL * 1000);
+    if latest.as_deref() == Some(crate::hash::blob_sha(previous).as_str()) || (!force && recent) { let _ = o.keep(previous); return }
+    let _ = o.seal();
+    let _ = o.record(&[(rel.to_string(), Some(previous.to_vec()))], &|ps| crate::writers::trailer_for(top, ps), crate::time::now_ms());
+    let _ = o.seal();
+    let _ = o.mark_saved(rel);
+}
+
+/// `Store::portable_sources` with the library folders holding the page, innermost first.
+fn portable_sources_in(tops: &[PathBuf], doc: &Document) -> Option<Document> {
+    let portable = |src: &str| Path::new(src).fs_is_absolute().then(|| tops.iter().find_map(|t| crate::paths::portable_in(Path::new(src), t))).flatten();
+    let cover = doc.cover.as_ref().map(|c| c.src.as_str());
+    if !doc.asset_sources().iter().map(String::as_str).chain(cover).any(|s| portable(s).is_some()) { return None }
+    let mut out = doc.clone();
+    out.map_sources(portable);
+    Some(out)
+}
+
+impl Store {
     /// `doc` as `id`'s file contents; a Markdown file keeps the front matter it has on disk
     /// unless `doc.props` says otherwise.
     fn serialize_doc(&self, id: &str, doc: &Document, disk: Option<&str>) -> String { self.serialize_with_copies(id, doc, disk).0 }
@@ -3345,6 +3374,8 @@ impl Store {
     pub fn refresh_external(&self, id: &str) -> Result<Option<Document>> {
         let kind = self.kind(id);
         if kind == DocKind::Table { return Ok(None) }
+        // What a job is writing now is this library's own (`save_done` makes it the baseline).
+        if self.saving(id) { return Ok(None) }
         let disk = self.read_doc_text(id)?;
         if self.loaded.borrow().get(id).is_none_or(|base| base == &disk) { return Ok(None) }
         // An empty `.excalidraw` reads as an empty board: here it is a writer between truncating and writing.
@@ -4387,9 +4418,7 @@ impl Store {
         let Some(r) = self.object_version(id, name) else { return crate::versions::path(&self.history_base(), id, name, false) };
         let (bytes, sha, path) = r?;
         let ext = Path::new(&path).extension().map_or("sqlite".into(), |e| e.to_string_lossy().into_owned());
-        let tmp = crate::vfs::temp_dir();
-        let base = if cfg!(test) || self.top_dir.starts_with(&tmp) { tmp.join("quiet-md-local") } else { crate::app_dirs::cache().unwrap_or(tmp).join("quiet-md") };
-        let dir = base.join("versions").join(&crate::hash::blob_sha(self.top_dir.to_string_lossy().as_bytes())[..16]);
+        let dir = crate::app_dirs::cache_base(&self.top_dir).join("versions").join(&crate::hash::blob_sha(self.top_dir.to_string_lossy().as_bytes())[..16]);
         if let Ok(rd) = crate::vfs::read_dir(&dir) {
             let day = std::time::Duration::from_secs(86_400);
             for f in rd.flatten() { if f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|m| m.elapsed().ok()).is_some_and(|e| e > day) { let _ = crate::vfs::remove_file(f.path()); } }
@@ -4424,17 +4453,6 @@ impl Store {
     /// commit is `versions::MIN_INTERVAL` old (another program saving as it is typed in).
     fn record_previous(&self, id: &str, previous: &[u8], force: bool) { if let Some(rel) = self.rel_of(id) { self.record_previous_at(&rel, previous, force) } }
 
-    fn record_previous_at(&self, rel: &str, previous: &[u8], force: bool) {
-        let Some(o) = self.objects() else { return };
-        let head = o.head().and_then(|c| o.commit(&c));
-        let latest = head.as_ref().and_then(|c| o.item_at(&c.tree, rel)).map(|i| i.sha);
-        let recent = head.is_some_and(|c| crate::time::now_ms().saturating_sub(c.time) < crate::versions::MIN_INTERVAL * 1000);
-        if latest.as_deref() == Some(crate::hash::blob_sha(previous).as_str()) || (!force && recent) { let _ = o.keep(previous); return }
-        let _ = o.seal();
-        let _ = o.record(&[(rel.to_string(), Some(previous.to_vec()))], &|ps| crate::writers::trailer_for(&self.top_dir, ps), crate::time::now_ms());
-        let _ = o.seal();
-        let _ = o.mark_saved(rel);
-    }
 
     /// The object store's commit of what was noted for `id` now (保存当前版本, a restore keeping the
     /// present first); None when nothing changed since.
@@ -4610,6 +4628,15 @@ impl Store {
             s.scroll_top = m.items.keys().filter_map(|id| Some((id.clone(), serde_json::from_value(m.get(id, "scroll")?.clone()).ok()?))).collect();
         }
         s
+    }
+
+    /// `settings()`'s 版本历史 alone (whether pages keep versions, how many), without the rest it reads.
+    fn history_setting(&self) -> (bool, u32) {
+        let s = if self.v5 {
+            let m = self.merged.borrow();
+            Settings { history_limit: m.get(meta::FOLDER_ITEM, "history_limit").and_then(|v| v.as_u64()).map(|n| n as u32), local_history: m.get(meta::FOLDER_ITEM, "local_history").and_then(|v| v.as_bool()), ..Default::default() }
+        } else { reread(&self.internal().join("settings.json")).unwrap_or_default() };
+        (s.keeps_history(), s.history_limit())
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
@@ -8895,7 +8922,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

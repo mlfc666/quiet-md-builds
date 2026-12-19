@@ -204,9 +204,14 @@ pub struct Editor {
     pub(super) item_keys: Vec<u64>,
     /// Everything `item_keys` was built from, hashed (`sync_items`).
     pub(super) items_key: Option<u64>,
+    /// `item_keys` before the rows' editor-state nonces, and the generation and seed they were
+    /// listed at: typing then hashes only the rows it typed in (`sync_items`).
+    pub(super) items_base: (Option<(u64, u64)>, Vec<u64>),
     /// Scroll request applied once this frame's layout is known.
     pub(super) reveal: Option<(super::render::Reveal, u8)>,
     pub(super) frame: super::render::Frame,
+    /// The blocks holding more than words (`render::Rich`), for `plain_since`.
+    pub(super) rich: super::render::Rich,
     /// Wrapped rows per hard line of code blocks (last frame).
     pub(super) code_rows: HashMap<BlockId, Vec<usize>>,
     /// Slash / "+" menu list (keyboard selection is kept in view).
@@ -336,6 +341,10 @@ pub struct Editor {
     pub(super) cat_generation: Option<u64>,
     /// The outline's measured width, and the generation and UI font it was measured for.
     pub(super) cat_width: (Option<(u64, &'static str)>, f32),
+    /// Each outline label's semibold width as last measured, by label and size, for the UI font in
+    /// `.0`: an edit measures only the labels it changed (shaping every heading of a long
+    /// document took most of a keystroke).
+    pub(super) cat_text_w: (&'static str, rustc_hash::FxHashMap<(SharedString, u32), f32>),
     /// The outline row with a formula under the pointer: its rich label takes the hover colour.
     pub(super) cat_hover: Option<BlockId>,
     /// A heading being dragged in the outline (#582), and the rows as last drawn.
@@ -670,6 +679,8 @@ impl Editor {
             items: vec![],
             item_keys: vec![],
             items_key: None,
+            items_base: (None, vec![]),
+            rich: Default::default(),
             reveal: None,
             frame: Default::default(),
             code_rows: HashMap::new(),
@@ -745,6 +756,7 @@ impl Editor {
             tocs: Default::default(),
             cat_generation: None,
             cat_width: (None, 0.),
+            cat_text_w: Default::default(),
             cat_hover: None,
             cat_drag: None,
             cat_rows: vec![],
