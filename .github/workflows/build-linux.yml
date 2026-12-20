@@ -61,7 +61,10 @@ jobs:
             libxcb1-dev python3 imagemagick file wget libwebkit2gtk-4.1-dev \
             dpkg-dev zsh libfuse2
 
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-${{ matrix.arch }}

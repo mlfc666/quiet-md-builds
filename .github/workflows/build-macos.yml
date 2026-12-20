@@ -51,9 +51,15 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: ${{ matrix.target }}
+      # rust-toolchain.toml pins the channel (1.100.1 on v0.2.13). The old
+      # action installed 1.99.1 plus the cross target for that version, while
+      # rustup then ran cargo with the file's channel, which lacked the x86_64
+      # std. Install the target for the channel the file selects instead.
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-${{ matrix.arch }}
