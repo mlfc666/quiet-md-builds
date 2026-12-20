@@ -1,23 +1,20 @@
 name: sync-upstream
 
-# Keeps two branches of this fork based on pinned upstream snapshots:
+# Keeps main on the newest upstream release tag, snapshotted as a fork build:
 #
-#   upstream-main   upstream main's tip, snapshotted once an hour; daily-build
-#                   turns its tip into the date-stamped pre-releases.
-#   main            the newest upstream release tag, snapshotted as it is
-#                   released; stable builds come from its tags.
+#   main   the newest upstream release tag's tree + this fork's overlay files
 #
-# The fork never merges upstream history. Each sync checkout copies the upstream
-# commit's tree, overlays the fork-owned files (scripts/fork-overlay.txt), and
-# proves the fork's patch series applies (scripts/apply-fork-patches.sh) before
-# pushing anything. A patch that upstream changed or absorbed fails the sync
-# loudly instead of producing an empty release or merged conflicts. The actual
-# patch application happens in build-linux/macos/windows, which dispatch on a
-# tag whose commit is this snapshot.
+# Only upstream *tags* (vX.Y.Z) are followed. Upstream's branch history is never
+# merged: each run copies the tag's tree, overlays the fork-owned files
+# (scripts/fork-overlay.txt), and proves the fork's patch series applies
+# (scripts/apply-fork-patches.sh patches/stable) before pushing anything. A
+# patch that upstream changed or absorbed fails the sync loudly instead of
+# producing an empty release or merged conflicts. The builds replay the same
+# patch series before compiling; they dispatch on a v<version> tag whose commit
+# is this snapshot.
 on:
   schedule:
-    # Hourly: "real time" for a mirror, and cheap — a run with nothing to
-    # snapshot finishes in under a minute.
+    # Hourly: cheap — a run with nothing new to release finishes in under a minute.
     - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
@@ -54,7 +51,6 @@ jobs:
           set -euo pipefail
           git remote add upstream https://github.com/s1dashu/quiet-md.git 2>/dev/null ||
             git remote set-url upstream https://github.com/s1dashu/quiet-md.git
-          git fetch --no-tags upstream main
 
       # The sync logic is read from main, not from the branch: a branch only
       # learns of a fix to it after a snapshot, so running its copy would run
@@ -71,7 +67,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/fork-scripts/scripts/sync-upstream.sh"
           echo "FORK_SCRIPTS=$RUNNER_TEMP/fork-scripts/scripts" >> "$GITHUB_ENV"
           # The snapshot script drops the checkout's GITHUB_TOKEN header (it
-          # refuses workflow-file pushes), so later git pushes need the PAT
+          # refuses workflow-file pushes), so later pushes need the PAT
           # through GIT_ASKPASS as well.
           if [ -n "${FORK_TOKEN:-}" ]; then
             askpass="$RUNNER_TEMP/fork-askpass.sh"
@@ -81,13 +77,6 @@ jobs:
             echo "GIT_TERMINAL_PROMPT=0" >> "$GITHUB_ENV"
             echo "PUSH_REMOTE=https://x-access-token@github.com/${GITHUB_REPOSITORY}.git" >> "$GITHUB_ENV"
           fi
-
-      - name: Track upstream main
-        env:
-          FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
-        run: |
-          set -euo pipefail
-          bash "$FORK_SCRIPTS/sync-upstream.sh" track "$(git rev-parse upstream/main)"
 
       - name: Release the newest upstream tag on main
         id: release
@@ -118,7 +107,7 @@ jobs:
           sha=$(git rev-parse "refs/upstream/tags/$latest^{commit}")
           # The baseline is a tree snapshot, so upstream's history may be
           # rewritten freely: the tag is created on our own snapshot commit.
-          bash "$FORK_SCRIPTS/sync-upstream.sh" release "$latest" "$sha"
+          bash "$FORK_SCRIPTS/sync-upstream.sh" "$latest" "$sha"
           # The sync script pushed main; refresh the remote-tracking ref before
           # tagging, since a plain `git push` need not update it.
           git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
@@ -168,5 +157,4 @@ jobs:
             echo ''
             echo "- newest upstream release: \`${{ steps.release.outputs.tag || 'none' }}\`"
             echo "- released here: \`${{ steps.release.outputs.released || 'false' }}\`"
-            echo "- upstream-main: snapshotted by the tracking step above, when upstream moved"
           } >> "$GITHUB_STEP_SUMMARY"

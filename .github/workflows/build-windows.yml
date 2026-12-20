@@ -6,11 +6,10 @@ name: build-windows
 on:
   workflow_dispatch:
     inputs:
-      # daily-build dispatches these on a date-stamped tag. Without this the
-      # release would look like a stable one: a pre-release may not claim the
-      # "Latest" badge, and GitHub refuses `make_latest: true` for one.
+      # Dispatch inputs are kept for manual pre-release tests. Stable releases
+      # come from sync-upstream as tags; no daily workflow runs on a schedule.
       prerelease:
-        description: 'Attach the files to a pre-release (daily build)'
+        description: 'Attach the files to a pre-release'
         type: boolean
         default: false
   push:
@@ -59,25 +58,14 @@ jobs:
         with:
           key: windows-${{ matrix.arch }}
 
-      # `build.rs` writes CARGO_PKG_VERSION into the resource script's
-      # FILEVERSION, which takes four 16-bit integers, so a pre-release version
-      # (`0.1.14-daily.20261126`, the daily builds) fails the resource compiler:
-      # `error RC2237: numeric value expected at daily`. The fix upstream's build
-      # script lacks is one expression, applied here rather than on a branch
-      # because upstream owns the file and the stable builds never need it —
-      # for `0.1.14` it produces exactly the same `0,1,14,0` as before.
+      # The patch series is applied on every platform so a patch that cannot
+      # apply on the pinned upstream is caught here too.
       - name: Apply fork patches
         # 补丁在本工作区里按顺序应用（MindustryX 式 patch-first）：
-        # 正式版用 patches/stable，每日构建用 patches/daily。
+        # 分支只跟上游正式 tag，补丁集固定为 patches/stable。
         # 冲突会直接失败并列出冲突文件，不会静默跳过或覆盖上游改动。
         shell: bash
-        run: |
-          set -euo pipefail
-          case "${GITHUB_REF_NAME:-}" in
-            *-daily.*) set_name=daily ;;
-            *) set_name=stable ;;
-          esac
-          scripts/apply-fork-patches.sh "patches/$set_name"
+        run: scripts/apply-fork-patches.sh patches/stable
 
       - name: Build with the VS developer environment
         shell: pwsh
@@ -122,11 +110,8 @@ jobs:
         with:
           files: artifacts/*
           fail_on_unmatched_files: false
-          # `inputs` is empty on a tag push, so a stable release stays one; and a
-          # date-stamped tag is a daily even when its dispatch forgot to say so
-          # (that once turned a pre-release into the repository's Latest).
-          prerelease: ${{ inputs.prerelease || contains(github.ref_name, '-daily.') }}
-          make_latest: ${{ (inputs.prerelease || contains(github.ref_name, '-daily.')) && 'false' || 'legacy' }}
-          # A daily build re-runs the same tag when a runner was unavailable, so
-          # replacing the files an earlier run uploaded has to be allowed.
+          # `inputs` is empty on a tag push, so a stable release stays one.
+          prerelease: ${{ inputs.prerelease || false }}
+          make_latest: ${{ inputs.prerelease && 'false' || 'legacy' }}
+          # A re-run of the same release overwrites the files an earlier run uploaded.
           overwrite_files: true

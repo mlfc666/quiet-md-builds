@@ -66,29 +66,30 @@ scripts/package-windows.ps1             # Windows installer (needs Inno Setup 6)
 
 ## Automatic upstream sync
 
-`sync-upstream.yml` runs hourly and on demand. It snapshots `s1dashu/quiet-md`
-instead of merging its history:
+`sync-upstream.yml` runs hourly and on demand. **Only upstream release tags
+(`vX.Y.Z`) are followed** — upstream's `main` branch is not tracked.
 
-* `upstream-main` is a commit whose tree equals upstream `main` plus this fork's
-  overlay files (`scripts/fork-overlay.txt`). `daily-build.yml` tags its tip.
-* `main` is the same, snapshotted from the newest upstream release tag; stable
-  builds are dispatched on a `v<version>` tag pointing at that snapshot.
-* Source changes to upstream files live in `patches/stable/` and
-  `patches/daily/` as `git format-patch` files. Before pushing a snapshot the
-  sync script replays the matching patch set with `git am -3` in a scratch
-  worktree; if upstream changed or absorbed a patch, the sync fails with the
-  offending files instead of publishing an empty release. The build workflows
-  replay the same patch set before compiling.
+* `main` is a snapshot of the newest upstream release tag's tree plus this
+  fork's overlay files (`scripts/fork-overlay.txt`), committed with the
+  upstream tag commit as second parent so changelogs still work.
+* Source changes to upstream files live in `patches/stable/` as
+  `git format-patch` files. Before pushing a snapshot the sync script replays the
+  patch set with `git am -3` in a scratch worktree; if upstream changed or
+  absorbed a patch, the sync fails with the offending files instead of
+  publishing an empty release. The build workflows replay the same patch set
+  before compiling.
 * Overlay files are copied from `main`, never merged, so this fork's workflows,
   packaging scripts and docs cannot conflict with upstream's own files.
+* A `v<version>` tag is then created on the snapshot commit and the three build
+  workflows are dispatched; their assets attach to that tag's release.
 
 To sync by hand:
 
 ```sh
 gh workflow run sync-upstream.yml --repo mlfc666/quiet-md-builds
-# or force a rebuild without new upstream commits
+# or force a rebuild without new upstream tags
 gh workflow run sync-upstream.yml --repo mlfc666/quiet-md-builds -f force=true
 ```
 
 To regenerate a patch from local commits, apply the series to the baseline and
-run `scripts/gen-fork-patches.sh patches/stable` (or `patches/daily`).
+run `scripts/gen-fork-patches.sh patches/stable`.
