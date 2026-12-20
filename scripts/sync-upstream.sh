@@ -43,7 +43,7 @@ snapshot() { # branch upstream-commit commit-message patch-set
   git read-tree --reset -u "$upstream"
   overlay
   printf '%s\n' "$upstream" > .upstream-baseline
-  git add -A -f
+  git add -A
   if git diff --cached --quiet; then
     echo "$branch: tree already matches upstream $(git rev-parse --short "$upstream"); nothing to push."
     return 0
@@ -55,7 +55,11 @@ snapshot() { # branch upstream-commit commit-message patch-set
   # commit history stays reachable for changelogs and comparisons.
   old=$(git rev-parse HEAD)
   tree=$(git write-tree)
-  commit=$(printf '%s\n' "$message" | git commit-tree "$tree" -p "$old" -p "$upstream")
+  if [ "$old" = "$upstream" ]; then
+    commit=$(printf '%s\n' "$message" | git commit-tree "$tree" -p "$old")
+  else
+    commit=$(printf '%s\n' "$message" | git commit-tree "$tree" -p "$old" -p "$upstream")
+  fi
   git reset -q --soft "$commit"
 
   # Prove the patch series applies before moving the branch or publishing a tag.

@@ -30,7 +30,7 @@ git config user.email >/dev/null 2>&1 || git config user.email '41898282+github-
 applied=0
 for patch in "${list[@]}"; do
   echo "==> applying $patch"
-  if ! git am --3way --no-gpg-sign --no-verbose "$patch"; then
+  if ! git am --3way --no-gpg-sign --quiet "$patch"; then
     conflict=$(git diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')
     git am --abort 2>/dev/null || true
     echo "::error::patch $patch does not apply on this baseline; conflicting files: ${conflict:-<unknown>}"
