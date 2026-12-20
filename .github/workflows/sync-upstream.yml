@@ -70,6 +70,8 @@ jobs:
           echo "FORK_SCRIPTS=$RUNNER_TEMP/fork-scripts/scripts" >> "$GITHUB_ENV"
 
       - name: Track upstream main
+        env:
+          FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
         run: |
           set -euo pipefail
           bash "$FORK_SCRIPTS/sync-upstream.sh" track "$(git rev-parse upstream/main)"
@@ -79,6 +81,7 @@ jobs:
         env:
           FORCE: ${{ inputs.force || false }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
         run: |
           set -euo pipefail
           git fetch --no-tags --force upstream 'refs/tags/v*:refs/upstream/tags/v*'

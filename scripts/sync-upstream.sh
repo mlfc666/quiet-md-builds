@@ -77,7 +77,15 @@ snapshot() { # branch upstream-commit commit-message patch-set
   git worktree remove --force "$check" 2>/dev/null || rm -rf "$check"
   git worktree prune
 
-  git push origin "HEAD:refs/heads/$branch"
+  # A push made with the workflow's GITHUB_TOKEN is an App token and GitHub
+  # refuses it when the new tree carries workflow files, even ones identical to
+  # main's. FORK_TOKEN is a user PAT with the `workflow` scope for exactly this.
+  if [ -n "${FORK_TOKEN:-}" ]; then
+    git -c "http.https://github.com/.extraheader=Authorization: Bearer $FORK_TOKEN" \
+      push origin "HEAD:refs/heads/$branch"
+  else
+    git push origin "HEAD:refs/heads/$branch"
+  fi
 }
 
 case "$mode" in
