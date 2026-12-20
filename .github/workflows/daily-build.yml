@@ -12,8 +12,8 @@ name: daily-build
 #
 # The version is bumped in the tag's commit, not on either branch: the version is
 # what About, the installers and the package names show, so a daily has to carry
-# its date there, while `upstream-main` keeps upstream's version so the next
-# merge stays trivial.
+# its date there, while `upstream-main` keeps upstream's version; the next
+# snapshot resets the tree to upstream and re-applies this fork's overlay.
 #
 # What this workflow does not do, on purpose:
 # - sign or notarize anything (CI cannot),
