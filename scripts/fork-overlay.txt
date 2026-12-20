@@ -1,0 +1,13 @@
+.github/workflows/build-linux.yml
+.github/workflows/build-macos.yml
+.github/workflows/build-windows.yml
+.github/workflows/daily-build.yml
+.github/workflows/sync-upstream.yml
+BUILDS.md
+docs/BUILDS.md
+patches
+scripts/apply-fork-patches.sh
+scripts/fork-overlay.txt
+scripts/gen-fork-patches.sh
+scripts/package-arch.sh
+scripts/sync-upstream.sh

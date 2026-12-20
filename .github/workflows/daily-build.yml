@@ -101,6 +101,8 @@ jobs:
           stamp=$(date -d yesterday +%Y%m%d)
           base=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
           [ -n "$base" ] || { echo '::error::Cargo.toml carries no version.'; exit 1; }
+          # `upstream-main` is a snapshot commit whose second parent is upstream
+          # main, so the behind count above and the changelog below still work.
           # The branch carries upstream's version, but a dispatch from a daily
           # tag would hand us a date already, and no one wants
           # 0.1.14-daily.20261126-daily.20261127.

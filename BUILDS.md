@@ -11,8 +11,13 @@
 
 | 分支 | 内容 | 谁在推 |
 | --- | --- | --- |
-| `main` | 只跟**上游的正式发布**：每个上游 tag 合并一次，正式版从这里构建 | `.github/workflows/sync-upstream.yml` |
-| `upstream-main` | 跟上游 `main` 的**所有提交**，每小时同步一次；每日构建从它的顶端打 tag | 同上 |
+| `main` | 只跟**上游的正式发布**：每个上游 tag 快照一次（上游树 + fork overlay），正式版从这里构建 | `.github/workflows/sync-upstream.yml` |
+| `upstream-main` | 跟上游 `main` 的**所有提交**，每小时快照一次；每日构建从它的顶端打 tag | 同上 |
+
+同步不做历史合并：每个分支的树固定等于「上游 commit 的树 + 本仓库自有文件」，
+fork 对上游源码的改动放在补丁目录里，构建时由 `scripts/apply-fork-patches.sh` 用 `git am -3`
+重放（正式版用 `patches/stable/`，每日构建用 `patches/daily/`）。上游改写历史、补丁被上游吸收，
+都不会再让分支合并卡死；补丁打不上时同步或构建会明确失败。
 
 所以：想看上游最新代码 → 每日构建；想要上游发过的版本 → 正式版。
 
@@ -45,7 +50,10 @@ sha256sum -c quiet-md-0.1.15-linux-x86_64.tar.gz.sha256
 
 | 文件 | 作用 |
 | --- | --- |
-| `.github/workflows/sync-upstream.yml` | 每小时同步 `upstream-main`；上游发新版时合并 tag 到 `main` 并触发正式构建 |
+| `.github/workflows/sync-upstream.yml` | 每小时快照 `upstream-main`；上游发新版时快照 tag 到 `main`、确认补丁可应用并触发正式构建 |
 | `.github/workflows/daily-build.yml` | 每天把 `upstream-main` 顶端做成带日期的 Pre-release 并触发三个平台构建，之后等构建结果、重试没抢到机器的 macOS、清理过期的每日构建 |
-| `.github/workflows/build-{linux,macos,windows}.yml` | 真正的编译与打包 |
-| `scripts/ci-merge-upstream.sh` | 两个同步共用的合并逻辑（上游只被合并，从未被改写） |
+| `.github/workflows/build-{linux,macos,windows}.yml` | 真正的编译与打包，构建前应用 `patches/stable/` 或 `patches/daily/` 补丁集 |
+| `scripts/sync-upstream.sh` | 按「上游树 + `scripts/fork-overlay.txt`」快照两个分支，并在推送前验证补丁可应用 |
+| `scripts/apply-fork-patches.sh` | 在 CI 工作区用 `git am -3` 顺序应用补丁；冲突即失败并列文件 |
+| `scripts/fork-overlay.txt` | fork 自有文件清单（workflow、文档、打包脚本），不参与上游合并 |
+| `patches/stable/`、`patches/daily/` | 正式版 / 每日构建相对上游的补丁集 |

@@ -1,8 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mlfc666 <mlfc666@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:51:28 +0800
+Subject: [PATCH] feat(linux): export PDF with WebKitGTK
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adds a --pdf-helper subprocess that renders the exported HTML in
+WebKitGTK (4.1, falling back to 4.0) and writes the PDF, so Linux gets
+the same 下载为 → PDF path macOS and Windows already have.
+---
+ src/main.rs     |   2 +
+ src/printing.rs | 273 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 272 insertions(+), 3 deletions(-)
+
 diff --git a/src/main.rs b/src/main.rs
-index 12a23134..16095e46 100644
+index 344c413e48b927afd259a58c3852954a9cc8fbae..5ef57afcd2bafcd105aa192e5d9c75b5be7c3bd0 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -339,6 +339,8 @@ fn main() {
+@@ -366,6 +366,8 @@ fn main() {
      // The restart into an update's helper (Windows), started by the copy that quits.
      #[cfg(windows)]
      if let Some(rest) = std::env::args_os().nth(1).filter(|a| a == "--update-swap").map(|_| std::env::args_os().skip(2).collect::<Vec<_>>()) { std::process::exit(update::swap_main(&rest)) }
@@ -12,7 +28,7 @@ index 12a23134..16095e46 100644
      if let Some(args) = cli_args() { quiet_cli::main(args) }
      // `--self-test`: runs the built-in release checks in launches of its own.
 diff --git a/src/printing.rs b/src/printing.rs
-index e6b64516..85db24e7 100644
+index e6b64516abf67b2d6361fc43531add530a8fabbe..85db24e7e0be2b388d19c72dbb1813f2b1781def 100644
 --- a/src/printing.rs
 +++ b/src/printing.rs
 @@ -9,10 +9,10 @@ use std::path::PathBuf;

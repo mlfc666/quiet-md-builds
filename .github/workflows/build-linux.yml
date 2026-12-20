@@ -45,6 +45,11 @@ jobs:
             appimage: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The patch series is applied with `git am -3`; a shallow clone has
+          # no history to three-way against when a patch's context drifted.
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Install GTK/X11/Wayland/Vulkan build dependencies
         run: |
@@ -71,10 +76,17 @@ jobs:
             cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
           fi
 
-      - name: Apply the Linux PDF patch
-        # 补丁给 Linux 加 WebKitGTK 导出后端；上游文件在 git 里保持原样，
-        # 补丁在这个工作区里打（打不上就明确失败，而不是悄悄少一个功能）。
-        run: git apply --verbose patches/linux-pdf.patch
+      - name: Apply fork patches
+        # 补丁在本工作区里按顺序应用（MindustryX 式 patch-first）：
+        # 正式版用 patches/stable，每日构建用 patches/daily。
+        # 冲突会直接失败并列出冲突文件，不会静默跳过或覆盖上游改动。
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF_NAME:-}" in
+            *-daily.*) set_name=daily ;;
+            *) set_name=stable ;;
+          esac
+          scripts/apply-fork-patches.sh "patches/$set_name"
 
       - name: Build
         run: cargo build --release --locked
