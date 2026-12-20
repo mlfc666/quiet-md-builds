@@ -79,13 +79,23 @@ snapshot() { # branch upstream-commit commit-message patch-set
 
   # A push made with the workflow's GITHUB_TOKEN is an App token and GitHub
   # refuses it when the new tree carries workflow files, even ones identical to
-  # main's. FORK_TOKEN is a user PAT with the `workflow` scope for exactly this.
+  # main's. FORK_TOKEN is a user PAT with the `workflow` scope: git's smart HTTP
+  # wants it as the password for x-access-token, supplied via GIT_ASKPASS so it
+  # never lands in the remote URL or the command line.
   if [ -n "${FORK_TOKEN:-}" ]; then
     # Checkout leaves an Authorization header for GITHUB_TOKEN in the local
     # config; drop it or the request carries two credentials.
     git config --unset-all http.https://github.com/.extraheader 2>/dev/null || true
-    git -c "http.https://github.com/.extraheader=Authorization: Bearer $FORK_TOKEN" \
-      push origin "HEAD:refs/heads/$branch"
+    askpass=$(mktemp)
+    printf '#!/bin/sh\nprintf "%%s\\n" %q\n' "$FORK_TOKEN" > "$askpass"
+    chmod 700 "$askpass"
+    GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
+      git -c credential.helper= \
+        push "https://x-access-token@github.com/${GITHUB_REPOSITORY:-mlfc666/quiet-md-builds}.git" \
+          "HEAD:refs/heads/$branch"
+    rc=$?
+    rm -f "$askpass"
+    return "$rc"
   else
     git push origin "HEAD:refs/heads/$branch"
   fi
