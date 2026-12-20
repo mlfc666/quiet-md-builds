@@ -60,6 +60,8 @@ jobs:
       # learns of a fix to it after a snapshot, so running its copy would run
       # the bug that is being fixed.
       - name: Prepare the sync scripts
+        env:
+          FORK_TOKEN: ${{ secrets.FORK_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/fork-scripts/scripts"
@@ -68,6 +70,17 @@ jobs:
           done
           chmod +x "$RUNNER_TEMP/fork-scripts/scripts/sync-upstream.sh"
           echo "FORK_SCRIPTS=$RUNNER_TEMP/fork-scripts/scripts" >> "$GITHUB_ENV"
+          # The snapshot script drops the checkout's GITHUB_TOKEN header (it
+          # refuses workflow-file pushes), so later git pushes need the PAT
+          # through GIT_ASKPASS as well.
+          if [ -n "${FORK_TOKEN:-}" ]; then
+            askpass="$RUNNER_TEMP/fork-askpass.sh"
+            printf '#!/bin/sh\nprintf "%%s\\n" %q\n' "$FORK_TOKEN" > "$askpass"
+            chmod 700 "$askpass"
+            echo "GIT_ASKPASS=$askpass" >> "$GITHUB_ENV"
+            echo "GIT_TERMINAL_PROMPT=0" >> "$GITHUB_ENV"
+            echo "PUSH_REMOTE=https://x-access-token@github.com/${GITHUB_REPOSITORY}.git" >> "$GITHUB_ENV"
+          fi
 
       - name: Track upstream main
         env:
@@ -117,7 +130,7 @@ jobs:
           fi
 
           git tag -f -a "$latest" "$target" -m "Quiet.md ${latest#v} (upstream release, this fork's build)"
-          if ! err=$(git push -f origin "refs/tags/$latest" 2>&1); then
+          if ! err=$(git push -f "${PUSH_REMOTE:-origin}" "refs/tags/$latest" 2>&1); then
             echo "::error::推送 tag $latest 失败：$(printf '%s' "$err" | tr '\n' ' ')"
             exit 1
           fi
