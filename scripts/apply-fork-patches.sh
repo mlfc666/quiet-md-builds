@@ -32,8 +32,9 @@ for patch in "${list[@]}"; do
   echo "==> applying $patch"
   if ! git am --3way --no-gpg-sign --quiet "$patch"; then
     conflict=$(git diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')
+    unmerged=$(git ls-files -u 2>/dev/null | awk '{print $4}' | sort -u | tr '\n' ' ')
     git am --abort 2>/dev/null || true
-    echo "::error::patch $patch does not apply on this baseline; conflicting files: ${conflict:-<unknown>}"
+    echo "::error::patch $patch does not apply on this baseline; conflicting files: ${conflict:-${unmerged:-<unknown>}}"
     git status --short
     echo "Applied patches before the failure: $applied"
     exit 1
