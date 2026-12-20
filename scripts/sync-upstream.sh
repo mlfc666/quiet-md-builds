@@ -81,6 +81,9 @@ snapshot() { # branch upstream-commit commit-message patch-set
   # refuses it when the new tree carries workflow files, even ones identical to
   # main's. FORK_TOKEN is a user PAT with the `workflow` scope for exactly this.
   if [ -n "${FORK_TOKEN:-}" ]; then
+    # Checkout leaves an Authorization header for GITHUB_TOKEN in the local
+    # config; drop it or the request carries two credentials.
+    git config --unset-all http.https://github.com/.extraheader 2>/dev/null || true
     git -c "http.https://github.com/.extraheader=Authorization: Bearer $FORK_TOKEN" \
       push origin "HEAD:refs/heads/$branch"
   else
