@@ -60,7 +60,9 @@ pub fn drive_name(id: &str) -> String {
 pub fn drive_note(id: &str, on: bool) -> String {
     let n = drive_name(id);
     match (id == "icloud", on) {
+        (true, false) if !crate::cloud::phones_shown() => crate::localized_format!("这个文件夹在{}里，已经在你的苹果设备之间同步。只在苹果设备上用，可以不开 Quiet 同步；要在 Windows 或网页上用，再打开。", "This folder is in {}, so your Apple devices already keep it in sync. If you only use Apple devices, you can leave Quiet sync off; turn it on to use it on Windows or the web.", n),
         (true, false) => crate::localized_format!("这个文件夹在{}里，已经在你的苹果设备之间同步。只在苹果设备上用，可以不开 Quiet 同步；要在 Windows、安卓或网页上用，再打开。", "This folder is in {}, so your Apple devices already keep it in sync. If you only use Apple devices, you can leave Quiet sync off; turn it on to use it on Windows, Android or the web.", n),
+        (false, false) if !crate::cloud::phones_shown() => crate::localized_format!("这个文件夹已经由 {} 同步。只在装了 {} 的电脑上用，可以不开 Quiet 同步；要在网页上用，再打开。", "{} already keeps this folder in sync. If you only use it on computers with {}, you can leave Quiet sync off; turn it on to use it on the web.", n, n),
         (false, false) => crate::localized_format!("这个文件夹已经由 {} 同步。只在装了 {} 的电脑上用，可以不开 Quiet 同步；要在手机或网页上用，再打开。", "{} already keeps this folder in sync. If you only use it on computers with {}, you can leave Quiet sync off; turn it on to use it on your phone or the web.", n, n),
         (_, true) => crate::localized_format!("这个文件夹也由 {} 同步，云端会各存一份。同一篇在两台设备上同时改时，Quiet 会合并，{} 可能另存一份冲突副本。", "{} also keeps this folder in sync, so there are two copies in the cloud. If the same note changes on two devices at once, Quiet merges it, and {} may keep a conflict copy.", n, n),
     }
@@ -72,7 +74,12 @@ pub fn drive_note(id: &str, on: bool) -> String {
 /// (登录方式, 登录的设备, 云端空间, 导出数据) and 退出登录; or one of those pages (`view.sub`).
 pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, inputs: Option<super::own::Inputs>) -> Div {
     let g = geo();
-    let body = div().w_full().flex().flex_col().gap(px(g.section_gap)).when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
+    // 云同步 on top of the home (12-14); off, the page is the switch alone. Not on the web: it is the cloud.
+    let column = div().w_full().flex().flex_col().gap(px(g.section_gap)).children((!web() && view.sub.is_none()).then(|| sync_switch(s, on)));
+    if s.sync_off && !web() { return column }
+    // under the switch while on (on the web, always): sync is in beta (the user, 12-14), said quietly
+    let column = column.children(view.sub.is_none().then(beta_note));
+    let body = column.when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
     // A server of one's own: being set up, connected, or the connection gone.
     if super::own::choosing(s) { return body.child(super::own::setup(s, on, inputs)) }
     if let Some(srv) = &s.server {
@@ -103,6 +110,27 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
         },
         AccountState::Expired { email } => body.child(account("", email, None, s, on)).child(folders(s, view, on, local)).child(footer(on)),
     }
+}
+
+/// Sync is in beta (12-14): one muted line under 云同步, the way a group's footnote is set; no banner.
+fn beta_note() -> Div {
+    let g = geo();
+    div().w_full().mt(px(4. - g.section_gap)).px(px(4.)).text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).text_color(color::muted_foreground())
+        .child(crate::ui::ui_para(SharedString::from(tr("同步目前是 Beta 版，还在快速迭代，可能偶尔不稳定。重要内容建议另外备份；遇到问题可以在 GitHub 反馈，我们会尽快修。", "Sync is in beta and still changing quickly, so it may be unstable at times. Keep a separate backup of anything important, and report problems on GitHub — we fix them fast."))))
+}
+
+/// 云同步 and its switch (12-14), at the head of 设置 › 同步: off, notes are this device's files and nothing else
+/// shows; on, signing in or the account's home under it. Turned off signed in, it asks first (`Ask::SyncOff`).
+pub fn sync_switch(s: &CloudStatus, on: &OnAct) -> Div {
+    let off = s.sync_off;
+    let text = match (off, phone_like()) {
+        (true, false) => tr("笔记只在这台电脑上，是普通文件。", "Your notes stay on this computer as ordinary files."),
+        (true, true) => tr("笔记只在这台设备上，是普通文件。", "Your notes stay on this device as ordinary files."),
+        (false, _) => tr("文件夹在你的所有设备上保持一致。", "Your folders stay the same on all your devices."),
+    };
+    let signed_in = matches!(s.account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
+    let act = if off { Act::SyncSwitch(true) } else if signed_in { Act::Ask(super::space::Ask::SyncOff) } else { Act::SyncSwitch(false) };
+    group("sync-switch", None, vec![crate::settings::row(tr("云同步", "Cloud Sync"), Some(text.into()), crate::settings::switch("sync-switch-on", !off).on_click(send(on, act))).into_any_element()])
 }
 
 /// On top of the home, only when something needs the person: a folder that stopped (why, and what fixes it),
@@ -147,7 +175,7 @@ fn summary(s: &CloudStatus) -> String {
         return format!("{here} · {}", crate::localized_count!(n, "云端有 {} 个", "{} in the cloud", "{} in the cloud", n));
     }
     let any = |p: fn(&SyncState) -> bool| on.iter().any(|f| p(&f.state));
-    let word = if any(|x| matches!(x, SyncState::Attention(_))) { tr("需要处理", "Needs attention") }
+    let word = if any(|x| matches!(x, SyncState::Attention(r) if !matches!(r, Reason::Missing { .. }))) { tr("需要处理", "Needs attention") }
         else if any(|x| matches!(x, SyncState::Syncing { phase, .. } if *phase != Phase::Checking)) { tr("正在同步", "Syncing") }
         else if any(|x| matches!(x, SyncState::Offline)) { tr("离线", "Offline") }
         else if any(|x| matches!(x, SyncState::Paused { .. })) { tr("已暂停", "Paused") }
@@ -343,6 +371,7 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     let (lead, line): (Option<AnyElement>, Option<String>) = match &f.state {
         // On a phone, a folder only here (another server's, or left by an older build): its notice above offers 上传到云端.
         SyncState::Attention(Reason::LocalOnly) => (Some(dot(color::warning())), Some(tr("只在这台设备上", "Only on this device").into())),
+        SyncState::Attention(Reason::Missing { files }) => (Some(dot(color::warning())), Some(super::missing_line(files.len()))),
         SyncState::Attention(_) => (Some(dot(color::destructive())), Some(tr("出错，需要处理", "Needs attention").into())),
         _ if syncing => (Some(Spinner::new(12.).id(SharedString::from(format!("{id}-spin"))).into_any_element()), Some(format!("{} · {}", tr("同步中", "Syncing"), state_line(f)))),
         SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(pending(state_line(f)))),
@@ -366,6 +395,8 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         if place.is_some() && MIRRORS { items.push((tr("镜像到 Git 仓库…", "Mirror to Git…").into(), Act::Mirror(f.key.clone()))) }
         // a cloud folder put together with this one when sync was turned on, and not the same after all
         if signed_in && place.is_some() && !crate::cloud::sync_first() { items.push((tr("和云端那个分开…", "Separate from the Cloud One…").into(), Act::Ask(super::space::Ask::Separate { key: f.key.clone(), name: f.name.clone() }))) }
+        // what its sync did lately, to send along with a report of trouble
+        items.push((tr("复制同步日志", "Copy Sync Log").into(), Act::CopyLog(f.key.clone())));
     }
     // 同步 (signed out: to signing in) or 取消同步; iOS keeps every folder of the account synced, so neither
     let button = (!crate::cloud::sync_first()).then(|| if synced {
@@ -451,7 +482,11 @@ pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
     div().w_full().child(Item::new(if locked { tr("加密的文件夹", "Encrypted folder").to_string() } else { l.name.clone() }).description(Some(desc))
         .child(Button::outline(SharedString::from(format!("sync-download-{}", l.id))).sized(ButtonSize::Sm).icon("cloud-download").disabled(locked).label(if web() { tr("在这个浏览器中打开", "Open in this browser") } else if phone_like() { tr("同步到这台设备", "Sync to this device") } else { tr("同步到这台电脑", "Sync to this computer") })
             .on_click(send(on, Act::SyncHere(l.id.clone(), l.name.clone()))))
-        .child(super::space::more(format!("sync-elsewhere-more-{}", l.id), vec![(tr("从云端删除…", "Remove from Cloud…").into(), Act::Ask(super::space::Ask::Remove { lib: l.id.clone(), name: if locked { tr("加密的文件夹", "Encrypted folder").to_string() } else { l.name.clone() } }))], true, on)))
+        .child(super::space::more(format!("sync-elsewhere-more-{}", l.id), {
+            // #725: the button puts it in 文稿; here it goes where you choose (a computer's save panel).
+            let elsewhere = (!web() && !phone_like() && !locked).then(|| (tr("同步到其他位置…", "Sync to Another Location…").to_string(), Act::Download(l.id.clone(), l.name.clone())));
+            elsewhere.into_iter().chain([(tr("从云端删除…", "Remove from Cloud…").into(), Act::Ask(super::space::Ask::Remove { lib: l.id.clone(), name: if locked { tr("加密的文件夹", "Encrypted folder").to_string() } else { l.name.clone() } }))]).collect()
+        }, true, on)))
 }
 
 /// Where the account is signed in: each device with 退出 (this one's signs out here), then 退出所有设备.

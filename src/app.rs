@@ -636,6 +636,9 @@ pub struct Workspace {
     pub(crate) save_task: Option<Task<()>>,
     /// Writes 最近打开 and 阅读位置 once switching documents stops (#324).
     view_state_task: Option<Task<()>>,
+    /// 原位恢复 (restore.rs): the place in front as last seen, and its write waiting for it to stand still.
+    pub(crate) place_seen: Option<u64>,
+    pub(crate) place_task: Option<Task<()>>,
     /// When the oldest edit not yet on disk was made: a save waits for a
     /// pause in typing, but never longer than `SAVE_MAX_DELAY` after it.
     pub(crate) dirty_since: Option<Instant>,
@@ -785,7 +788,10 @@ impl Workspace {
                     if let Some(ed) = this.editor.clone() { ed.update(cx, |e, cx| e.files_changed(cx)); }
                     crate::update::check_if_stale(cx); crate::usage::opened(); crate::cloud::Cloud::focused(cx); cx.notify();
                 }
-                else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() { this.flush(cx); } }
+                else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() {
+                    // (a computer's window comes back to the cell being edited, which its blur keeps; a phone's app may not come back)
+                    if cfg!(any(target_os = "ios", target_os = "android")) { this.flush(cx); } else { this.flush_in_use(cx); }
+                } }
             }),
             cx.subscribe_in(&search, window, |this, _, ev: &TextFieldEvent, window, cx| {
                 match ev {
@@ -810,7 +816,7 @@ impl Workspace {
             // go through `save_before` and ask when the save fails.
             cx.on_app_quit(|this, cx| {
                 crate::quick_note::persist(cx);
-                this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs();
+                this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs(); this.save_place(cx);
                 // A rename or move still on its way is made before the app goes.
                 if !this.store.file_task_busy() { this.settle_tree_writes(cx); }
                 if !this.store.file_task_busy() && !this.flush(cx) && let Some(ed) = &this.editor
@@ -826,7 +832,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             crate::quick_note::persist(cx);
             this.update(cx, |w, cx| {
-                w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state();
+                w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state(); w.save_place(cx);
                 let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() });
                 if saved { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); }
                 saved
@@ -838,9 +844,9 @@ impl Workspace {
         {
             let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
             let shake = tx.clone();
-            gpui_ios::ios::on_status_bar_tap(move || { crate::phone::TO_TOP.store(true, std::sync::atomic::Ordering::Relaxed); tx.unbounded_send(()).ok(); });
+            gpui_platform_ios::ios::on_status_bar_tap(move || { crate::phone::TO_TOP.store(true, std::sync::atomic::Ordering::Relaxed); tx.unbounded_send(()).ok(); });
             // And a shake undoes, as it does in every iOS text view.
-            gpui_ios::ios::on_shake(move || { crate::phone::SHAKEN.store(true, std::sync::atomic::Ordering::Relaxed); shake.unbounded_send(()).ok(); });
+            gpui_platform_ios::ios::on_shake(move || { crate::phone::SHAKEN.store(true, std::sync::atomic::Ordering::Relaxed); shake.unbounded_send(()).ok(); });
             cx.spawn(async move |this, cx| {
                 use futures::StreamExt;
                 while rx.next().await.is_some() { if this.update(cx, |_, cx| cx.notify()).is_err() { break } }
@@ -972,6 +978,8 @@ impl Workspace {
             focus: cx.focus_handle(),
             save_task: None,
             view_state_task: None,
+            place_seen: None,
+            place_task: None,
             dirty_since: None,
             unsaved: false,
             after_save: None,
@@ -1007,9 +1015,11 @@ impl Workspace {
     /// visitors see the whole notebook first.
     fn open_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // iOS starts on a top-level folder's page (`start_top`, picked as the window draws: its folders may still be coming).
+        // the sidebar's folders as they were left (restore.rs); a first launch's are unfolded below
+        let tree = !crate::cloud::sync_first() && self.restore_tree();
         if crate::settings::prefs().start_folder || cfg!(target_family = "wasm") || crate::cloud::sync_first() { self.view = View::Default; return }
         // the tabs and panes the window had when it closed (tabs.rs)
-        if self.restore_tabs(window, cx) { return }
+        if self.restore_tabs(!tree, window, cx) { return }
         // Nothing read yet (a first launch, the guides all at `opened == 0`): the default folder's
         // first document in the sidebar's order — the 欢迎使用 guide — opened and picked out in
         // the tree; else the document read last.
@@ -1017,8 +1027,8 @@ impl Workspace {
             .or_else(|| self.default_folder().and_then(|row| self.level_entries(Some(&row)).iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone())))
             .or_else(|| self.entries.iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone()));
         match id {
-            // The tree isn't kept between launches: the window starts with the way to its page unfolded.
-            Some(id) => { self.reveal_in_tree(&id); self.open(&id, window, cx); }
+            // The tree as it was left, else the way to its page unfolded.
+            Some(id) => { if !tree { self.reveal_in_tree(&id); } self.open(&id, window, cx); }
             None => self.view = View::Default,
         }
     }
@@ -1159,7 +1169,7 @@ impl Workspace {
     }
 
     pub fn query(&self, cx: &App) -> String {
-        self.search.read(cx).text.trim().to_lowercase()
+        crate::search::clean_query(&self.search.read(cx).text, false)
     }
 
     pub fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1329,6 +1339,8 @@ impl Workspace {
         let width = meta.as_ref().and_then(|m| m.width);
         let pinned = meta.as_ref().is_some_and(|m| !m.catalogue_closed);
         let html_path = meta.as_ref().filter(|m| m.html()).and_then(|_| self.store.file_path(id));
+        // 锁定 (lock_ui.rs): read-only whatever the mode, its board in view mode, its table taking no edits
+        let locked = self.lock_of(id).is_some();
         let editor = cx.new(|cx| {
             let mut e = Editor::new(doc, modified, width, window, cx);
             e.cat_pinned = pinned;
@@ -1342,7 +1354,8 @@ impl Workspace {
             if let Some(m) = &meta {
                 e.created = m.created;
                 e.info = m.info;
-                if !e.board_file && !e.table_file { e.set_read_only(m.reading || m.html(), cx); }
+                if locked { e.set_locked(true, m.reading || m.html(), cx); }
+                else if !e.board_file && !e.table_file { e.set_read_only(m.reading || m.html(), cx); }
                 // a build without 数据库 shows a table file's page as a placeholder, not to be edited
             }
             e
@@ -1354,7 +1367,8 @@ impl Workspace {
         }
         // 阅读位置: back to where this document was left, on its first frame.
         let top = self.store.scroll_top(id);
-        editor.update(cx, |e, _| e.restore_top = top);
+        let caret = self.saved_caret(id);
+        editor.update(cx, |e, _| { e.restore_top = top; if let Some(c) = caret { e.put_caret(c) } });
         self.editor_sub = Some(cx.subscribe_in(&editor, window, |this, ed, ev: &EditorEvent, window, cx| match ev {
             // a tab behind (tabs.rs): only what touches the library is the window's
             EditorEvent::LibraryChanged | EditorEvent::NoteSaved(_) => this.library_event(ev, cx),
@@ -1368,6 +1382,7 @@ impl Workspace {
                 }
             }
             EditorEvent::Mode(reading) => this.set_mode(*reading, window, cx),
+            EditorEvent::Unlock => if let Some(id) = this.current.clone() { if this.lock_of(&id) == Some(crate::store::LockedBy::Own) { this.set_locked(&id, false, window, cx) } else { this.refuse_locked(&id, cx); } },
             EditorEvent::Info(info) => this.set_info_row(*info),
             EditorEvent::Save => {
                 if !this.flush(cx) { this.confirm = Some(Confirm::SaveFailed); cx.notify(); }
@@ -1509,10 +1524,13 @@ impl Workspace {
 
     /// Ask before 删除: a confirmation, then the 回收站.
     pub fn ask_delete(&mut self, id: &str, cx: &mut Context<Self>) {
-        crate::phone::haptic(crate::phone::Haptic::Warning);
         self.row_menu = None;
         self.doc_menu = false;
         self.doc_sub = None;
+        // 锁定: kept (and so is a folder holding something locked)
+        let row = self.row_of(id);
+        if self.refuse_locked_delete(&row, cx) { return cx.notify() }
+        crate::phone::haptic(crate::phone::Haptic::Warning);
         // A document with children goes with them, folder and all.
         self.confirm = Some(Confirm::Delete { ids: vec![self.row_of(id)], batch: false });
         cx.notify();
@@ -1676,6 +1694,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 在文件夹内置顶 on or off (#735): the row goes first in its folder's page and the sidebar.
+    pub fn toggle_folder_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut on = false;
+        if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
+            e.meta.folder_pinned = !e.meta.folder_pinned;
+            on = e.meta.folder_pinned;
+            let _ = self.store.set_folder_pinned(id, on);
+        }
+        self.sort();
+        self.row_menu = None;
+        self.show_toast(if on { crate::settings::tr("已在文件夹内置顶", "Pinned in its folder") } else { crate::settings::tr("已取消在文件夹内置顶", "Unpinned in its folder") }, cx);
+        cx.notify();
+    }
+
     /// 退出 on a standalone 画板: save it, close it, and show the folder it
     /// is in (the default page at the top).
     fn leave_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1736,6 +1768,8 @@ impl Workspace {
     pub fn start_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // A top-level folder's row renames its folder on disk (2.11), where that is allowed.
         if crate::shared_store::top_of_row(id).is_some_and(|k| !self.store.can_rename_folder_top(k)) { return; }
+        // 锁定: keeps its name (a page with children, its folder's too)
+        if self.refuse_locked(id, cx) || self.refuse_locked(&self.note_or(id), cx) { self.row_menu = None; return cx.notify() }
         let Some(title) = self.entries.iter().find(|e| e.id == id).map(|e| e.title.trim().to_string()) else { return };
         let field = cx.new(|cx| {
             let mut f = TextField::new(crate::model::UNTITLED, cx);
@@ -1909,7 +1943,7 @@ impl Workspace {
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             Self::tree_writes_landed(&this, cx).await;
-            let _ = this.update(cx, |w, cx| w.flush(cx));
+            let _ = this.update(cx, |w, cx| w.flush_in_use(cx));
         }));
         cx.notify();
     }
@@ -1960,7 +1994,7 @@ impl Workspace {
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::store::DocKind::Table { return true }
         if self.unsaved {
-            self.flush(cx);
+            self.flush_in_use(cx);
             return true
         }
         // A 画板 in the middle of a drag or a text: its file is looked at again once it ends.
@@ -2035,9 +2069,16 @@ impl Workspace {
     /// that failed: the changes stay pending (a later save retries them) and
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
-        self.save_task = None;
         // 数据库 write their own files; a cell still being edited goes in first (leaving the page drops its view)
         if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
+        self.flush_in_use(cx)
+    }
+
+    /// `flush` under someone still at work in the page (the autosave, a round of sync): a cell being
+    /// edited stays open and is kept when it is done, never shut halfway through a word.
+    pub(crate) fn flush_in_use(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_task = None;
+        if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.save_table_notes(cx)); }
         crate::table::flush_all(cx);
         // 版本历史 preview: the editor holds an older snapshot, so writing it
         // would overwrite the live document with history.
@@ -2436,6 +2477,8 @@ impl Workspace {
         }
         let record_more = self.more_btn_bounds.clone();
         let doc_open = self.doc_menu;
+        // 锁定: the lock by the title, a click unlocking it (lock_ui.rs)
+        let lock = self.render_lock_button(cx);
         div()
             .id("top-bar").relative()
             // A phone: a tap on the bar puts the keyboard away, as a drag down the page does.
@@ -2498,6 +2541,7 @@ impl Workspace {
                             ),
 
                     )
+                    .children(lock.map(|b| div().relative().flex_none().ml(px(-8.)).child(b).children(crate::devtools::anchor_probe("doc-lock"))))
                     .when_some(save_error, |d, error| d.child(
                         div().id("save-status-error").when(self.unsaved, |d| d.cursor_control().on_click(cx.listener(|w, _, _, cx| { w.confirm = Some(Confirm::SaveFailed); cx.notify(); }))).min_w_0().max_w(px(220.)).text_size(px(12.)).line_height(px(18.))
                             .text_color(theme::c(craft::R400)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(error),
@@ -2533,17 +2577,11 @@ impl Workspace {
                             // A phone opens it here, not through the action: with nothing focused (an app just opened on iOS) the action reaches no one.
                             .on_click(cx.listener(move |w, _, window, cx| if !compact { window.dispatch_action(Box::new(FocusSearch), cx) } else if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); })),
                     )
-                    // 评论 (comments.md 5): the column beside the page (a phone's sheet), with how many are open
-                    .when_some(self.current.is_some().then(|| self.editor.as_ref().map(|e| { let e = e.read(cx); (e.open_comments(), e.comments_shown()) })).flatten(), |d, (n, shown)| d.child(
-                        seg("doc-comments", "comment").selected(shown).children(crate::devtools::anchor_probe("doc-comments")).when(n > 0, |b| b.label(n.to_string()).px(crate::ui::header_label_px()))
-                            .tip(if shown { crate::settings::tr("收起评论", "Hide comments") } else if n > 0 { crate::settings::tr("展开评论", "Show comments") } else { crate::settings::tr("评论", "Comments") }, None)
-                            .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_comments(window, cx)); })),
-                    ))
                     .when(self.current.is_some(), |d| {
                         d.child(
                             // No tooltip while its dropdown is open; the menu hangs
                             // from this button's right edge.
-                            seg("doc-more", "ellipsis")
+                            seg("doc-more", "ellipsis").children(crate::devtools::anchor_probe("doc-more"))
                                 .relative()
                                 .has_popup().selected(self.doc_menu)
                                 .when(!self.doc_menu, |d| d.tip(crate::settings::tr("更多", "More"), None))
@@ -2563,7 +2601,8 @@ impl Workspace {
                                     w.doc_menu = !doc_open;
                                     w.doc_sub = None;
                                     cx.notify();
-                                }))),
+                                })))
+                                .on_key_down(crate::design::menu::arrows_open(cx.listener(|w, _, _, cx| { w.doc_menu = true; w.doc_sub = None; cx.notify(); }))),
                         )
                     }).into_any_element()
             )
@@ -2639,7 +2678,11 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::hotpatch::call(|| self.render_whole(window, cx)) }
+}
+
+impl Workspace {
+    fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         crate::devtools::frame_begin();
         // iOS, signed out: the sign-in page is the whole window (`cloud::ui::mobile`).
         if let Some(gate) = self.sign_in_gate(cx) && (gate || !crate::cloud::Cloud::ready(cx)) {
@@ -2649,6 +2692,7 @@ impl Render for Workspace {
         // with no folder open, the empty state. There is no page above the top-level folders.
         self.settle_default(cx);
         self.note_shown(cx);
+        self.note_place(cx);
         crate::design::menu::set_viewport(window);
         self.sync_note_rows();
         self.phone_tick(window);
@@ -2665,7 +2709,7 @@ impl Render for Workspace {
             // The image viewer is a black room whatever the look.
             let dark = (theme::dark() || self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).viewer_open())) as u8;
             if SHOWN.swap(dark, Ordering::Relaxed) != dark {
-                gpui_ios::ios::set_status_bar_style(if dark == 1 { gpui_ios::StatusBarContentStyle::Light } else { gpui_ios::StatusBarContentStyle::Dark });
+                gpui_platform_ios::ios::set_status_bar_style(if dark == 1 { gpui_platform_ios::StatusBarContentStyle::Light } else { gpui_platform_ios::StatusBarContentStyle::Dark });
             }
         }
         // Android: the same for the status and navigation bars' icons.
@@ -2746,6 +2790,7 @@ impl Render for Workspace {
         row_menu.extend(self.render_cloud_pop(cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let phone_held = self.render_phone_held(window, cx);
+        let sort_sheet = self.folder_sort_sheet(window, cx);
         let resize = (self.sidebar_open && !drawer && slide.is_none()).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(window, cx);
@@ -3086,6 +3131,7 @@ impl Render for Workspace {
             .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }))
             .children(row_menu)
             .children(phone_held)
+            .children(sort_sheet)
             .children(doc_menu)
             .children(mode_menu)
             .children(tab_menu)
@@ -3132,18 +3178,18 @@ struct SaveSafetyQa(Vec<(WindowHandle<Workspace>, String)>);
 impl Global for SaveSafetyQa {}
 
 #[cfg(feature = "devtools")]
-pub(crate) fn check_save_safety(phase: &str, cx: &mut App) {
+pub(crate) async fn check_save_safety(phase: &str, cx: &mut AsyncApp) {
     use crate::model::{Document, RichText};
     let doc = |title: &str| Document { title: RichText::plain(title), ..Default::default() };
     if phase == "setup" {
-        let mut store = cx.global::<SharedStore>().clone();
+        let mut store = cx.update(|cx| cx.global::<SharedStore>().clone());
         let mut windows = vec![];
         for name in ["A", "B", "C"] {
             let id = store.create_from(&doc(name)).unwrap();
             let open_id = id.clone();
-            let handle = cx.open_window(crate::devtools::parked(WindowOptions { focus: false, ..Default::default() }, cx), |window, cx| {
+            let handle = cx.update(|cx| cx.open_window(crate::devtools::parked(WindowOptions { focus: false, ..Default::default() }, cx), |window, cx| {
                 cx.new(|cx| Workspace::new_document_window(Some(open_id), None, window, cx))
-            }).unwrap();
+            })).await.unwrap();
             handle.update(cx, |ws, _, cx| {
                 ws.editor.as_ref().unwrap().update(cx, |e, cx| e.receive_document(&crate::editor::core::Core::new(doc(&format!("local-{name}"))), cx));
                 ws.unsaved = true;
@@ -3153,40 +3199,52 @@ pub(crate) fn check_save_safety(phase: &str, cx: &mut App) {
             }
             windows.push((handle, id));
         }
-        quit(cx);
-        for (handle, _) in &windows[..2] {
-            handle.update(cx, |ws, _, _| assert!(ws.unsaved && matches!(ws.confirm, Some(Confirm::SaveFailed)))).unwrap();
-        }
-        assert_eq!(store.load(&windows[2].1).unwrap().title.text, "local-C");
-        windows[0].0.update(cx, |ws, window, cx| {
-            ws.resolve_save_failed(true, window, cx);
-            assert!(ws.unsaved);
-            ws.confirm = None;
-            ws.resolve_save_failed(false, window, cx);
-            assert!(!ws.unsaved);
-            assert_eq!(ws.editor.as_ref().unwrap().read(cx).core.doc.title.text, "disk-A");
-        }).unwrap();
-        cx.set_global(SaveSafetyQa(windows));
-        eprintln!("save-safety: all windows checked; successful sibling saved; retry and reload checked");
+        cx.update(|cx| check_save_safety_setup(windows, store, cx));
     } else {
-        let windows = cx.global::<SaveSafetyQa>().0.clone();
-        windows[1].0.update(cx, |ws, window, cx| {
-            assert!(ws.unsaved && matches!(ws.confirm, Some(Confirm::SaveFailed)));
-            ws.after_save = None;
-            ws.save_failed_copy(window, cx);
-            assert!(!ws.unsaved);
-            assert_eq!(ws.editor.as_ref().unwrap().read(cx).core.doc.title.text, "disk-B");
-            assert!(ws.store.list().iter().any(|e| e.title.starts_with("local-B")));
-        }).unwrap();
-        windows[0].0.update(cx, |ws, _, cx| {
-            ws.editor.as_ref().unwrap().update(cx, |e, cx| e.receive_document(&crate::editor::core::Core::new(doc("after-reload")), cx));
-            ws.unsaved = true;
-            assert!(ws.flush(cx));
-            assert_eq!(ws.store.load(ws.current.as_ref().unwrap()).unwrap().title.text, "after-reload");
-        }).unwrap();
-        eprintln!("save-safety: PASS; remaining conflict blocked quit; copy preserved; edit after reload saved cleanly");
-        for (handle, _) in windows { handle.update(cx, |_, window, _| window.remove_window()).unwrap(); }
+        cx.update(check_save_safety_after);
     }
+}
+
+#[cfg(feature = "devtools")]
+fn check_save_safety_setup(windows: Vec<(WindowHandle<Workspace>, String)>, store: SharedStore, cx: &mut App) {
+    quit(cx);
+    for (handle, _) in &windows[..2] {
+        handle.update(cx, |ws, _, _| assert!(ws.unsaved && matches!(ws.confirm, Some(Confirm::SaveFailed)))).unwrap();
+    }
+    assert_eq!(store.load(&windows[2].1).unwrap().title.text, "local-C");
+    windows[0].0.update(cx, |ws, window, cx| {
+        ws.resolve_save_failed(true, window, cx);
+        assert!(ws.unsaved);
+        ws.confirm = None;
+        ws.resolve_save_failed(false, window, cx);
+        assert!(!ws.unsaved);
+        assert_eq!(ws.editor.as_ref().unwrap().read(cx).core.doc.title.text, "disk-A");
+    }).unwrap();
+    cx.set_global(SaveSafetyQa(windows));
+    eprintln!("save-safety: all windows checked; successful sibling saved; retry and reload checked");
+}
+
+#[cfg(feature = "devtools")]
+fn check_save_safety_after(cx: &mut App) {
+    use crate::model::{Document, RichText};
+    let doc = |title: &str| Document { title: RichText::plain(title), ..Default::default() };
+    let windows = cx.global::<SaveSafetyQa>().0.clone();
+    windows[1].0.update(cx, |ws, window, cx| {
+        assert!(ws.unsaved && matches!(ws.confirm, Some(Confirm::SaveFailed)));
+        ws.after_save = None;
+        ws.save_failed_copy(window, cx);
+        assert!(!ws.unsaved);
+        assert_eq!(ws.editor.as_ref().unwrap().read(cx).core.doc.title.text, "disk-B");
+        assert!(ws.store.list().iter().any(|e| e.title.starts_with("local-B")));
+    }).unwrap();
+    windows[0].0.update(cx, |ws, _, cx| {
+        ws.editor.as_ref().unwrap().update(cx, |e, cx| e.receive_document(&crate::editor::core::Core::new(doc("after-reload")), cx));
+        ws.unsaved = true;
+        assert!(ws.flush(cx));
+        assert_eq!(ws.store.load(ws.current.as_ref().unwrap()).unwrap().title.text, "after-reload");
+    }).unwrap();
+    eprintln!("save-safety: PASS; remaining conflict blocked quit; copy preserved; edit after reload saved cleanly");
+    for (handle, _) in windows { handle.update(cx, |_, window, _| window.remove_window()).unwrap(); }
 }
 
 #[cfg(test)]

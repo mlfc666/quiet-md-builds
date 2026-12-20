@@ -803,6 +803,8 @@ impl EntityInputHandler for TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
+        // the `design::Field` it sits in rings while it has the focus
+        crate::design::field::note_input(&self.focus);
         let mut spec = TextSpec::body();
         spec.doc_font = false;
         spec.size = self.size;

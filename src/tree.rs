@@ -340,6 +340,8 @@ impl Workspace {
         let Some(e) = self.entries.iter().find(|e| e.id == parent) else { return };
         let plain_folder = e.meta.folder.is_some() && e.note.is_none();
         if !plain_folder && !self.takes_children(parent) { return; }
+        // 锁定: nothing added to a locked folder, no child under a locked page (it would move into a folder)
+        if self.refuse_locked(parent, cx) { return cx.notify() }
         let p = parent.to_string();
         if !self.save_before(cx, move |w, window, cx| w.new_child(&p, window, cx)) {
             return;
@@ -367,6 +369,8 @@ impl Workspace {
     pub(crate) fn open_move(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
         let ids: Vec<String> = ids.iter().map(|id| self.row_of(id)).collect();
+        // 锁定: stays where it is
+        if ids.iter().any(|id| self.refuse_locked(id, cx)) { self.doc_menu = false; return cx.notify() }
         let search = cx.new(|cx| {
             let mut f = TextField::new("搜索目标位置", cx);
             f.placeholder_color = Theme::text_placeholder();
@@ -400,6 +404,7 @@ impl Workspace {
     pub(crate) fn move_docs(&mut self, ids: &[String], target: Option<String>, cx: &mut Context<Self>) {
         use crate::tree_writes::{PendingMove, TreeWrite};
         let ids: Vec<String> = ids.iter().map(|id| self.row_of(id)).collect();
+        if ids.iter().any(|id| self.refuse_locked(id, cx)) || self.refuse_locked_folder(target.as_deref(), cx) { return cx.notify() }
         let tree = Tree::new(&self.entries);
         // 上层优先: what a moved folder holds goes with it, not out of it.
         let picked = tree.outermost(&ids);
@@ -437,6 +442,8 @@ impl Workspace {
         ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         let before = before.filter(|b| !ids.contains(b));
         if ids.is_empty() { return }
+        // 锁定: nothing moves out of or into a locked folder, nor is a locked page moved
+        if ids.iter().any(|id| self.refuse_locked(id, cx)) || self.refuse_locked_folder(parent.as_deref(), cx) { return cx.notify() }
         let file_before = self.entries.to_vec();
         let mut moves: Vec<PendingMove> = ids.iter().map(|id| PendingMove { id: id.clone(), parent: parent.clone(), before: before.clone(), history: 0, joined: ids.len() > 1 }).collect();
         // each against the rows as the one before left them

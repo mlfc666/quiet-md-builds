@@ -43,7 +43,7 @@ pub(crate) fn on() -> bool {
         if std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains("dist-preview")) { return false }
     }
     let p = crate::settings::prefs();
-    p.usage_stats.unwrap_or(p.auto_update)
+    p.usage_stats()
 }
 
 fn read() -> Value {

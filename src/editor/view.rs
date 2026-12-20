@@ -46,6 +46,8 @@ pub enum EditorEvent {
     HideRefs,
     /// Switch to 阅读模式 (true) / 编辑模式 (false), e.g. "E" while reading.
     Mode(bool),
+    /// The 已锁定 reminder's 解锁 (lock_ui.rs).
+    Unlock,
     /// 选择要展示的文档信息 / 隐藏文档信息 changed the info row.
     Info(crate::store::InfoRow),
     /// A 创建副本 button was clicked.
@@ -338,6 +340,9 @@ pub struct Editor {
     /// Where the outline floating over the text was drawn last frame (window coords): no block
     /// handle shows under it, and the pointer over it hovers no block.
     pub(super) cat_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where the unpinned 展开目录 button was drawn last frame (window coords): hovering it hides
+    /// any overlapping block handle so the button is always clickable (#781).
+    pub(super) cat_pin_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -409,6 +414,9 @@ pub struct Editor {
     /// 版本历史 preview: this snapshot is not the live document. Only the
     /// hint text differs from 阅读模式.
     pub preview: bool,
+    /// 锁定 (lock_ui.rs): the page is locked, so read-only whatever the mode; its board stays in
+    /// view mode, a 数据库 file's table takes no edits, and the reminder offers 解锁.
+    pub locked: bool,
     /// The 版本历史 drawer is open: Esc closes it (the window's capture
     /// handler never sees Esc — the editor's key binding takes it first).
     pub history_drawer: bool,
@@ -575,7 +583,7 @@ impl Editor {
                     let text = field.read(cx).text.clone();
                     this.submit_custom_color(&text, window, cx);
                 }
-                TextFieldEvent::Cancel => { this.custom_pick = None; cx.notify() }
+                TextFieldEvent::Cancel => { this.custom_pick = None; window.focus(&this.focus, cx); cx.notify() }
                 _ => cx.notify(),
             }),
             cx.subscribe_in(&link_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_link_field(ev, false, window, cx)),
@@ -716,6 +724,7 @@ impl Editor {
             cat_rows: vec![],
             cat_list_top: Rc::default(),
             cat_rect: Rc::default(),
+            cat_pin_rect: Rc::default(),
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
@@ -751,6 +760,7 @@ impl Editor {
             doc_id: String::new(),
             ro_doc: None,
             preview: false,
+            locked: false,
             history_drawer: false,
             diff_marks: None,
             cloud_bars: vec![],
@@ -786,6 +796,35 @@ impl Editor {
         if self.restore_top.is_some() { return self.restore_top }
         let top = self.list.logical_scroll_top();
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
+    }
+
+    /// Where the caret is, to be written down (src/restore.rs): the anchor's and the head's
+    /// selectable stop and offset in it. `None` in a 画板 or a 数据表 file, which have none.
+    pub fn caret_place(&self) -> Option<[u32; 4]> {
+        if self.board_file || self.table_file { return None }
+        let units = self.core.units();
+        let ix = |b| units.iter().position(|u| u.id == b).map(|i| i as u32);
+        let s = self.core.sel;
+        Some([ix(s.anchor.block)?, s.anchor.offset as u32, ix(s.head.block)?, s.head.offset as u32])
+    }
+
+    /// The caret back where `caret_place` found it, as the page opens; nothing when the page has
+    /// changed so that it no longer fits (fewer stops, or the two ends now in different tables).
+    /// The page isn't scrolled to it: the 阅读位置 says where the page is.
+    pub fn put_caret(&mut self, at: [u32; 4]) {
+        if self.board_file || self.table_file { return }
+        let units = self.core.units();
+        let pos = |u: u32, off: u32| -> Option<(Pos, Option<BlockId>)> {
+            let u = units.get(u as usize)?;
+            if self.core.is_hidden(u.id) { return None }
+            let off = match self.core.text_of(u.id) {
+                Some(t) if u.text => { let mut o = (off as usize).min(t.text.len()); while !t.text.is_char_boundary(o) { o -= 1 } o }
+                _ => 0,
+            };
+            Some((Pos::new(u.id, off), u.scope))
+        };
+        let (Some((anchor, a)), Some((head, h))) = (pos(at[0], at[1]), pos(at[2], at[3])) else { return };
+        self.core.sel = if a == h { Selection { anchor, head } } else { Selection::caret(head) };
     }
 
     pub fn restart_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2136,6 +2175,58 @@ impl Editor {
         self.changed(window, cx);
     }
 
+    fn on_page_up(&mut self, _: &k::PageUp, window: &mut Window, cx: &mut Context<Self>) { self.page_key(false, false, window, cx) }
+    fn on_page_down(&mut self, _: &k::PageDown, window: &mut Window, cx: &mut Context<Self>) { self.page_key(true, false, window, cx) }
+    fn on_select_page_up(&mut self, _: &k::SelectPageUp, window: &mut Window, cx: &mut Context<Self>) { self.page_key(false, true, window, cx) }
+    fn on_select_page_down(&mut self, _: &k::SelectPageDown, window: &mut Window, cx: &mut Context<Self>) { self.page_key(true, true, window, cx) }
+
+    /// PageUp / PageDown (#758): the page moves a screen less two lines, and the caret goes to where
+    /// it was on the screen (Shift: the selection's end with it), as a browser's text does; with
+    /// the page already at its top or end, to the document's start or end.
+    fn page_key(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.guard(window, cx) { return }
+        self.list_menu_key(ListKey::CloseAndPass, window, cx);
+        self.core.clear_block_sel();
+        let vp = self.list.viewport_bounds();
+        let h = self.core.sel.head;
+        let caret = self.cache.borrow().get(&h.block).map(|l| {
+            let p = if self.caret_row_end == Some((h.block, h.offset)) { l.position_at_row_end(h.offset) } else { l.position_for(h.offset) };
+            point(p.x, p.y + px(4.))
+        }).filter(|p| vp.contains(p));
+        let x = self.goal_x.or(caret.map(|p| p.x)).unwrap_or(vp.left());
+        // (a caret out of sight: the line nearest the edge the page comes in from)
+        let at = point(x, caret.map_or(if down { vp.top() + px(8.) } else { vp.bottom() - px(8.) }, |p| p.y));
+        let before = self.list.scroll_px_offset_for_scrollbar().y;
+        let step = (vp.size.height - px(48.)).max(px(48.));
+        self.list.scroll_by(if down { step } else { -step });
+        cx.notify();
+        // The page is laid out at its new place the frame after next.
+        cx.on_next_frame(window, move |_, window, cx| cx.on_next_frame(window, move |e, window, cx| e.page_land(down, extend, at, before, window, cx)));
+    }
+
+    fn page_land(&mut self, down: bool, extend: bool, at: Point<Pixels>, before: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = (self.list.scroll_px_offset_for_scrollbar().y - before).abs() >= px(1.);
+        let p = if moved { self.pos_at(at) } else { None };
+        match p {
+            Some((p, row_end)) => {
+                self.set_caret(p, extend);
+                self.caret_row_end = row_end.then_some((p.block, p.offset));
+                self.goal_x = Some(at.x);
+            }
+            None if down => {
+                let Some(id) = self.core.units().last().map(|u| u.id) else { return };
+                let len = self.core.len_of(id);
+                self.set_caret(Pos::new(id, len), extend);
+                self.goal_x = None;
+            }
+            None => {
+                self.set_caret(Pos::new(TITLE, 0), extend);
+                self.goal_x = None;
+            }
+        }
+        self.changed(window, cx);
+    }
+
     fn on_doc_start(&mut self, _: &k::DocStart, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
@@ -2307,6 +2398,11 @@ impl Editor {
             self.core.break_coalescing();
         } else {
             self.sync_typing();
+            if let Some(p) = self.core.markdown_display_equation() {
+                self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Enter);
+                self.changed(window, cx);
+                return self.open_equation_editor(p, window, cx);
+            }
             if !self.core.markdown_enter_shortcut() { self.core.enter(); }
             self.vim.note_inserted_key(fdl_core::editor::vim::InsertKey::Enter);
         }
@@ -2452,6 +2548,9 @@ impl Editor {
             // Vim: Esc goes back to Normal, never into a block selection.
             self.discard_marked();
             self.vim.enter_normal(&mut self.core);
+        } else if let Some((table, r, c)) = self.core.cell_of(self.core.sel.head.block).filter(|_| self.core.sel.is_collapsed()) {
+            // In a table cell, as 飞书: Esc selects the cell itself (the cell outlined, its 填充柄 at the corner).
+            self.core.select_cells(super::table::CellSel { table, anchor: (r, c), head: (r, c), kind: super::table::CellSelKind::Range });
         } else {
             let h = self.core.sel.head.block;
             self.core.select_block(h);
@@ -2986,6 +3085,10 @@ impl Editor {
             .on_action(guard(cx, Self::on_select_line_start))
             .on_action(guard(cx, Self::on_select_line_end))
             .on_action(guard(cx, Self::on_doc_start))
+            .on_action(guard(cx, Self::on_page_up))
+            .on_action(guard(cx, Self::on_page_down))
+            .on_action(guard(cx, Self::on_select_page_up))
+            .on_action(guard(cx, Self::on_select_page_down))
             .on_action(guard(cx, Self::on_doc_end))
             .on_action(guard(cx, Self::on_select_to_doc_start))
             .on_action(guard(cx, Self::on_select_to_doc_end))
@@ -3113,7 +3216,6 @@ impl Editor {
         window.focus(&self.focus, cx);
         self.cm.text_sel = None;
         self.hide_peek(cx);
-        self.tables.quiet_caption = None;
         let was = (showing && self.core.sel.is_collapsed()).then_some(self.core.sel.head);
         self.touch.menu = false;
         self.touch_down(ev, window, cx);
@@ -3427,11 +3529,12 @@ impl Editor {
         cx.notify();
     }
 
-    /// The marquee's box (window coordinates), its first corner moving with the page.
+    /// The marquee's box (window coordinates), its first corner moving with the page,
+    /// clamped to the editor viewport so dragging into the sidebar or header never spills over them.
     pub(super) fn marquee_box(&self) -> Option<Bounds<Pixels>> {
         let m = self.marquee.filter(|m| m.on)?;
         let from = point(m.from.x, m.from.y + self.list.scroll_px_offset_for_scrollbar().y - m.scroll);
-        Some(Bounds::from_corners(point(from.x.min(m.at.x), from.y.min(m.at.y)), point(from.x.max(m.at.x), from.y.max(m.at.y))))
+        Some(clamp_marquee_box(from, m.at, self.list.viewport_bounds()))
     }
 
     /// A text drag held near the page's top or bottom edge (or past it) scrolls
@@ -3538,8 +3641,9 @@ impl Editor {
         if ev.pressed_button.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
             return;
         }
-        // Over the floating outline: no block under it is hovered (its handle would sit on the panel).
-        if self.cat_rect.get().is_some_and(|r| r.contains(&p)) {
+        // Over the floating outline or the 展开目录 button (#781): no block under it is hovered so
+        // the deferred block handle never sits on top of the outline panel or toggle button.
+        if self.cat_rect.get().is_some_and(|r| r.contains(&p)) || self.cat_pin_rect.get().is_some_and(|r| r.dilate(px(2.)).contains(&p)) {
             if self.hover.take().is_some() { cx.notify(); }
             return;
         }
@@ -3559,6 +3663,10 @@ impl Editor {
         let Some(id) = self.hover else { return };
         if self.dragging || self.block_drag.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
             return;
+        }
+        if self.cat_pin_rect.get().is_some_and(|r| r.dilate(px(2.)).contains(&p)) {
+            self.hover = None;
+            return cx.notify();
         }
         let near = self.block_bounds.borrow().get(&id).is_some_and(|b| {
             Bounds::from_corners(point(b.left() - px(62.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
@@ -3704,6 +3812,13 @@ impl Editor {
             BlockAct::HeaderRow => self.core.table_toggle_header_row(block),
             BlockAct::HeaderCol => self.core.table_toggle_header_col(block),
             BlockAct::DistributeCols => self.core.table_distribute(block),
+            BlockAct::Caption => {
+                self.core.clear_block_sel();
+                self.core.cell_sel = None;
+                self.tables.caption_open = Some((block, false));
+                self.focus_caption(block, super::caption::CaptionKind::Table, window, cx);
+                return;
+            }
         }
         window.focus(&self.focus, cx);
         self.changed(window, cx);
@@ -3844,6 +3959,8 @@ pub enum BlockAct {
     HeaderRow,
     HeaderCol,
     DistributeCols,
+    /// A table's 添加标题 / 编辑标题: its caption line opens with the caret in it.
+    Caption,
 }
 
 impl EntityInputHandler for Editor {
@@ -3860,7 +3977,7 @@ impl EntityInputHandler for Editor {
         Some(t[r].to_string())
     }
 
-    /// The caret block's length: iOS (gpui_ios) brings up the keyboard only
+    /// The caret block's length: iOS (gpui_platform_ios) brings up the keyboard only
     /// for a handler that reports one.
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         Some(self.head_text()?.encode_utf16().count())
@@ -4001,6 +4118,13 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
 
 impl Editor { pub(crate) fn refresh_theme(&mut self) { self.items_key = None; self.menu = None; } }
 
+/// `f` on this editor, for what a component calls without a view at hand (a modal menu's `close`:
+/// `Popover::modal`).
+pub(crate) fn on_editor(cx: &Context<Editor>, f: impl Fn(&mut Editor, &mut Context<Editor>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    let ed = cx.entity().downgrade();
+    move |_, cx| { let _ = ed.update(cx, |e, cx| f(e, cx)); }
+}
+
 /// A blank `.sqlite` in the library's assets for a new 数据库 block; its path relative to the library
 /// (None in the web build, unless an agent's panel, whose server makes it).
 fn new_table_file() -> Option<String> {
@@ -4011,8 +4135,40 @@ fn new_table_file() -> Option<String> {
     fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir())
 }
 
+/// Clamps a marquee's box to the editor viewport so dragging past the page's left
+/// edge (into the sidebar) or top/bottom edges never paints outside the editor.
+fn clamp_marquee_box(from: Point<Pixels>, at: Point<Pixels>, view: Bounds<Pixels>) -> Bounds<Pixels> {
+    let clamp = |p: Point<Pixels>| point(p.x.clamp(view.left(), view.right()), p.y.clamp(view.top(), view.bottom()));
+    let (a, b) = (clamp(from), clamp(at));
+    Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)))
+}
+
 /// The (text colour, highlight) last applied in any note.
 pub(crate) fn last_color() -> (Option<ColorName>, Option<ColorName>) {
     let (t, b) = crate::settings::last_colors();
     (t.map(ColorName), b.map(ColorName))
+}
+
+#[cfg(test)]
+mod marquee_tests {
+    use super::clamp_marquee_box;
+    use gpui::{Bounds, point, px};
+
+    #[test]
+    fn clamp_marquee_box_stays_inside_editor_viewport() {
+        let view = Bounds::from_corners(point(px(260.), px(48.)), point(px(1200.), px(800.)));
+        // Dragging from the left margin into the sidebar and header clamps to viewport edges.
+        let b = clamp_marquee_box(point(px(300.), px(200.)), point(px(80.), px(10.)), view);
+        assert_eq!(b.left(), px(260.));
+        assert_eq!(b.right(), px(300.));
+        assert_eq!(b.top(), px(48.));
+        assert_eq!(b.bottom(), px(200.));
+        // A drag wholly inside the viewport is unchanged.
+        let inside = clamp_marquee_box(point(px(320.), px(100.)), point(px(350.), px(300.)), view);
+        assert_eq!(inside, Bounds::from_corners(point(px(320.), px(100.)), point(px(350.), px(300.))));
+        // A scrolled-off start corner above the viewport clamps to viewport.top().
+        let scrolled = clamp_marquee_box(point(px(320.), px(-50.)), point(px(340.), px(250.)), view);
+        assert_eq!(scrolled.top(), px(48.));
+        assert_eq!(scrolled.bottom(), px(250.));
+    }
 }

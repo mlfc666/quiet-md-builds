@@ -5,11 +5,34 @@
 
 pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
 
+/// The tests never reach the system keychain nor this computer's cloud sign-in: `fdl_core` is a plain
+/// dependency here (its `cfg!(test)` is false), so without `QUIET_CLOUD_HOME` a test's cloud home is the
+/// real one and its token goes to the keychain, which asks for the password each time the test binary
+/// is rebuilt (signed anew). Set before `main`, while the process has one thread.
+#[cfg(test)]
+#[used]
+#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static TEST_CLOUD_HOME: extern "C" fn() = {
+    extern "C" fn set() {
+        if std::env::var_os("QUIET_CLOUD_HOME").is_none_or(|v| v.is_empty()) {
+            let home = std::env::temp_dir().join(format!("quiet-test-cloud-{}", std::process::id()));
+            unsafe { std::env::set_var("QUIET_CLOUD_HOME", home) }
+        }
+    }
+    set
+};
+
 mod app;
 mod agent_connect;
 mod agent_panel;
 #[cfg(unix)]
 mod big_alloc;
+#[cfg(not(target_family = "wasm"))]
+mod render;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod window_control;
 mod board;
 #[cfg(unix)]
 #[global_allocator]
@@ -21,6 +44,7 @@ mod changelog;
 mod releases;
 mod guides;
 mod clipboard;
+mod hotpatch;
 mod cloud;
 #[cfg(feature = "devtools")]
 mod devtools;
@@ -105,6 +129,8 @@ mod sidebar_slide;
 mod local_files;
 mod loading;
 mod local_folders;
+mod folder_zip;
+mod lock_ui;
 mod external_link;
 #[cfg(any(windows, target_os = "linux", test))]
 mod single_instance;
@@ -123,6 +149,7 @@ mod profile_ui;
 mod settings;
 mod table;
 mod tabs;
+mod restore;
 mod templates;
 mod l10n;
 mod themes;
@@ -237,12 +264,12 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
 /// The main window, at `at` or else the remembered spot.
 pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) {
     let options = devtools::parked(main_window_options(scripted, at, cx), cx);
-    cx.open_window(options, |window, cx| {
+    let open = cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
         selftest::start(window, cx);
         cx.new(|cx| app::Workspace::new(window, cx))
-    })
-    .expect("open window");
+    });
+    cx.spawn(async move |_| { open.await.expect("open window"); }).detach();
 }
 
 /// Everything that needs the library, then the main window.
@@ -344,8 +371,11 @@ fn main() {
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
+    hotpatch::start();
     // the design system's 组件库 panel alone: no library, no main window (src/gallery)
     if gallery::wanted() { return gallery::run(); }
+    // `quiet render`: one document drawn into a PNG, nothing on screen, then quit (src/render.rs)
+    if let Some(r) = render::wanted() { return render::run(r); }
     let scripted = devtools::scripted();
     // Markdown files opened from the Finder or the command line are edited in place.
     let incoming = local_files::Incoming::from_args();
@@ -420,6 +450,10 @@ fn main() {
         #[cfg(target_os = "macos")]
         set_app_icon();
         init_app(cx);
+        hotpatch::watch(cx);
+        // `quiet window`: the CLI's own channel to the windows
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        window_control::listen(cx);
         // The settings may have been read before the system could take the long-press items.
         home_shortcuts::install();
         #[cfg(target_os = "android")]

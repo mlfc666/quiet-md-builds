@@ -41,6 +41,7 @@ impl Workspace {
         self.create_menu = None;
         // A 快速笔记 window's own note is written as always; it needs no list.
         if !self.quick_note && self.still_loading(cx) { return }
+        if self.refuse_locked_folder(parent.as_deref(), cx) { return cx.notify() }
         let (m, p, t) = (markdown, parent.clone(), title.clone());
         if !self.save_before(cx, move |w, window, cx| w.create_titled(m, p.clone(), t.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
@@ -169,6 +170,7 @@ impl Workspace {
 
     pub(crate) fn new_folder(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.still_loading(cx) { return }
+        if self.refuse_locked_folder(parent.as_deref(), cx) { self.create_menu = None; return cx.notify() }
         let file_before = self.store.track_file_changes();
         self.create_menu = None;
         match self.store.create_folder(tr("未命名文件夹", "Untitled folder"), parent.as_deref()) {
@@ -229,6 +231,7 @@ impl Workspace {
             .on_click(cx.listener(|w, _, _, cx| { w.create_nav.sub = Some(Sub::Import); cx.notify(); }));
         let focus = nav.focus.clone();
         let menu = Popover::new("create-items").menu().fit(crate::design::room(pos, corner)).w(px(menu_w::SM))
+            .modal(crate::docmenu::on_ws(cx, |w, cx| { w.create_menu = None; cx.notify(); }))
             .when_some(focus, |d, f| d.track_focus(&f))
             .on_key_down(cx.listener(|w, ev: &KeyDownEvent, window, cx| if w.create_menu_key(&ev.keystroke.key, window, cx) { cx.stop_propagation(); }))
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
@@ -251,8 +254,8 @@ impl Workspace {
             let sub_sel = nav.sub_sel;
             let items = if which == Sub::Template { self.template_items(parent, cx) } else { self.import_items(parent, cx) };
             let rows = items.into_iter().enumerate().map(|(i, r)| r.selected(sub_sel == Some(i)));
-            let menu = Bounds::new(point(row.left() - px(crate::design::menu::PAD), row.top() - px(crate::design::menu::PAD)), size(px(menu_w::SM), px(0.)));
-            out = out.child(deferred(crate::design::beside(menu, 4., false).child(
+            let menu = Bounds::new(point(row.left() - px(crate::design::menu::PAD), row.top() - px(crate::design::menu::SUB_RISE)), size(px(menu_w::SM), px(0.)));
+            out = out.child(deferred(crate::design::beside(menu, crate::design::menu::SUB_GAP, false).child(
                 Popover::new(if which == Sub::Template { "create-template-menu" } else { "create-import-menu" }).menu().submenu().w(px(menu_w::MD))
                     .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                     .children(rows)
@@ -277,6 +280,7 @@ impl Workspace {
     /// Shuts a row's menu, or the 新建 menu unless it has the keys (its own Esc shuts its submenu
     /// first): whether one was open.
     pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.folder_page.sort_sheet.take().is_some() { crate::phone::sheet_closed("folder-sort-sheet"); cx.notify(); return true }
         let create = self.create_menu.is_some() && !self.create_nav.focus.as_ref().is_some_and(|f| f.is_focused(window));
         // a row's menu with the keys shuts itself on Esc and gives the focus back (`Popover::keyboard`)
         let row = self.row_menu.is_some() && !crate::design::menu_has_focus(window);
@@ -496,10 +500,14 @@ impl Workspace {
             // is the same thing
             .when(!page, |d| d.child(self.folder_sort_row("fr-sort", crate::settings::text("排序"), m.sub, sub.clone(), cx)))
             .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_folders::can_reveal()), |d, dir| d.child(row("fr-reveal", "folder", crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
+            // the folder as one .zip, its pictures inside wherever the library keeps them (folder_zip)
+            .when_some(self.store.folder_dir(Some(&m.id)).filter(|_| crate::folder_zip::offered()), |d, dir| d.child(row("fr-zip", "export", crate::folder_zip::label()).on_click(cx.listener(move |w, _, window, cx| w.export_folder_zip(dir.clone(), window, cx)))))
             .children(crate::copy_path::items(&m.id, true, cx))
             // 置顶 takes a folder as it takes a page: its row there opens the folder's page
             .child(row("fr-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::settings::text("从“置顶”移除") } else { crate::settings::text("添加到“置顶”") })
                 .on_click(cx.listener(move |w, _, _, cx| w.toggle_pin(&pin, cx))))
+            // 锁定 / 解锁 (lock_ui.rs): everything in it, also what is put in later
+            .child(self.lock_row("fr-lock", &m.id, cx))
             .child(row("fr-delete", "bin", tr("删除", "Delete")).on_click(cx.listener(move |w, _, _, cx| w.ask_delete(&del, cx))));
         let mut out = vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element()];
         out.extend(self.folder_sort_sub(&m.id, m.sub, sub, cx));

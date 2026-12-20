@@ -18,6 +18,10 @@ import sys
 import time
 
 os.chdir(Path(__file__).resolve().parent.parent)
+# No test reaches the system keychain or this computer's cloud sign-in (each would ask for the password,
+# the test binaries being signed anew each build): the cloud state of every test, and of the `quiet` they
+# run, goes here. A test that wants a home of its own still sets one.
+os.environ.setdefault("QUIET_CLOUD_HOME", str(Path("target/test-cloud-home").resolve()))
 ap = argparse.ArgumentParser()
 ap.add_argument("--full", action="store_true")
 ap.add_argument("--dev", nargs="?", const="", metavar="FILTER")

@@ -334,6 +334,11 @@ impl R<'_> {
         matches!(self.ed.core.doc.blocks.as_slice(), [only] if only.id == b.id && b.text.is_empty() && b.children.is_empty())
     }
 
+    fn block_placeholder(&self, b: &Block, env: Env) -> Option<SharedString> {
+        let show_text_hint = (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none();
+        block_placeholder(&b.kind, b.text.is_empty(), env.cell, self.ed.read_only, show_text_hint)
+    }
+
     fn spec_for(&self, b: &Block, env: Env) -> TextSpec {
         if crate::settings::feishu() { return self.spec_for_feishu(b, env); }
 
@@ -638,15 +643,7 @@ impl R<'_> {
 
         let spec = self.spec_for(b, env);
         if !env.cell && self.ed.toc_shown(b, self.focused) { return self.toc(b, spec.size, spec.line_height, cx) }
-        let placeholder = match b.kind {
-            // Table cells never show the hint (only the caret does).
-            BlockKind::Text if !env.cell && (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none() => {
-                Some(crate::settings::text(TEXT_PLACEHOLDER).into())
-            }
-            // Empty headings always show "H1"…"H9", focused or not.
-            BlockKind::Heading { level, .. } if b.text.is_empty() => Some(format!("H{level}").into()),
-            _ => None,
-        };
+        let placeholder = self.block_placeholder(b, env);
         let (lh, size, weight) = (spec.line_height, spec.size, spec.weight);
         let align = if b.align == Align::Justify && (env.cell || matches!(b.kind, BlockKind::Heading { .. })) { Align::Left } else { b.align };
         let mut el = self.text_el(b.id, &b.text, spec, align, placeholder);
@@ -1512,7 +1509,7 @@ impl Editor {
                 .w_full()
                 .children(self.page_comments(window, cx))
                 .children(self.refs_list(window, cx))
-                .child(div().h(px(self.below_h)).w_full())
+                .child(div().h(px(self.below_h)).w_full().relative().child({ let end = self.cm.end.clone(); canvas(move |b, _, _| end.set(Some(b.top())), |_, _, _, _| {}).absolute().size_full() }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_click_below))
                 .into_any_element(),
         };
@@ -1696,11 +1693,12 @@ impl Editor {
     }
 
     /// The space below the last block: 200px, or with 打字机模式 half the page,
-    /// so the last line can come up to the middle too. Read before the list
+    /// so the last line can come up to the middle too; more where the comment
+    /// cards reach further down (`CommentUi::room`). Read before the list
     /// draws (its state is borrowed while it does) and kept in `below_h`.
     fn below_height(&self) -> f32 {
         let half = f32::from(self.list.viewport_bounds().size.height) * TYPEWRITER_LINE;
-        if crate::settings::typewriter() && !self.read_only { 200f32.max((half / 8.).ceil() * 8.) } else { 200. }
+        if crate::settings::typewriter() && !self.read_only { 200f32.max((half / 8.).ceil() * 8.) } else { 200. }.max(self.cm.room)
     }
 
     /// The block being scrolled to: drawn even where a long table leaves its row out.
@@ -1751,7 +1749,15 @@ impl Editor {
             if tries < 3
                 && let Some(ix) = self.item_of(block)
             {
-                self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+                // Coming from above (a big paste, ⌘↓): place `ix` near the bottom with the rows
+                // before it in sight; `scroll_to(ix, 0)` puts it at the very top with only what
+                // follows it below, and `scroll_by` can't walk back into unmeasured rows (#776).
+                let margin = f32::from(view.size.height) - 40.;
+                if ix > self.list.logical_scroll_top().item_ix && matches!(req, Reveal::Caret) && !self.typewriter_on() && margin > 40. {
+                    self.list.keep_at(ix, 1., px(margin));
+                } else {
+                    self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+                }
                 self.reveal = Some((req, tries + 1));
                 // A caret off the page lands in the middle in one go, not a glide from the top.
                 self.tw_snap = true;
@@ -1888,6 +1894,7 @@ impl Editor {
         }
         self.cache.borrow_mut().clear();
         self.block_bounds.borrow_mut().clear();
+        self.cm.end.set(None);
         self.rendered_top.set(None);
         self.tables.geo.borrow_mut().clear();
         self.tables.page = (self.list.logical_scroll_top(), f32::from(self.list.viewport_bounds().size.height).max(f32::from(window.viewport_size().height)));
@@ -1948,9 +1955,11 @@ impl Editor {
         let origin = self.content_origin.clone();
         let pane0 = self.pane_size();
         let link_rects = self.pointer_rects();
+        let (drawn, pages) = (self.cm.drawn.clone(), self.list.clone());
         let root_canvas = canvas(
             move |b, window, _| {
                 origin.set(b.origin);
+                drawn.set(pages.scroll_px_offset_for_scrollbar().y.as_f32());
                 link_rects.into_iter().map(|r| window.insert_hitbox(r, HitboxBehavior::Normal)).collect::<Vec<_>>()
             },
             move |bounds, link_hitboxes, window, cx| {
@@ -2218,7 +2227,11 @@ fn block_probe(b: &Block, ghost: bool) -> Option<AnyElement> {
 }
 
 impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::hotpatch::call(|| self.render_whole(window, cx)) }
+}
+
+impl Editor {
+    fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t0 = web_time::Instant::now();
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
@@ -2233,6 +2246,7 @@ impl Render for Editor {
         // The 自定义 picker goes with the colour panel it opened in.
         if self.custom_pick.is_some() && !matches!(self.menu, Some(Menu::Color | Menu::Block { sub: Some(super::view::BlockSub::Color), .. })) {
             self.custom_pick = None;
+            if self.color_field.focus_handle(cx).is_focused(window) { window.focus(&self.focus, cx); }
         }
         if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
         // Which caption (if any) is being typed in this frame. Captions that
@@ -2241,6 +2255,10 @@ impl Render for Editor {
             .find(|(_, (f, _))| f.read(cx).focus_handle(cx).is_focused(window))
             .map(|(id, _)| *id);
         self.caption_editing = (!self.read_only).then_some(editing).flatten();
+        // 添加标题's line closes once its field has had the caret and lost it (empty: it takes no room again).
+        if let Some((o, seen)) = self.tables.caption_open {
+            if editing == Some(o) { self.tables.caption_open = Some((o, true)) } else if seen { self.tables.caption_open = None }
+        }
         let el = self.render_editor(window, cx).into_any_element();
         crate::devtools::RENDER_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         el
@@ -2266,7 +2284,7 @@ impl Editor {
         if e >= ZOOM_BADGE + 0.2 { return None }
         window.request_animation_frame();
         let a = if e > ZOOM_BADGE { (ZOOM_BADGE + 0.2 - e) / 0.2 } else { 1. };
-        Some(div().absolute().bottom(px(12.)).right(px(34.)).opacity(a).child(crate::design::Badge::new(format!("{pct}%"))).into_any_element())
+        Some(div().absolute().bottom(px(12.)).right(px(34.)).opacity(a).child(crate::design::Badge::secondary(format!("{pct}%"))).into_any_element())
     }
 }
 
@@ -2527,15 +2545,7 @@ impl R<'_> {
 fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         let spec = self.spec_for(b, env);
         if !env.cell && self.ed.toc_shown(b, self.focused) { return self.toc(b, spec.size, spec.line_height, cx) }
-        let placeholder = match b.kind {
-            // Table cells never show the hint (only the caret does).
-            BlockKind::Text if !env.cell && (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none() => {
-                Some(crate::settings::text(TEXT_PLACEHOLDER).into())
-            }
-            // Empty headings always show "H1"…"H9", focused or not.
-            BlockKind::Heading { level, .. } if b.text.is_empty() => Some(format!("H{level}").into()),
-            _ => None,
-        };
+        let placeholder = self.block_placeholder(b, env);
         let (lh, size, weight) = (spec.line_height, spec.size, spec.weight);
         let align = if b.align == Align::Justify && (env.cell || matches!(b.kind, BlockKind::Heading { .. })) { Align::Left } else { b.align };
         let mut el = self.text_el(b.id, &b.text, spec, align, placeholder);
@@ -2993,10 +3003,31 @@ fn block_rtl(b: &Block) -> bool {
     }
 }
 
+fn block_placeholder(kind: &BlockKind, empty: bool, cell: bool, read_only: bool, show_text_hint: bool) -> Option<SharedString> {
+    match *kind {
+        // Table cells never show the hint (only the caret does); read-only views cannot insert.
+        BlockKind::Text if !cell && !read_only && show_text_hint => {
+            Some(crate::settings::text(TEXT_PLACEHOLDER).into())
+        }
+        // Empty headings always show "H1"…"H9", focused or not.
+        BlockKind::Heading { level, .. } if empty => Some(format!("H{level}").into()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod rtl_tests {
-    use super::block_rtl;
+    use super::{block_placeholder, block_rtl, TEXT_PLACEHOLDER};
     use crate::model::{Align, Block, BlockKind, RichText};
+
+    #[test]
+    fn text_placeholder_hidden_when_read_only() {
+        assert_eq!(block_placeholder(&BlockKind::Text, true, false, false, true).as_deref(), Some(crate::settings::text(TEXT_PLACEHOLDER)));
+        assert_eq!(block_placeholder(&BlockKind::Text, true, false, true, true), None);
+        assert_eq!(block_placeholder(&BlockKind::Text, true, true, false, true), None);
+        assert_eq!(block_placeholder(&BlockKind::Text, true, false, false, false), None);
+        assert_eq!(block_placeholder(&BlockKind::Heading { level: 2, seq_auto: false }, true, false, true, true).as_deref(), Some("H2"));
+    }
 
     #[test]
     fn block_rtl_detects_rtl_text_and_containers() {

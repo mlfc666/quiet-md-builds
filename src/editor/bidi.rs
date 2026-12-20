@@ -175,15 +175,73 @@ mod tests {
         assert_eq!(ranges_for(&l, text, all, 2..6), [(px(0.), px(10.)), (px(20.), px(40.))]);
     }
 
+    /// The text system of Linux, Android and the web gives a right-to-left line's glyphs from left to right as the
+    /// others do, so a wrapped paragraph's rows each start at their left end (#721: on Android every row but the last
+    /// stood its own width too far left). The font here has no Arabic: its empty boxes are laid out the same.
+    #[cfg(any(target_os = "macos", target_os = "linux"))] // gpui_renderer_wgpu is a dev-dependency there only
+    #[test]
+    fn wrapped_rtl_rows_start_at_their_left_end() {
+        use gpui::{FontRun, PlatformTextSystem};
+        use std::{borrow::Cow, sync::Arc};
+        let platform = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Inter"));
+        platform.add_fonts(vec![Cow::Borrowed(include_bytes!("../../web/fonts/Inter-Regular.ttf"))]).unwrap();
+        let font_id = platform.font_id(&gpui::font("Inter")).unwrap();
+        let arabic = "ربنا لا تزغ قلوبنا بعد أن هديتنا وهب لنا من لدنك رحمة إنك أنت الوهاب";
+        for text in [arabic.to_string(), format!("{arabic} Quiet 2026 {arabic}"), format!("Latin first {arabic}")] {
+            let l = platform.layout_line(&text, px(16.), &[FontRun { font_id, len: text.len() }]);
+            let xs: Vec<f32> = l.runs.iter().flat_map(|r| &r.glyphs).map(|g| f32::from(g.position.x)).collect();
+            assert!(xs.len() > 20 && xs.windows(2).all(|w| w[0] <= w[1]), "{text}: {xs:?}");
+            let ts = gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(platform.clone())));
+            let run = gpui::TextRun { len: text.len(), font: gpui::font("Inter"), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            let line = ts.shape_text(text.clone().into(), px(16.), &[run], Some(px(200.)), None).unwrap().remove(0);
+            let runs = &line.unwrapped_layout.runs;
+            let glyphs: Vec<(usize, usize, f32)> = runs.iter().enumerate().flat_map(|(r, run)| run.glyphs.iter().enumerate().map(move |(g, x)| (r, g, f32::from(x.position.x)))).collect();
+            let starts: Vec<usize> = std::iter::once(0).chain(line.wrap_boundaries().iter().map(|b| glyphs.iter().position(|g| (g.0, g.1) == (b.run_ix, b.glyph_ix)).unwrap())).collect();
+            assert!(starts.len() > 2, "{text}: wraps");
+            for (i, &at) in starts.iter().enumerate() {
+                let row = &glyphs[at..starts.get(i + 1).copied().unwrap_or(glyphs.len())];
+                assert!(row.iter().all(|g| g.2 >= row[0].2 && g.2 < row[0].2 + 201.), "{text}: row {i} runs off its left end: {row:?}");
+            }
+        }
+    }
+
+    /// Trailing ASCII spaces hang past `wrap_width` instead of pulling the preceding
+    /// word/character onto a new line (vendor patch 0132, #764).
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))] // gpui_renderer_wgpu is a dev-dependency there only
+    fn trailing_spaces_hang_without_pulling_last_word() {
+        use gpui::PlatformTextSystem;
+        use std::{borrow::Cow, sync::Arc};
+        let platform = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Inter"));
+        platform.add_fonts(vec![Cow::Borrowed(include_bytes!("../../web/fonts/Inter-Regular.ttf"))]).unwrap();
+        let ts = gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(platform)));
+        let shape = |s: &str, w: Option<f32>| {
+            let run = gpui::TextRun { len: s.len(), font: gpui::font("Inter"), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            ts.shape_text(s.to_string().into(), px(16.), &[run], w.map(px), None).unwrap().remove(0)
+        };
+        let plain = "alpha beta.";
+        let padded = "alpha beta.        ";
+        let plain_w = f32::from(shape(plain, None).width());
+        let padded_w = f32::from(shape(padded, None).width());
+        assert!(padded_w > plain_w + 10., "trailing spaces should widen the unwrapped line");
+        // Width fits `plain` with 2px to spare, while `padded` overflows: neither should wrap.
+        let wrap_w = plain_w + 2.;
+        assert!(shape(plain, Some(wrap_w)).wrap_boundaries().is_empty());
+        assert!(shape(padded, Some(wrap_w)).wrap_boundaries().is_empty());
+        // Spaces followed by another word still wrap cleanly onto the next line.
+        let next = "alpha        beta";
+        assert_eq!(shape(next, Some(wrap_w)).wrap_boundaries().len(), 1);
+    }
+
     /// A right-to-left title keeps its word order as one line (the sidebar, tabs, the path
     /// above a page: #597, where Windows drew the second word first). One run, and a run
     /// per word (each set a hair larger, as a run after another is); Arabic, Hebrew, and
-    /// Chinese before Arabic. Windows has the same check in `gpui_windows`.
+    /// Chinese before Arabic. Windows has the same check in `gpui_platform_windows`.
     #[cfg(target_os = "macos")]
     #[test]
     fn rtl_titles_keep_their_word_order() {
         use gpui::{FontRun, PlatformTextSystem};
-        let fonts = gpui_apple::AppleTextSystem::new();
+        let fonts = gpui_platform_apple::AppleTextSystem::new();
         let mut bad = vec![];
         for family in [".SystemUIFont", "PingFang SC", "Menlo"] {
             let font_id = fonts.font_id(&gpui::font(family)).unwrap();

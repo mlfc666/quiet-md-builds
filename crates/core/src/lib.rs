@@ -13,6 +13,8 @@ pub mod board;
 pub mod changes;
 pub mod clip_html;
 pub mod comments;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub mod control;
 pub mod data_images;
 pub mod diagram;
 pub mod diff;
@@ -66,3 +68,5 @@ pub mod vfs;
 pub mod writers;
 pub mod whiteboard;
 pub mod top_folders;
+#[cfg(not(target_family = "wasm"))]
+pub mod zip_export;

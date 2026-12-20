@@ -11,7 +11,7 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 28] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用"), ("e2ee-several", "多个请求"),
+const STATES: [(&str, &str); 29] = [("sync-off", "云同步关"), ("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用"), ("e2ee-several", "多个请求"),
     ("own-setup", "自己的服务器"), ("own-token", "等令牌"), ("own-deploying", "部署中"), ("own-connected", "已连接"), ("own-link", "添加设备"),
     ("own-known", "之前连接过"), ("own-address", "只有地址"), ("own-address-cf", "只有地址·有授权"), ("own-recover", "找回等令牌"), ("own-keep", "部署后存链接"), ("own-gone", "连接断开"), ("own-bad", "认不出链接")];
 
@@ -71,7 +71,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let now = fdl_core::remote::cloud::now();
     let picked = g.at(("sync-state", 0)).min(STATES.len() - 1);
     // two rows, Quiet's service and a server of one's own: one would run past the window
-    let (mut seg, mut own) = (Segmented::new(), Segmented::new());
+    let (mut seg, mut own) = (Segmented::new("sync-states"), Segmented::new("sync-own-states"));
     for (i, (key, label)) in STATES.iter().enumerate() {
         let s = Segment::new(("sync-st", i), *label).selected(picked == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-state", 0), i); }));
         if key.starts_with("own-") { own = own.child(s) } else { seg = seg.child(s) }
@@ -79,7 +79,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     // the home, or one of its pages (the folded rows open on the home)
     const SUBS: [(Option<page::Sub>, &str); 7] = [(None, "首页"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据"), (Some(page::Sub::Conflicts), "待确认的改动"), (Some(page::Sub::Encryption), "端到端加密")];
     let sub = g.at(("sync-sub", 0)).min(SUBS.len() - 1);
-    let mut subs = Segmented::new();
+    let mut subs = Segmented::new("sync-subs");
     for (i, (_, label)) in SUBS.iter().enumerate() {
         subs = subs.child(Segment::new(("sync-sub", i), *label).selected(sub == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-sub", 0), i); })));
     }
@@ -101,7 +101,8 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     ];
     let reasons = vec![
         Reason::QuotaFull, Reason::TooLarge { files: vec![("videos/demo.mov".into(), 3 << 30)] }, Reason::TooLarge { files: vec![("a.mov".into(), 3 << 30), ("b.mov".into(), 2 << 30)] },
-        Reason::BadNames { files: vec!["Plan: Q1?.md".into()] }, Reason::SignIn, Reason::Upgrade, Reason::FirstChoice, Reason::LibraryGone, Reason::OtherSync, Reason::LocalOnly,
+        Reason::BadNames { files: vec!["Plan: Q1?.md".into()] }, Reason::Missing { files: vec![("pictures/IMG_0745.heic".into(), fdl_core::remote::engine::Why::Failed("timed out".into()))] },
+        Reason::Missing { files: vec![("a.mov".into(), fdl_core::remote::engine::Why::Gone), ("b:c.md".into(), fdl_core::remote::engine::Why::Unwritable("invalid name".into()))] }, Reason::SignIn, Reason::Upgrade, Reason::FirstChoice, Reason::LibraryGone, Reason::OtherSync, Reason::LocalOnly,
         Reason::Local { message: "Permission denied".into() }, Reason::Other { message: "The service is busy".into() },
     ];
     let quota = 2u64 << 30;

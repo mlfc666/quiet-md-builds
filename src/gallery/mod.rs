@@ -47,7 +47,7 @@ fn open(cx: &mut App) {
         focus: !crate::devtools::scripted(),
         ..Default::default()
     };
-    let _ = cx.open_window(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) });
+    cx.open_window(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) }).detach_and_log_err(cx);
 }
 
 /// A piece of state: its name and, for pieces in rows, which one.
@@ -235,7 +235,7 @@ impl Render for Gallery {
             .child(div().flex().items_baseline().gap(px(10.))
                 .child(div().text_size(px(15.)).text_color(color::foreground()).child("组件库"))
                 .child(div().text_size(px(12.)).text_color(color::muted_foreground()).child(format!("点了 {} 次", self.clicks))))
-            .child(Segmented::new()
+            .child(Segmented::new("gallery-look")
                 .child(seg("light", "浅色", 0).on_click(cx.listener(|g, _, window, cx| { g.pair = false; crate::theme::set_dark(false); refresh(window, cx); })))
                 .child(seg("dark", "深色", 1).on_click(cx.listener(|g, _, window, cx| { g.pair = false; crate::theme::set_dark(true); refresh(window, cx); })))
                 .child(seg("pair", "浅深对照", 2).on_click(cx.listener(|g, _, window, cx| { g.pair = true; refresh(window, cx); }))));
