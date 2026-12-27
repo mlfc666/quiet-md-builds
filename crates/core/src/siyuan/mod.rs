@@ -9,7 +9,7 @@
 
 mod av;
 mod markdown;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 mod table;
 pub mod zip;
 #[cfg(test)]
@@ -126,6 +126,37 @@ fn is_id(s: &str) -> bool {
     b.len() == 22 && b[14] == b'-' && b[..14].iter().all(u8::is_ascii_digit) && b[15..].iter().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
 }
 
+// SiYuan also writes ordinary links to documents and blocks, sometimes
+// with a query such as ?focus=1. Only accept the exact block URL shape.
+fn block_url(href: &str) -> Option<&str> {
+    let prefix = "siyuan://blocks/";
+    let href = href.trim();
+    if !href.get(..prefix.len())?.eq_ignore_ascii_case(prefix) { return None }
+    let id = href[prefix.len()..].split(['?', '#']).next()?.trim_end_matches('/');
+    is_id(id).then_some(id)
+}
+
+// Without an explicit tree position use the first mention in the parent.
+// Only direct children's file ids are looked up in this map.
+fn linked_order(tree: &Value) -> HashMap<&str, usize> {
+    let mut order = HashMap::new();
+    let mut stack = vec![tree];
+    while let Some(n) = stack.pop() {
+        let id = match ty(n) {
+            "NodeTextMark" => Some(block_url(st(n, "TextMarkAHref")).unwrap_or_else(|| st(n, "TextMarkBlockRefID"))),
+            "NodeLink" => child(n, "NodeLinkDest").and_then(|c| block_url(st(c, "Data"))),
+            "NodeBlockRef" => child(n, "NodeBlockRefID").map(|c| st(c, "Data")),
+            _ => None,
+        };
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            let rank = order.len();
+            order.entry(id).or_insert(rank);
+        }
+        stack.extend(kids(n).iter().rev());
+    }
+    order
+}
+
 fn sy_files(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = crate::vfs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "sy") && p.fs_is_file()).collect();
     out.sort();
@@ -161,7 +192,7 @@ pub fn count_docs(path: &Path, limit: usize) -> usize {
 pub fn open(path: &Path) -> anyhow::Result<Source> {
     let mut src = Source { notebooks: vec![], assets: vec![], avs: vec![], unpacked: None };
     if path.fs_is_file() {
-        let bytes = crate::store::read_bounded(path, ZIP_LIMIT)?;
+        let bytes = crate::vfs::read_bounded(path, ZIP_LIMIT)?;
         let dir = crate::vfs::temp_dir().join(format!("quiet-md-siyuan-{}", uuid::Uuid::new_v4()));
         src.unpacked = Some(dir.clone());
         zip::unpack(&bytes, &dir)?;
@@ -212,7 +243,17 @@ impl Source {
         fn walk(dir: &Path, nb: usize, sort: &HashMap<String, i64>, parent: Option<usize>, out: &mut Vec<Doc>, report: &mut Report) {
             let mut files = sy_files(dir);
             let id = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            files.sort_by_cached_key(|p| (sort.get(&id(p)).copied().unwrap_or(i64::MAX), id(p)));
+            if files.len() > 1 {
+                let links = parent.map(|i| linked_order(&out[i].tree)).unwrap_or_default();
+                files.sort_by_cached_key(|p| {
+                    let key = id(p);
+                    let rank = match sort.get(&key) {
+                        Some(&n) => (false, n, 0),
+                        None => (true, 0, links.get(key.as_str()).copied().unwrap_or(usize::MAX)),
+                    };
+                    (rank, key)
+                });
+            }
             for f in &files {
                 let tree = crate::vfs::read(f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(|v| ty(v) == "NodeDocument");
                 let at = match tree {
@@ -296,11 +337,11 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
         }
     }
     let files: Vec<Option<PathBuf>> = lib.iter().map(|id| store.file_path(id)).collect();
-    let mut assets = Assets::new(Store::assets_in(store.top_dir()));
+    let mut assets = Assets::new(crate::library_paths::assets_in(store.top_dir()));
     // The databases as 数据表, before the pages that show them.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
     let tables = if dbs.data_tables() { data_tables(store, src, &docs, &index, &lib, &files, &report.folders.clone(), labels, &mut assets, &mut report) } else { HashMap::new() };
-    #[cfg(target_family = "wasm")]
+    #[cfg(all(target_family = "wasm", not(feature = "web-sqlite")))]
     let tables = HashMap::new();
     for i in 0..docs.len() {
         if lib[i].is_empty() { continue }
@@ -309,23 +350,32 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
         let made = time(&docs[i].sy).unwrap_or_else(crate::time::now);
         let changed = time(prop(&docs[i].tree, "updated")).unwrap_or(made).max(made);
         if let Some(p) = store.file_path(&lib[i]) { let _ = crate::vfs::set_modified(&p, changed); }
-        let _ = store.update_meta(&lib[i], |m| { m.created = made; m.modified = changed; });
+        // Automatic sorting during import leaves pages unnumbered. Save the
+        // source order on the visible row (a folder when the page has children).
+        let folder = store.folder_of_note(&lib[i]);
+        let order = i as u64 + 2; // the folder's own note has position 1
+        store.update_meta(&lib[i], |m| {
+            m.created = made;
+            m.modified = changed;
+            if folder.is_none() { m.order = order; }
+        })?;
+        if let Some(f) = folder { store.update_meta(&f, |m| m.order = order)?; }
         report.docs += 1;
     }
     Ok(report)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 use table::Placed;
 /// Where a database went (none without 数据表).
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", not(feature = "web-sqlite")))]
 #[derive(Clone, Debug, Default)]
 struct Placed { table: String, views: HashMap<String, String>, current: String }
 
 /// The databases the pages show (and those they relate to) as 数据表 files: a
 /// file per group of related databases, in the notebook folder of the first
 /// page showing one. A file that cannot be made leaves its databases to `dbs`.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 #[allow(clippy::too_many_arguments)]
 fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<String, (usize, Target)>, lib: &[String], files: &[Option<PathBuf>],
     folders: &[String], labels: &Labels, assets: &mut Assets, report: &mut Report) -> HashMap<String, (String, Placed)> {
@@ -350,7 +400,7 @@ fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<St
         let Some(folder) = folders.get(nb) else { continue };
         let dir = store.folder_dir(Some(folder)).map(|d| table::rel_of(&top, &d)).unwrap_or_default();
         let mut asset = |href: &str| -> Option<String> {
-            let rest = crate::markdown::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
+            let rest = crate::paths::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
             let from = src.assets.iter().map(|d| d.join(&rest)).find(|p| p.fs_is_file())?;
             assets.copy(&from).map(|to| table::rel_of(&top, &to))
         };
@@ -921,7 +971,7 @@ impl Conv<'_> {
         let id = st(n, "AttributeViewID");
         if let Some((rel, p)) = self.tables.get(id) {
             let view = p.views.get(prop(n, "custom-sy-av-view")).cloned().unwrap_or_else(|| p.current.clone());
-            let r = crate::table::TableRef { table: Some(p.table.clone()), view: Some(view), ..crate::table::TableRef::new(rel.clone()) };
+            let r = crate::table_model::TableRef { table: Some(p.table.clone()), view: Some(view), ..crate::table_model::TableRef::new(rel.clone()) };
             return out.push(Block::new(BlockKind::DataTable(r), RichText::default()));
         }
         let json = self.src.avs.iter().map(|d| d.join(format!("{id}.json"))).find(|p| p.fs_is_file()).and_then(|p| crate::vfs::read_to_string(p).ok());
@@ -944,7 +994,7 @@ impl Conv<'_> {
     /// Where a 思源 asset path (`assets/…`, beside the document or in the
     /// workspace) is on disk.
     fn asset(&self, href: &str) -> Option<PathBuf> {
-        let href = crate::markdown::percent_decode(href.trim());
+        let href = crate::paths::percent_decode(href.trim());
         let href = href.trim_start_matches("./");
         if let Some(p) = href.strip_prefix("file://").map(PathBuf::from) { return p.fs_is_file().then_some(p) }
         let rest = href.strip_prefix("assets/")?;
@@ -994,7 +1044,7 @@ impl Conv<'_> {
                 "NodeCodeSpan" => push(out, child(n, "NodeCodeSpanContent").map(|c| st(c, "Data")).unwrap_or_default(), &with(&|m| m.code = true)),
                 "NodeInlineMath" => {
                     let src = child(n, "NodeInlineMathContent").map(|c| st(c, "Data")).unwrap_or_default();
-                    push(out, crate::editor::core::EQUATION, &with(&|m| m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string())))));
+                    push(out, crate::model::EQUATION, &with(&|m| m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string())))));
                 }
                 "NodeTag" => push(out, &format!("#{}", plain(n)), m),
                 "NodeLink" => {
@@ -1005,7 +1055,7 @@ impl Conv<'_> {
                 "NodeBlockRef" => {
                     let id = child(n, "NodeBlockRefID").map(|c| st(c, "Data")).unwrap_or_default().to_string();
                     let (text, sub) = match (child(n, "NodeBlockRefText"), child(n, "NodeBlockRefDynText")) { (Some(t), _) => (plain(t), "s"), (_, Some(t)) => (plain(t), "d"), _ => (String::new(), "d") };
-                    self.reference(&id, &text, sub, m, out);
+                    self.reference(&id, &text, Some(sub), m, out);
                 }
                 "NodeFileAnnotationRef" => { self.degrade("file-annotation-ref"); push(out, &plain(n), m) }
                 t if is_syntax(t) => {}
@@ -1040,9 +1090,9 @@ impl Conv<'_> {
         let text = st(n, "TextMarkTextContent").replace('\u{200b}', "");
         if has("inline-math") {
             m.inline = Some(crate::docxml::to_inline(InlineKind::Equation(st(n, "TextMarkInlineMathContent").trim().to_string())));
-            return push(out, crate::editor::core::EQUATION, &m);
+            return push(out, crate::model::EQUATION, &m);
         }
-        if has("block-ref") { return self.reference(st(n, "TextMarkBlockRefID"), &text, st(n, "TextMarkBlockRefSubtype"), &m, out) }
+        if has("block-ref") { return self.reference(st(n, "TextMarkBlockRefID"), &text, Some(st(n, "TextMarkBlockRefSubtype")), &m, out) }
         if has("a") { return self.link(st(n, "TextMarkAHref"), &text, &m, out) }
         // A tag, `#标签#` in 思源, is text as Obsidian's `#标签` is.
         push(out, &if has("tag") { format!("#{text}") } else { text }, &m);
@@ -1052,12 +1102,17 @@ impl Conv<'_> {
         }
     }
 
-    /// A link: to a 思源 asset, the file itself (copied); else as it is.
+    /// Keep the original URL when its target is outside the imported notebooks.
     fn link(&mut self, href: &str, text: &str, m: &Marks, out: &mut Vec<Piece>) {
+        if let Some(target) = block_url(href)
+            && let Some(&(d, _)) = self.index.get(target)
+            && !self.lib[d].is_empty() && self.files[d].is_some() && self.files[self.at].is_some() {
+            return self.reference(target, text, None, m, out)
+        }
         if !href.contains("://") && let Some(from) = self.asset(href) && let Some(to) = self.assets.copy(&from) {
             let name = if text.trim().is_empty() { asset_name(&from) } else { text.trim().to_string() };
             let f = FileBlock { src_kind: "path".into(), src: to.to_string_lossy().to_string(), name, view: FileView::Card };
-            return push(out, crate::editor::core::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(f))), ..m.clone() });
+            return push(out, crate::model::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(f))), ..m.clone() });
         }
         if href.starts_with("assets/") { self.report.missing_assets.push(href.to_string()); }
         let text = if text.is_empty() { href } else { text };
@@ -1067,7 +1122,7 @@ impl Conv<'_> {
     /// 块引用 `((id "text"))`: to a document, an @文档 link (or a link
     /// with the reference's own text, when it has one); to a heading, a
     /// link to it; to any other block, a link to the heading above it, else its document.
-    fn reference(&mut self, target: &str, text: &str, subtype: &str, m: &Marks, out: &mut Vec<Piece>) {
+    fn reference(&mut self, target: &str, text: &str, subtype: Option<&str>, m: &Marks, out: &mut Vec<Piece>) {
         let (here, page) = (self.docs[self.at].title.clone(), self.lib[self.at].clone());
         let note = |text: &str| Ref { doc: here.clone(), page: page.clone(), text: text.to_string(), target: target.to_string() };
         let Some((d, t)) = self.index.get(target).cloned().filter(|(d, _)| !self.lib[*d].is_empty()) else {
@@ -1077,12 +1132,12 @@ impl Conv<'_> {
         };
         let title = self.docs[d].title.clone();
         let text = if text.trim().is_empty() { match &t { Target::Heading(h) => h.clone(), _ => title.clone() } } else { text.to_string() };
-        let path = match (&self.files[self.at], &self.files[d]) { _ if d == self.at => String::new(), (Some(a), Some(b)) => relative(a, b), _ => String::new() };
+        let path = match (&self.files[self.at], &self.files[d]) { _ if d == self.at && subtype.is_some() => String::new(), (Some(a), Some(b)) => relative(a, b), _ => String::new() };
         let href = |anchor: Option<&str>| match anchor { Some(a) => format!("{path}#{}", encode(a)), None => path.clone() };
         match t {
-            Target::Doc if subtype != "s" || text == title => {
+            Target::Doc if subtype.is_some_and(|s| s != "s" || text == title) => {
                 let link = InlineDocLink { id: self.lib[d].clone(), title };
-                push(out, crate::editor::core::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link))), ..m.clone() })
+                push(out, crate::model::EQUATION, &Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link))), ..m.clone() })
             }
             Target::Doc => { let h = href(None); push(out, &text, &Marks { link: Some(h).filter(|h| !h.is_empty()), ..m.clone() }) }
             Target::Heading(h) => push(out, &text, &Marks { link: Some(href(Some(&h))), ..m.clone() }),
@@ -1111,7 +1166,7 @@ fn html_src(html: &str) -> Option<String> {
 
 fn equation(src: &str) -> Block {
     let mut text = RichText::default();
-    if !src.is_empty() { text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string()))), ..Default::default() }); }
+    if !src.is_empty() { text.push(crate::model::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src.to_string()))), ..Default::default() }); }
     let mut b = Block::new(BlockKind::Text, text);
     b.align = Align::Center;
     b
@@ -1131,7 +1186,7 @@ fn trim_breaks(t: RichText) -> RichText {
 
 /// A block's text, shortened, to name it in the attribute table.
 fn excerpt(b: &Block) -> String {
-    let s: String = b.text.text.replace(crate::editor::core::EQUATION, "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let s: String = b.text.text.replace(crate::model::EQUATION, "").split_whitespace().collect::<Vec<_>>().join(" ");
     let mut short: String = s.chars().take(24).collect();
     if short.len() < s.len() { short.push('…'); }
     short

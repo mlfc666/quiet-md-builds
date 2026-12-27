@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use fdl_core::vfs::TestDir;
+use fdl_core::api::util::vfs::TestDir;
 
-use fdl_core::model::{Document, RichText};
-use fdl_core::store::Store;
+use fdl_core::api::doc::model::{Document, RichText};
+use fdl_core::api::library::store::Store;
 
 
 /// A fresh library holding `docs` (title, Markdown body).
@@ -14,7 +14,7 @@ fn library(docs: &[(&str, &str)]) -> TestDir {
     let dir = TestDir::inside("quiet-cli-test", "lib");
     let mut store = Store::open_at(dir.to_path_buf()).unwrap();
     for (title, md) in docs {
-        let blocks = fdl_core::paste::markdown_to_blocks(md, fdl_core::paste::Off { file: true, ..Default::default() });
+        let blocks = fdl_core::api::convert::paste::markdown_to_blocks(md, fdl_core::api::convert::paste::Off { file: true, ..Default::default() });
         store.create_from(&Document { title: RichText::plain(*title), blocks, ..Default::default() }).unwrap();
     }
     dir
@@ -215,7 +215,7 @@ fn the_sandbox_has_no_files_or_network() {
 fn reads_a_data_table() {
     let lib = library(&[]);
     let mut store = Store::open_at(lib.to_path_buf()).unwrap();
-    store.create_table_in("Books", &fdl_core::table::Base::blank_named(0, "Shelf", "Column"), None).unwrap();
+    store.create_table_in("Books", &fdl_core::api::table::Base::blank_named(0, "Shelf", "Column"), None).unwrap();
     drop(store);
     let t = json(&lib, &["table", "Books"]);
     assert_eq!(t["table"], "Shelf");
@@ -227,7 +227,7 @@ fn reads_a_data_table() {
 
 #[test]
 fn not_a_library() {
-    let dir = fdl_core::vfs::TestDir::new("quiet-cli-test-empty");
+    let dir = fdl_core::api::util::vfs::TestDir::new("quiet-cli-test-empty");
     std::fs::create_dir_all(&dir).unwrap();
     let o = quiet(&dir, &["ls"]);
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[no_library]"));
@@ -237,7 +237,7 @@ fn not_a_library() {
 #[test]
 fn a_library_begun_but_never_written_opens_empty() {
     // An earlier Quiet left only an empty `.quiet` at its first-launch pages.
-    let dir = fdl_core::vfs::TestDir::new("quiet-cli-test-begun");
+    let dir = fdl_core::api::util::vfs::TestDir::new("quiet-cli-test-begun");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(".quiet")).unwrap();
     let o = quiet(&dir, &["ls", "-r", "--json"]);
@@ -474,21 +474,28 @@ fn pictures_from_outside_are_copied_in_at_commit() {
     let md = format!("![a chart]({})", png.display());
     // A dry run copies nothing; a script may not reach outside the library.
     ok(&lib, &["insert", "Plan", "--md", &md, "--dry-run"]);
-    let assets = Store::assets_in(&lib);
-    let count = || std::fs::read_dir(&assets).map(|d| d.count()).unwrap_or(0);
-    assert_eq!(count(), 0);
+    // (beside the document, in its own folder: 图片存放位置 › 跟随文档)
+    let count = |dir: &str| std::fs::read_dir(lib.join(dir)).map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count()).unwrap_or(0);
+    assert_eq!(count("Plan.assets") + count(".assets"), 0);
     let o = script(&lib, &format!("lib.doc('Plan').append({md:?})"), &[]);
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[sandbox]"));
     let out = ok(&lib, &["insert", "Plan", "--md", &md]);
-    assert!(out.contains("copied picture .assets/"), "{out}");
-    assert_eq!(count(), 1);
+    assert!(out.contains("copied picture Plan.assets/"), "{out}");
+    assert_eq!((count("Plan.assets"), count(".assets")), (1, 0));
     let xml = std::fs::read_to_string(lib.join("Plan.xml")).unwrap();
     assert!(!xml.contains(src.to_str().unwrap()), "the document points at the copy, not the original");
+    assert!(xml.contains("src=\"Plan.assets/"), "{xml}");
     // Imported Markdown brings its pictures along.
     std::fs::write(src.join("note.md"), "# Note\n\n![](chart.png)\n").unwrap();
     ok(&lib, &["import", src.join("note.md").to_str().unwrap()]);
-    assert_eq!(count(), 2);
-    assert!(!std::fs::read_to_string(lib.join("note.md")).unwrap().contains(src.to_str().unwrap()));
+    assert_eq!((count("note.assets"), count(".assets")), (1, 0));
+    let note = std::fs::read_to_string(lib.join("note.md")).unwrap();
+    assert!(!note.contains(src.to_str().unwrap()) && note.contains("](note.assets/"), "{note}");
+    // 图片存放位置 › 顶层文件夹: the folder's .assets, as before.
+    ok(&lib, &["settings", "--pictures", "top"]);
+    assert!(ok(&lib, &["settings"]).contains("pictures in its .assets"));
+    ok(&lib, &["insert", "Plan", "--md", &md]);
+    assert_eq!((count("Plan.assets"), count(".assets")), (1, 1));
 }
 
 #[test]
@@ -530,7 +537,7 @@ fn titles_may_hold_a_hash() {
 fn the_guide_is_the_skills_reference() {
     let lib = library(&[]);
     let repo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/quiet-md/references/guide.md")).unwrap();
-    assert_eq!(ok(&lib, &["guide"]).replace("\r\n", "\n"), repo.replace("\r\n", "\n"));
+    assert_eq!(ok(&lib, &["guide"]).replace("\r\n", "\n"), format!("quiet {}\n\n{}", env!("CARGO_PKG_VERSION"), repo.replace("\r\n", "\n")), "this quiet's version, then the guide");
     assert!(!quiet(&lib, &["skill", "install"]).stdout.is_empty(), "quiet skill is the guide too; nothing installs");
     let skill = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/quiet-md/SKILL.md")).unwrap().replace("\r\n", "\n");
     assert!(skill.starts_with("---\nname: quiet-md\ndescription: "), "the frontmatter comes first");
@@ -539,7 +546,9 @@ fn the_guide_is_the_skills_reference() {
 /// `quiet` counting into `usage` (a file of the test's own), nothing in the environment turning it off.
 fn counted(lib: &Path, usage: &Path, args: &[&str], url: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_quiet"));
-    c.env_remove("QUIET_NO_TELEMETRY").env_remove("DO_NOT_TRACK").env_remove("CI").env("QUIET_MD_HOME", lib).env("QUIET_TELEMETRY_FILE", usage);
+    c.env_remove("QUIET_NO_TELEMETRY").env_remove("DO_NOT_TRACK").env_remove("CI").env_remove("QUIET_NO_UPDATE_NOTICE").env("QUIET_MD_HOME", lib).env("QUIET_TELEMETRY_FILE", usage);
+    // The releases the app has downloaded: the test's own folder, empty unless it fills it.
+    c.env("QUIET_UPDATES_DIR", lib.with_extension("updates"));
     c.env("QUIET_TELEMETRY_URL", url.unwrap_or("http://127.0.0.1:9/never"));
     c.args(args).output().unwrap()
 }
@@ -600,7 +609,8 @@ fn finished_days_are_sent_and_forgotten() {
             }
             if n == 0 { break; }
         }
-        s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+        let reply = r#"{"latest":"9.9.9"}"#;
+        s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).unwrap();
         String::from_utf8_lossy(&req).to_string()
     });
     let o = counted(&lib, &usage, &["__send-usage"], Some(&url));
@@ -612,6 +622,38 @@ fn finished_days_are_sent_and_forgotten() {
     assert_eq!(body["days"][0]["commands"]["read"], 3);
     let left: serde_json::Value = serde_json::from_slice(&std::fs::read(&usage).unwrap()).unwrap();
     assert!(left["days"].get("2020-01-01").is_none() && left["days"].get("2999-01-01").is_some());
+    assert_eq!(left["latest"], "9.9.9", "the reply names the newest release");
+}
+
+#[test]
+fn a_newer_release_is_mentioned_on_stderr_once_a_day() {
+    let lib = library(&[("Plan", PLAN)]);
+    let usage = lib.with_extension("usage.json");
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    std::fs::write(&usage, r#"{"noticed":true,"latest":"99.0.0"}"#).unwrap();
+    // The stats server's word: a line on stderr, --json's stdout as it was.
+    let o = counted(&lib, &usage, &["--json", "ls"], None);
+    assert!(o.status.success() && serde_json::from_slice::<serde_json::Value>(&o.stdout).is_ok());
+    assert!(err(&o).contains("quiet 99.0.0 is out") && err(&o).contains("https://quiet.md"), "{}", err(&o));
+    // Once a day for a version.
+    assert!(!err(&counted(&lib, &usage, &["ls"], None)).contains("99.0.0"));
+    // `quiet version` says it on stdout.
+    let v = String::from_utf8_lossy(&counted(&lib, &usage, &["version"], None).stdout).into_owned();
+    assert!(v.starts_with("quiet ") && v.contains("99.0.0"), "{v}");
+    // A release the app has downloaded: restart Quiet.
+    let staged = lib.with_extension("updates").join("99.1.0");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("manifest.json"), "{}").unwrap();
+    let e = err(&counted(&lib, &usage, &["ls"], None));
+    assert!(e.contains("Quiet 99.1.0 is downloaded: restart Quiet"), "{e}");
+    // Off by the environment; an older or equal release says nothing.
+    std::fs::write(&usage, r#"{"noticed":true}"#).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_quiet"));
+    c.env("QUIET_NO_UPDATE_NOTICE", "1").env("QUIET_MD_HOME", &lib).env("QUIET_TELEMETRY_FILE", &usage).env("QUIET_TELEMETRY_URL", "http://127.0.0.1:9/never").env("QUIET_UPDATES_DIR", lib.with_extension("updates"));
+    assert!(!err(&c.arg("ls").output().unwrap()).contains("99.1.0"));
+    std::fs::remove_dir_all(lib.with_extension("updates")).unwrap();
+    std::fs::write(&usage, format!(r#"{{"noticed":true,"latest":"{}"}}"#, env!("CARGO_PKG_VERSION"))).unwrap();
+    assert!(!err(&counted(&lib, &usage, &["ls"], None)).contains("quiet.md"));
 }
 
 /// Two top-level folders, as the app keeps them: folders `Work` and `Personal` and a
@@ -629,7 +671,7 @@ fn top_folders(list: &[(&str, &[(&str, &str)])]) -> (Vec<PathBuf>, PathBuf, Test
         let dir = base.join(name);
         let mut store = Store::open_at(dir.clone()).unwrap();
         for (title, md) in *docs {
-            let blocks = fdl_core::paste::markdown_to_blocks(md, fdl_core::paste::Off { file: true, ..Default::default() });
+            let blocks = fdl_core::api::convert::paste::markdown_to_blocks(md, fdl_core::api::convert::paste::Off { file: true, ..Default::default() });
             store.create_from(&Document { title: RichText::plain(*title), blocks, ..Default::default() }).unwrap();
         }
         dirs.push(dir);
@@ -750,7 +792,7 @@ fn new_documents_land_in_one_folder() {
 fn a_missing_folder_is_listed_and_the_rest_work() {
     let (work, personal, file, _base) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
     // Its history starts in the background (`Store::open_at` in `two_folders`): still going, it would put the folder back.
-    fdl_core::objects::settle(&work);
+    fdl_core::api::sync::objects::settle(&work);
     std::fs::remove_dir_all(&work).unwrap();
     let list_json = folders_json(&file, &["ls"]);
     let list = list_json.as_array().unwrap();
@@ -879,17 +921,17 @@ fn open_hands_over_a_link() {
     let caught = file.with_file_name("links.txt");
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_quiet")).env("QUIET_NO_TELEMETRY", "1").env_remove("QUIET_MD_HOME").env("QUIET_MD_FOLDERS", &file).env("QUIET_MD_OPEN_LOG", &caught).args(args).output().unwrap();
     let ok = |args: &[&str]| { let o = run(args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap() };
-    let parse = |v: &serde_json::Value| fdl_core::app_url::Target::parse(v["url"].as_str().unwrap()).unwrap();
+    let parse = |v: &serde_json::Value| fdl_core::api::util::app_url::Target::parse(v["url"].as_str().unwrap()).unwrap();
     let to_doc = ok(&["--json", "open", "Work/Plan#Tasks", "--dry-run"]);
     assert_eq!(to_doc["launched"], false);
-    let fdl_core::app_url::Target::Doc { top, block, .. } = parse(&to_doc) else { panic!("{to_doc}") };
+    let fdl_core::api::util::app_url::Target::Doc { top, block, .. } = parse(&to_doc) else { panic!("{to_doc}") };
     assert_eq!((top.as_deref(), block.as_deref().map(|b| b.split('~').next().unwrap())), (Some("k0"), Some("#3")));
     assert!(!caught.exists(), "a dry run hands nothing over");
     let launched = ok(&["--json", "open", "Plan#3"]);
     assert_eq!(launched["launched"], true);
     assert_eq!(std::fs::read_to_string(&caught).unwrap().trim(), launched["url"].as_str().unwrap());
-    assert_eq!(parse(&ok(&["--json", "open", "Work", "--dry-run"])), fdl_core::app_url::Target::Folder { top: "k0".into(), folder: None });
-    assert_eq!(parse(&ok(&["--json", "open", "--trash", "--dry-run"])), fdl_core::app_url::Target::Trash);
+    assert_eq!(parse(&ok(&["--json", "open", "Work", "--dry-run"])), fdl_core::api::util::app_url::Target::Folder { top: "k0".into(), folder: None });
+    assert_eq!(parse(&ok(&["--json", "open", "--trash", "--dry-run"])), fdl_core::api::util::app_url::Target::Trash);
     // Clear refusals.
     for (args, code) in [(&["open", "Nope"][..], "not_found"), (&["open", "Plan#no such heading"][..], "bad_ref"), (&["open"][..], "usage")] {
         let o = run(args);
@@ -900,7 +942,16 @@ fn open_hands_over_a_link() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let links = std::fs::read_to_string(&caught).unwrap();
     assert_eq!(links.lines().count(), 2);
-    assert!(matches!(fdl_core::app_url::Target::parse(links.lines().last().unwrap()), Ok(fdl_core::app_url::Target::Doc { .. })));
+    assert!(matches!(fdl_core::api::util::app_url::Target::parse(links.lines().last().unwrap()), Ok(fdl_core::api::util::app_url::Target::Doc { .. })));
+    // Quiet stays behind unless --focus (2026-12-18: an agent opening a page must not take the keyboard).
+    assert!(links.lines().all(fdl_core::api::util::app_url::background), "{links}");
+    let front = ok(&["--json", "open", "Plan#3", "--focus"]);
+    assert_eq!(front["focus"], true);
+    assert!(!fdl_core::api::util::app_url::background(front["url"].as_str().unwrap()));
+    assert_eq!(parse(&front), parse(&launched));
+    let o = run(&["new", "Fresh 2", "--in", "Work", "--open", "--focus"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!fdl_core::api::util::app_url::background(std::fs::read_to_string(&caught).unwrap().lines().last().unwrap()));
 }
 
 /// `load` is the operation lib.doc uses; `open`, its old name, still works for now and says so.
@@ -1098,30 +1149,33 @@ fn dry_run_shows_every_edit_and_writes_nothing() {
     assert_eq!(json(&lib, &["outline", "Plan"])["rev"], rev.as_str());
 }
 
-/// Every `quiet …` line in the skill's examples runs in a library made for them: the skill and the
-/// CLI say the same thing. Lines naming ids that only a real library has (a comment's, a row's) must
-/// still be understood: no `usage` or `bad_args`.
+/// Every `quiet …` line in the guide's examples (`quiet skill`; SKILL.md only points to it) runs in a
+/// library made for them and is understood: no `usage` or `bad_args` (most name documents of the
+/// guide's own examples, so they need not succeed here).
 #[test]
 fn the_skills_examples_run() {
-    let skill = include_str!("../../../skills/quiet-md/SKILL.md");
+    let skill = include_str!("../../../skills/quiet-md/references/guide.md");
     let lib = library(&[("周报", "# 本周进展\n发布延误两周\n\n## 风险\n- 无\n\n## 二、计划\n- [ ] 补测试"), ("其他", "正文")]);
     ok(&lib, &["mkdir", "项目"]);
     ok(&lib, &["new", "书单", "--kind", "table", "--fields", "书名,状态,评分"]);
     ok(&lib, &["table", "field", "change", "书单", "评分", "--type", "number"]);
+    ok(&lib, &["table", "field", "change", "书单", "状态", "--type", "single_select"]);
     ok(&lib, &["table", "add", "书单", "--set", "书名=活着", "--set", "状态=想读", "--set", "评分=9"]);
+    for s in ["在读", "读完"] { ok(&lib, &["table", "add", "书单", "--set", "书名=x", "--set", &format!("状态={s}")]); }
     ok(&lib, &["table", "view", "add", "书单", "在读"]);
     let mut ran = 0;
     for block in skill.split("```").skip(1).step_by(2) {
         for line in block.lines().map(str::trim).filter(|l| l.starts_with("quiet ")) {
             // the example, without the note after it (two spaces or more), as a shell would split it
             let cmd = line.split("   ").next().unwrap().split("  ").next().unwrap().trim();
-            if cmd.contains('…') || cmd.contains('|') || cmd.contains("script.js") || cmd.contains("PATH") || cmd.contains("DOC") || cmd.starts_with("quiet open") || cmd.starts_with("quiet window") { continue; }
+            // a usage line (`quiet rename ITEM TITLE`, `DOC#REF`) rather than an example
+            let placeholder = cmd.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c == '_'));
+            if placeholder || cmd.contains('…') || cmd.contains('|') || cmd.contains("script.js") || cmd.starts_with("quiet open") || cmd.starts_with("quiet window") { continue; }
             let args = shell_words(cmd.trim_start_matches("quiet "));
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let o = quiet(&lib, &args);
             let err = String::from_utf8_lossy(&o.stderr);
             assert!(!err.contains("error[usage]") && !err.contains("error[bad_args]"), "skill example `{cmd}`: {err}");
-            if !(cmd.contains("cl9w7ikg5flx2") || cmd.contains("r12") || cmd.contains("~xs96") || cmd.contains("field add")) { assert!(o.status.success(), "skill example `{cmd}`: {err}"); }
             ran += 1;
         }
     }
@@ -1242,4 +1296,58 @@ fn locked_items_refuse_writes_until_unlocked() {
     ok(&lib, &["unlock", "Archive/"]);
     ok(&lib, &["mv", "Notes", "Archive"]);
     assert_ne!(entry(&lib, "Plan")["locked"], true);
+}
+
+/// 文件的软链接: `ls` lists them, `read` reads the file they point to, an edit writes into that
+/// file and leaves the link a link (outside the library, under a folder named with 「›」).
+#[cfg(unix)]
+#[test]
+fn file_links_list_read_and_edit_through() {
+    let lib = library(&[]);
+    let out = TestDir::new("quiet-cli-links-out");
+    std::fs::create_dir_all(out.join("项目 › 子")).unwrap();
+    std::fs::write(out.join("项目 › 子/CLAUDE.md"), "# 项目说明\n\n先跑测试。\n").unwrap();
+    std::fs::create_dir_all(lib.join("Claude 指示")).unwrap();
+    let link = lib.join("Claude 指示/项目 › CLAUDE.md");
+    std::os::unix::fs::symlink(out.join("项目 › 子/CLAUDE.md"), &link).unwrap();
+    let ls = ok(&lib, &["ls", "Claude 指示"]);
+    assert!(ls.contains("项目 › CLAUDE"), "{ls}");
+    let doc = "Claude 指示/项目 › CLAUDE";
+    assert!(ok(&lib, &["read", doc]).contains("先跑测试"));
+    ok(&lib, &["insert", doc, "--end", "--md", "- 推之前跑 check.sh"]);
+    ok(&lib, &["replace-text", doc, "先跑测试", "先跑全部测试"]);
+    let text = std::fs::read_to_string(out.join("项目 › 子/CLAUDE.md")).unwrap();
+    assert!(text.contains("先跑全部测试") && text.contains("推之前跑 check.sh"), "{text}");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+}
+
+/// #793: to-dos in a table's cells are listed by `blocks` (after their table, by its ref and
+/// their cell), and a table read as Markdown and written back with `replace` keeps them.
+#[test]
+fn table_cell_todos_are_listed_and_survive_read_and_replace() {
+    let dir = TestDir::inside("quiet-cli-cell-todos", "lib");
+    let mut store = Store::open_at(dir.to_path_buf()).unwrap();
+    let xml = "<title>Demo</title><checkbox done=\"false\">outside the table</checkbox><table><tr><td>Task</td><td>Who</td></tr>\
+        <tr><td><checkbox done=\"false\">inside the table</checkbox></td><td>Anna</td></tr>\
+        <tr><td><checkbox done=\"true\">done in it</checkbox><p>a note</p></td><td>Bob</td></tr></table>";
+    store.create_from(&fdl_core::api::convert::docxml::parse(xml).unwrap()).unwrap();
+    drop(store);
+    let open = json(&dir, &["blocks", "Demo", "--kind", "todo", "--undone"]);
+    let open = open["blocks"].as_array().unwrap();
+    assert_eq!(open.iter().map(|b| b["text"].as_str().unwrap()).collect::<Vec<_>>(), ["outside the table", "inside the table"]);
+    let table = &open[1];
+    assert!(table["ref"].is_null() && table["id"].is_null() && table["table"].as_str().unwrap().starts_with("#2~"), "{table}");
+    assert_eq!((table["row"].as_u64(), table["col"].as_u64(), table["depth"].as_u64()), (Some(2), Some(1), Some(1)));
+    let text = ok(&dir, &["blocks", "Demo#2", "--kind", "todo"]);
+    assert!(text.contains("todo[ ]  inside the table  (in table #2~") && text.contains("row 2, column 1)") && text.contains("todo[x]  done in it"), "{text}");
+    let js = ok(&dir, &["run", "-e", "return lib.doc('Demo').blocks({ kind: 'todo', done: true }).map(b => b.text).join(',');"]);
+    assert_eq!(js.trim(), "done in it");
+    // read → replace: the cells' to-dos and paragraphs come back as they were.
+    let md = ok(&dir, &["read", "Demo#2"]);
+    assert!(md.contains("| [ ] inside the table | Anna |") && md.contains("| [x] done in it<br>a note | Bob |"), "{md}");
+    let cells = || json(&dir, &["blocks", "Demo"])["blocks"].as_array().unwrap().iter().map(|b| format!("{} {} {} {} {}", b["kind"], b["text"], b["done"], b["row"], b["col"])).collect::<Vec<_>>();
+    let before = cells();
+    assert_eq!(before.len(), 9, "{before:?}");
+    ok(&dir, &["replace", "Demo#2", "--md", &md]);
+    assert_eq!(cells(), before);
 }

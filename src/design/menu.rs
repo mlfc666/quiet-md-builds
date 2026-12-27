@@ -72,6 +72,28 @@ pub fn beside(menu: Bounds<Pixels>, gap: f32, left: bool) -> Anchored {
     anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(margin())
 }
 
+/// `beside` for the submenu of the row painted at `row` (`record_row`), as Base UI's
+/// `Menu.SubmenuTrigger` places shadcn's `DropdownMenuSubContent` (`sideOffset=0`, `alignOffset=-3`):
+/// off the edge of the row's menu (`SUB_GAP`), its top `SUB_RISE` above the row's, so its first row
+/// levels with it; on the left when `left` (or when the right has no room), flipping when that side has none.
+pub fn beside_row(row: Bounds<Pixels>, left: bool) -> Anchored {
+    let span = Bounds::new(point(row.left() - px(PAD), row.top() - px(SUB_RISE)), size(row.size.width + px(2. * PAD), px(0.)));
+    beside(span, SUB_GAP, left)
+}
+
+thread_local! {
+    /// Where the rows that open a submenu were last painted (`record_row`), so the submenu levels with
+    /// its row wherever the row is: no counting the rows and separators above it, and right after
+    /// the menu scrolls.
+    static SUB_ROWS: RefCell<std::collections::HashMap<&'static str, Bounds<Pixels>>> = Default::default();
+}
+/// A row's child that records where the row `key` is painted, for `painted_row` (a submenu's row).
+pub fn record_row(key: &'static str) -> impl IntoElement {
+    canvas(move |b, _, _| SUB_ROWS.with(|m| { m.borrow_mut().insert(key, b); }), |_, _, _, _| {}).absolute().inset_0()
+}
+/// Where the row `key` was last painted (`record_row`).
+pub fn painted_row(key: &'static str) -> Option<Bounds<Pixels>> { SUB_ROWS.with(|m| m.borrow().get(key).copied()) }
+
 /// `beside` for a submenu `el` drawn in its menu's `relative()` parent, the menu `menu_w` wide at the
 /// parent's left: the submenu's top `top` below the parent's, on the right unless that overflows.
 pub fn beside_in(menu_w: f32, top: f32, gap: f32, el: impl IntoElement) -> AnyElement {
@@ -111,6 +133,7 @@ pub fn set_viewport(window: &Window) {
     INSETS.with(|i| i.set((f32::from(safe.top), f32::from(safe.bottom))));
     VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height - safe.bottom)));
 }
+pub(crate) fn window_room() -> f32 { (f32::from(viewport()) - INSETS.with(|i| i.get()).0 - 2. * EDGE).max(ROW_H_MIN) }
 fn viewport() -> Pixels { px(VIEWPORT.with(|v| v.get())) }
 /// A capped menu still shows a row or two.
 const ROW_H_MIN: f32 = 64.;
@@ -210,7 +233,9 @@ impl RenderOnce for Popover {
                 .when_some(fit, |d, (h, (handle, bar))| d.max_h(px(h)).overflow_y_scroll().track_scroll(&handle).child(bar.render(&handle)))
                 .when(self.sub, |d| d.child(submenu_area()))
                 // a menu (not a submenu) painted: the submenus painted after it are its own
-                .when(menu && !self.sub, |d| d.child(canvas(|_, _, _| SUB.with(|s| s.borrow_mut().clear()), |_, _, _, _| {}).absolute().inset_0()))
+                // (a point among the rows, as the scrollbar's: a child the box's size would be counted as its
+                // content, its padding again on top, and every menu that fits would scroll by that, #810)
+                .when(menu && !self.sub, |d| d.child(canvas(|_, _, _| SUB.with(|s| s.borrow_mut().clear()), |_, _, _, _| {}).absolute().top(relative(0.5)).left(relative(0.5)).size_0()))
         });
         let sub = self.sub;
         let d = match (keys, rows.clone()) {
@@ -352,11 +377,13 @@ fn menu_key(ev: &KeyDownEvent, rows: &Shared, handle: &FocusHandle, sub: bool, c
         "tab" => {}
         _ => {
             let Some(ch) = ev.keystroke.key_char.as_deref().filter(|c| c.chars().count() == 1 && !c.trim().is_empty()) else { return };
+            // the executor's clock: a test's simulated time, the wall's in the app
+            let now = cx.background_executor().now();
             let typed = TYPED.with(|t| {
                 let mut t = t.borrow_mut();
-                if t.1.is_none_or(|at| at.elapsed().as_millis() > TYPEAHEAD_MS) { t.0.clear(); }
+                if t.1.is_none_or(|at| now.duration_since(at).as_millis() > TYPEAHEAD_MS) { t.0.clear(); }
                 t.0.push_str(ch);
-                t.1 = Some(web_time::Instant::now());
+                t.1 = Some(now);
                 t.0.clone()
             });
             let labels: Vec<Option<&str>> = labels.iter().zip(&on).map(|(l, ok)| l.as_deref().filter(|_| *ok)).collect();
@@ -575,8 +602,11 @@ fn end_grace(run: bool, window: &mut Window, cx: &mut App) {
 
 /// Marks where the open submenu is, for its row's way (`Popover::submenu` adds it).
 pub fn submenu_area() -> impl IntoElement {
-    // a few at most: under a popover that isn't a menu nothing clears them
-    canvas(|b, _, _| SUB.with(|s| { let mut s = s.borrow_mut(); if s.len() >= 4 { s.remove(0); } s.push(b) }), |_, _, _, _| {}).absolute().inset_0()
+    // a few at most: under a popover that isn't a menu nothing clears them. It spans the rows, not the
+    // padding round them (a child the box's height would be counted as its content, the padding again
+    // on top, and a submenu that fits would scroll, #810): the box is `PAD` more above and below.
+    let mark = |b: Bounds<Pixels>| Bounds::new(point(b.origin.x, b.origin.y - px(PAD)), size(b.size.width, b.size.height + px(2. * PAD)));
+    canvas(move |b, _, _| SUB.with(|s| { let mut s = s.borrow_mut(); if s.len() >= 4 { s.remove(0); } s.push(mark(b)) }), |_, _, _, _| {}).absolute().top(px(PAD)).bottom(px(PAD)).left_0().right_0()
 }
 
 /// The open submenu `row` opens: the one beside it, nearest across (a submenu holding the row is
@@ -595,7 +625,8 @@ fn watch_grace(row: Bounds<Pixels>, window: &mut Window) {
         // back on the row, or there: no way to go
         if row.contains(&p) || sub.is_some_and(|s| s.contains(&p)) { end_grace(false, window, cx); return }
         let Some(sub) = sub else { return };
-        let now = web_time::Instant::now();
+        // the executor's clock, as the way's timer: a slow machine's test isn't a slow pointer
+        let now = cx.background_executor().now();
         let mine = GRACE.with(|g| g.borrow().as_ref().map(|g| (g.row == row, g.exit, g.last)));
         match mine {
             Some((true, exit, (lp, lt))) => {
@@ -814,7 +845,7 @@ impl RenderOnce for MenuItem {
                 .when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_default())
                 .when_some(id.filter(|_| scoped), |d, id| d.child(lit_fill(id, sel, open, submenu, off, fill, g.menu_row_r, row_keys)))
                 .when(!scoped && !off, |d| d.hover(move |s| s.bg(fill)).when(sel || open, |d| d.bg(fill)))
-                .when_some(ic, |d, n| d.child(if editor_icon { crate::editor_ui::icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
+                .when_some(ic, |d, n| d.child(if editor_icon { crate::design::base::editor_icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
                 .when_some(leading, |d, el| d.child(el))
                 .when(inset, |d| d.child(div().flex_none().w(px(16.))))
                 .when_some(lab, |d, s| {
@@ -830,8 +861,9 @@ impl RenderOnce for MenuItem {
                 .when_some(checked, |d, on| d.child(div().flex_none().w(px(16.)).flex().justify_center().when(on, |d| d.child(icon("check", 16., fg)))))
                 .when(submenu, |d| d.child(icon("chevron-right", 16., fg)))
                 .when_some(switch, |d, on| d.child(super::Switch::new(key.unwrap_or_else(|| "menu-switch".into()), on)))
-                // `data-disabled:pointer-events-none`: a sheet over it takes the pointer, so its click never fires
-                .when(off, |d| d.child(div().absolute().inset_0().occlude()))
+                // `data-disabled:pointer-events-none`: a sheet over it takes the pointer, so its click never fires;
+                // the wheel goes through to the menu, which scrolls under it as under any row (#803)
+                .when(off, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))
         })
     }
 }

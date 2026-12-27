@@ -14,24 +14,33 @@
 #![allow(dead_code)]
 
 mod base;
+pub mod tooltip;
+pub mod ui_text;
 pub mod badge;
 pub mod button;
 pub mod calendar;
 pub mod card;
 pub mod control;
+#[cfg(test)]
+mod contract;
 pub mod dialog;
 pub mod field;
 pub mod focus;
+pub mod input;
+pub mod kit;
+pub mod layer;
 pub mod menu;
 pub mod motion;
+pub mod rows;
 pub mod scroll;
+pub mod select;
 pub mod status;
 pub mod toast;
 pub mod toolbar;
 
 // The library's surface, whether or not every piece has a caller yet.
 #[allow(unused_imports)]
-pub use base::icon;
+pub use base::{editor_icon, icon, shell_icon};
 #[allow(unused_imports)]
 pub use badge::{Badge, Kbd, KbdGroup};
 #[allow(unused_imports)]
@@ -47,12 +56,16 @@ pub use control::{Checkbox, Radio, RadioGroup, Segment, Segmented, Slider, Swatc
 pub use dialog::{Dialog, DialogFocus, scrim, set_keyboard};
 #[allow(unused_imports)]
 pub use field::{Field, FieldError, FieldGroup, FieldSize, Label, Textarea};
+pub use input::Input;
 #[allow(unused_imports)]
 pub use scroll::ScrollBar;
+pub use select::{Select, SelectEvent, SelectItem, SelectList};
 #[allow(unused_imports)]
 pub use status::{Avatar, Notice, Progress, Spinner, StatusDot};
-pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, menu_has_focus, beside_in, hang, room, sub_hover, sub_move, submenu_area};
-pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleGroup, ToggleSize, Toolbar};
+pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, beside_row, record_row, painted_row, menu_has_focus, beside_in, hang, room, sub_hover, sub_move, submenu_area};
+pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleGroup, Toolbar};
+#[cfg(not(target_family = "wasm"))]
+pub use toolbar::ToggleSize;
 
 /// The pointer over a control (docs/design/DESIGN_SYSTEM.md「指针」): a button, a select's trigger, a
 /// switch, a checkbox, a tab, a swatch, a card takes the pointing hand (maintainer 2026-12-05, after
@@ -68,31 +81,7 @@ impl<T: gpui::Styled> Pointer for T {}
 use crate::theme::{dark, rgbaf};
 use gpui::{BoxShadow, Bounds, Corners, Hsla, Pixels, Window, point, px, rgb};
 
-/// The neutral ramp (Tailwind's neutral, which shadcn's Neutral theme is built from).
-pub mod neutral {
-    pub const N0: u32 = 0xffffff;
-    /// oklch(0.985 0 0)
-    pub const N50: u32 = 0xfafafa;
-    /// oklch(0.97 0 0)
-    pub const N100: u32 = 0xf5f5f5;
-    /// oklch(0.922 0 0)
-    pub const N200: u32 = 0xe5e5e5;
-    pub const N300: u32 = 0xd4d4d4;
-    /// oklch(0.708 0 0)
-    pub const N400: u32 = 0xa1a1a1;
-    /// oklch(0.556 0 0)
-    pub const N500: u32 = 0x737373;
-    /// oklch(0.439 0 0)
-    pub const N600: u32 = 0x525252;
-    /// oklch(0.371 0 0)
-    pub const N700: u32 = 0x404040;
-    /// oklch(0.269 0 0)
-    pub const N800: u32 = 0x262626;
-    /// oklch(0.205 0 0)
-    pub const N900: u32 = 0x171717;
-    /// oklch(0.145 0 0)
-    pub const N950: u32 = 0x0a0a0a;
-}
+pub use crate::theme::neutral;
 
 fn hex(v: u32) -> Hsla { rgb(v).into() }
 /// `light` in the light look, `dark` in the dark one.
@@ -124,6 +113,8 @@ pub mod color {
     pub fn muted() -> Hsla { pick(N100, N800) }
     /// Captions, icons, row numbers.
     pub fn muted_foreground() -> Hsla { pick(N500, N400) }
+    /// Selected text in a field: Quiet's blue at 24%, as in the document (`Theme::selection`).
+    pub fn selection() -> Hsla { crate::theme::Theme::selection() }
     /// Placeholders: shadcn's `muted-foreground`.
     pub fn placeholder() -> Hsla { muted_foreground() }
     /// Under the pointer; a ghost button that is on.
@@ -330,7 +321,7 @@ pub fn window_radius(window: &Window) -> f32 {
             }
         };
         // macOS 26 on: the system's glass is there (`NSGlassEffectView`, new in 26)
-        return read().unwrap_or_else(|| if crate::native_header::supported() { 16. } else { 10. });
+        return read().unwrap_or_else(|| if crate::platform::glass() { 16. } else { 10. });
     }
     #[cfg(target_os = "windows")]
     {
@@ -368,6 +359,8 @@ pub mod menu_w {
 pub mod radius {
     /// Badges and switches (`rounded-4xl` / `rounded-full`).
     pub const PILL: f32 = 999.;
+    /// A sidebar row, and what is dragged as one (a block picked up in a note).
+    pub const ROW: f32 = 9.;
 }
 
 /// Type sizes (Tailwind's text-sm / text-xs).
@@ -507,7 +500,7 @@ pub const T: Geo = Geo {
 /// foot: the header's margin round its buttons, so the surface lines up with them. At the top it
 /// starts at the header's foot (that margin is already above it). The 数据库's sheet and the board's
 /// floating controls (menu, tool bar, styles panel, zoom, help) both keep to it.
-pub const PAGE_INSET: f32 = (crate::app::HEADER_H - crate::app::HEADER_ACTIONS_H) / 2.;
+pub const PAGE_INSET: f32 = (crate::design::HEADER_H - crate::design::HEADER_ACTIONS_H) / 2.;
 
 /// The geometry (a function, so a later density or step-up can choose): `T` on touch.
 pub fn geo() -> &'static Geo { if touch() { &T } else { &G } }
@@ -585,3 +578,18 @@ pub mod shadow {
         vec![ring(rgbaf(0, 0, 0, 0.08), 0.5), s(rgbaf(0, 0, 0, 0.18), 24., 48., -12.), s(rgbaf(0, 0, 0, 0.06), 4., 12., -4.)]
     }
 }
+
+// ---- the window header (app.rs draws it; the features line up with it)
+
+/// Header and action group share an 8px top/right inset.
+pub const HEADER_H: f32 = 48.;
+/// The narrowest the main pane (document, folder page, settings) gets and the
+/// window's minimum width: a narrower window hides the sidebar.
+pub const DOC_MIN_W: f32 = 480.;
+/// 44pt on touch (the HIG's smallest target).
+pub(crate) const HEADER_ACTIONS_H: f32 = if touch() { 44. } else { 32. };
+/// The header's left inset beside the sidebar: where the breadcrumbs start, and the board's chrome under them (#526).
+pub(crate) const HEADER_INSET_L: f32 = 18.;
+/// Between the icon buttons of a header row: a folder page's (搜索 … "+") and the sidebar's
+/// (添加文件夹, the toggle). 2, the folder header's spacing since #421.
+pub(crate) const HEADER_ACTIONS_GAP: f32 = 2.;

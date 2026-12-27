@@ -85,9 +85,30 @@ export default {
       // only the date, as a same-day report's time would say when the app was used.
       : (r) => upsert.bind(r.day, body.id, body.version, body.os, body.arch, r.opens, at.slice(0, 10));
     if (rows.length) await env.DB.batch(rows.map(bind));
+    // `quiet` learns the newest release from its reply (crates/cli/src/usage.rs: a line on stderr
+    // when it is newer), so the command line asks nothing more of the network than it already does.
+    if (kind === 'cli') {
+      const latest = await latestFor(body.os, body.arch);
+      if (latest) return Response.json({ latest });
+    }
     return new Response(null, { status: 204 });
   },
 };
+
+// The release a computer would update to: its platform's update manifest (src/update.rs, BASE),
+// as Cloudflare's cache keeps it for an hour. None for a platform without packages.
+const UPDATE_PLATFORMS = { 'macos/aarch64': 'macos-arm64', 'macos/x86_64': 'macos-x86_64', 'windows/x86_64': 'windows-x64', 'linux/x86_64': 'linux-x86_64' };
+export function updatePlatform(os, arch) { return UPDATE_PLATFORMS[`${os}/${arch}`] ?? null; }
+async function latestFor(os, arch) {
+  const platform = updatePlatform(os, arch);
+  if (!platform) return null;
+  try {
+    const r = await fetch(`https://download.quiet.md/latest/update-${platform}.json`, { cf: { cacheTtl: 3600, cacheEverything: true } });
+    if (!r.ok) return null;
+    const v = (await r.json())?.version;
+    return typeof v === 'string' && /^\d+(\.\d+){1,3}(-[\w.]+)?$/.test(v) ? v : null;
+  } catch { return null; }
+}
 
 const CLI_OS = new Set(['macos', 'windows', 'linux', 'freebsd']);
 

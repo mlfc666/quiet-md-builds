@@ -307,5 +307,14 @@ fn the_account_is_looked_at_once_at_a_time_offline() {
 fn tests_keep_off_the_keychain() {
     let home = Home::new();
     assert!(!home.keychain(), "a test's cloud home keeps its token in a file");
-    assert_ne!(home.data, fdl_core::store::local_data_dir(), "nor is it this computer's");
+    assert_ne!(home.data, fdl_core::app_dirs::local_data_dir(), "nor is it this computer's");
+}
+
+#[test]
+fn overdue_scan_waits_while_blocked_or_paused() {
+    for (paused, blocked, due) in [(false, true, false), (true, false, true), (true, true, true)] {
+        assert_eq!(sync_wait(paused, blocked, due, Duration::ZERO), FULL_SCAN);
+    }
+    assert_eq!(sync_wait(false, true, true, Duration::ZERO), Duration::ZERO);
+    assert_eq!(sync_wait(false, false, false, QUIET), QUIET);
 }

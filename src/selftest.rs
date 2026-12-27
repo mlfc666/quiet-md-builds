@@ -13,15 +13,14 @@
 //! time; a failed scenario adds a PNG of the window beside it. Exit code 0
 //! means everything passed.
 
-use crate::app::{View, Workspace};
+use crate::app::Workspace; use crate::shell::View;
 use gpui::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 use web_time::Instant;
 
-const PHASE_ENV: &str = "QUIET_MD_SELF_TEST";
+use crate::devtools::SELFTEST_PHASE_ENV as PHASE_ENV;
 const DIR_ENV: &str = "QUIET_MD_SELF_TEST_DIR";
 /// Seconds one launch may take before it counts as hung (default 180).
 const TIMEOUT_ENV: &str = "QUIET_MD_SELF_TEST_TIMEOUT";
@@ -32,11 +31,8 @@ const BODY: &str = "Quick brown fox 敏捷的狐狸 selftestneedle";
 /// What 复制为 Markdown makes of that document.
 const MARKDOWN: &str = "# Self-test 自检\n\nQuick brown fox 敏捷的狐狸 selftestneedle\n";
 
-/// This run's launch (1 or 2), when it is one.
-fn phase() -> Option<u8> {
-    static PHASE: OnceLock<Option<u8>> = OnceLock::new();
-    *PHASE.get_or_init(|| std::env::var(PHASE_ENV).ok().and_then(|p| p.parse().ok()).filter(|p| (1..=2).contains(p)))
-}
+/// This run's launch (1 or 2), when it is one (read where scripts are told apart: `devtools`).
+fn phase() -> Option<u8> { crate::devtools::selftest_phase() }
 
 /// A self-test launch: like a scripted run, other apps, dialogs, the
 /// global shortcut and the real updater stay out of it.
@@ -150,8 +146,10 @@ pub fn start(window: &mut Window, cx: &mut App) {
     let Some(dir) = std::env::var_os(DIR_ENV).map(PathBuf::from) else { return };
     if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) { return }
     let any = window.window_handle();
-    let Some(ws) = any.downcast::<Workspace>() else { return };
     cx.spawn(async move |cx| {
+        // Called while the window is built, before its Workspace is (GPUI Kit's Root over it, 5d2195b7):
+        // asked for here, once the window is open, or the run never started and launch 1 hung.
+        let Some(ws) = cx.update(|cx| crate::app::Win::of(any, cx)) else { return };
         let mut run = Run { cx: cx.clone(), any, ws, file: dir.join(format!("phase-{phase}.json")), dir, report: PhaseReport::default(), carry: Carry::default() };
         if phase == 1 { run.phase1().await } else { run.phase2().await }
         run.report.done = true;
@@ -165,7 +163,7 @@ type Step = Result<(), String>;
 struct Run {
     cx: AsyncApp,
     any: AnyWindowHandle,
-    ws: WindowHandle<Workspace>,
+    ws: crate::app::Win,
     dir: PathBuf,
     file: PathBuf,
     report: PhaseReport,
@@ -195,6 +193,7 @@ impl Run {
         scenario!(self, "search", self.search());
         scenario!(self, "import-markdown-and-folder", self.import());
         scenario!(self, "trash-and-restore", self.trash_restore());
+        scenario!(self, "folder-card-hover", self.folder_hover());
         scenario!(self, "delete-open-folder", self.delete_open_folder());
         scenario!(self, "board-opens", self.board());
         scenario!(self, "update-check-and-signature", self.update());
@@ -224,7 +223,7 @@ impl Run {
             self.draw();
             if Instant::now() > end {
                 // What the window said went wrong, if it did.
-                let said = self.ws(|w, _, _| match &w.status { crate::app::SaveStatus::Failed(m) => format!(" ({m})"), _ => String::new() }).unwrap_or_default();
+                let said = self.ws(|w, _, _| match &w.status { crate::shell::SaveStatus::Failed(m) => format!(" ({m})"), _ => String::new() }).unwrap_or_default();
                 return Err(format!("timed out after {secs}s waiting for {what}{said}"))
             }
             self.cx.background_executor().timer(Duration::from_millis(20)).await;
@@ -335,7 +334,7 @@ impl Run {
         for q in ["selftestneedle", "敏捷的狐狸"] {
             self.ws(move |w, window, cx| { w.open_search(window, cx); w.search.update(cx, |s, cx| s.set_text(q, cx)); })?;
             let d = doc.clone();
-            self.until(&format!("a hit for {q}"), 5, move |w, _, cx| w.search_results(cx).iter().any(|e| e.id == d)).await?;
+            self.until(&format!("a hit for {q}"), 5, move |w, _, cx| w.search_dlg.read(cx).search_results(cx).iter().any(|e| e.id == d)).await?;
             self.ws(|w, window, cx| w.close_search(window, cx))?;
         }
         Ok(())
@@ -389,6 +388,38 @@ impl Run {
         self.until("the restored document", 10, move |w, _, _| w.entries.iter().any(|e| e.id == i) && !w.trash.iter().any(|t| t.id == i)).await?;
         let back = self.file_of(&id)?;
         if !std::fs::read_to_string(&back).is_ok_and(|s| s.contains("importedfilemarker")) { return Err(format!("{} not restored", back.display())) }
+        Ok(())
+    }
+
+    /// A folder card under the pointer rises on its springs at the default 设置 › 动效 (克制):
+    /// caught on its way up, then at the top, never put there at once (0.2.14 did, 83553f55).
+    /// The frames are drawn here, ~120 a second, as the display link would.
+    async fn folder_hover(&mut self) -> Step {
+        if crate::reduce_motion::on() { return Ok(()) }
+        let p = self.carry.folder.clone();
+        let sub = self.ws(move |w, _, _| w.entries.iter().find(|e| e.meta.folder.as_deref() == Some("子目录 Sub") && e.meta.parent.as_deref() == Some(&p)).map(|e| e.id.clone()))?.ok_or("no 子目录 Sub")?;
+        let p = self.carry.folder.clone();
+        self.ws(move |w, window, cx| { w.folder_page.update(cx, |f, _| f.grid = true); w.open_folder(&p, window, cx) })?;
+        let s = sub.clone();
+        self.until("the sub-folder's card", 10, move |w, _, cx| w.view == View::Folder && w.folder_page.read(cx).folders.bounds.borrow().contains_key(&s)).await?;
+        self.settle().await?;
+        let s = sub.clone();
+        let at = self.ws(move |w, _, cx| w.folder_page.read(cx).folders.bounds.borrow().get(&s).map(|b| b.center()))?.ok_or("no card")?;
+        let pointer = |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() });
+        self.any.update(&mut self.cx, |_, window, cx| { window.dispatch_event(pointer(at), cx); }).map_err(|e| e.to_string())?;
+        let mut rise = vec![];
+        let end = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < end {
+            self.any.update(&mut self.cx, |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); }).map_err(|e| e.to_string())?;
+            let s = sub.clone();
+            rise.push(self.ws(move |w, _, cx| w.folder_page.read(cx).folders.fx.get(&s).map_or(0., |f| f.open.p))?);
+            self.cx.background_executor().timer(Duration::from_millis(8)).await;
+        }
+        self.any.update(&mut self.cx, |_, window, cx| { window.dispatch_event(pointer(point(px(2.), px(2.))), cx); }).map_err(|e| e.to_string())?;
+        self.settle().await?;
+        let shown = || rise.iter().map(|p| format!("{p:.2}")).collect::<Vec<_>>().join(" ");
+        if !rise.iter().any(|p| *p > 0.05 && *p < 0.95) { return Err(format!("the papers never rose on their way: {}", shown())) }
+        if !rise.last().is_some_and(|p| *p > 0.9) { return Err(format!("the papers never reached the top: {}", shown())) }
         Ok(())
     }
 

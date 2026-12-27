@@ -369,7 +369,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
                 // from where it was let go to its place (a left in the list's own coordinates)
                 let at = shown.iter().position(|f| *f == field).map(|d| if to > d { to - 1 } else { to }).unwrap_or(0);
                 let ghost = x - f32::from(v.body.get().origin.x) - off + if at >= view.opts.frozen { v.scroll.x } else { 0. };
-                v.slide.borrow_mut().cols.insert(field, crate::sidebar_drag::Spring::new([ghost]));
+                v.slide.borrow_mut().cols.insert(field, crate::design::motion::Spring::new([ghost]));
                 let all: Vec<FieldId> = t.ordered_fields(view).iter().map(|f| f.id).collect();
                 // before which field (of all, hidden ones too) the dragged one lands
                 let before = shown.get(to).copied();
@@ -396,7 +396,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
                 let mut placed: Vec<(usize, RecId)> = ids.iter().filter_map(|r| v.order.get(r).map(|p| (*p, *r))).collect();
                 placed.sort();
                 let mut y = first;
-                for (p, r) in placed { fx.rows.insert(r, crate::sidebar_drag::Spring::new([y])); y += v.row_of.get(p).copied().filter(|r| *r != usize::MAX).map_or(0., |ri| v.row_h_at(ri)); }
+                for (p, r) in placed { fx.rows.insert(r, crate::design::motion::Spring::new([y])); y += v.row_of.get(p).copied().filter(|r| *r != usize::MAX).map_or(0., |ri| v.row_h_at(ri)); }
             }
             let target = {
                 let st = v.state.read(cx);
@@ -433,7 +433,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     };
     // columns making room slide on springs (the rows'), each cell of theirs `col_dx` off its place
     let mut fx = v.slide.borrow_mut();
-    let now = web_time::Instant::now();
+    let now = crate::design::motion::now();
     let dt = fx.last.replace(now).map_or(1. / 120., |l| now.duration_since(l).as_secs_f32().min(0.032));
     let mut sliding = false;
     let mut col_dx = vec![0f32; cols.ids.len()];
@@ -442,7 +442,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         let target = cols.x[c];
         let s = match fx.cols.get_mut(fid) {
             Some(s) => s,
-            None if dragged_col.is_some() => fx.cols.entry(*fid).or_insert(crate::sidebar_drag::Spring::new([was_x.get(fid).copied().unwrap_or(target)])),
+            None if dragged_col.is_some() => fx.cols.entry(*fid).or_insert(crate::design::motion::Spring::new([was_x.get(fid).copied().unwrap_or(target)])),
             None => continue,
         };
         s.target = [target];
@@ -631,7 +631,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     match &lift {
         Some((_, _, to, _, lifted_tops, rest_tops)) => {
             let y = rest_tops[(*to).min(rest_tops.len() - 1)];
-            let gap = fx.gap.get_or_insert_with(|| crate::sidebar_drag::Spring::new([y]));
+            let gap = fx.gap.get_or_insert_with(|| crate::design::motion::Spring::new([y]));
             gap.target = [y];
             sliding |= gap.step(dt);
             let gap_top = gap.p[0] - sy;
@@ -658,7 +658,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 let s = match fx.rows.get_mut(&rid) {
                     Some(s) => s,
                     // in sight before or after: on a spring from where it was; else straight to its place
-                    None if near(target) || near(v.tops[ri]) => fx.rows.entry(rid).or_insert(crate::sidebar_drag::Spring::new([if near(v.tops[ri]) { v.tops[ri] } else { target }])),
+                    None if near(target) || near(v.tops[ri]) => fx.rows.entry(rid).or_insert(crate::design::motion::Spring::new([if near(v.tops[ri]) { v.tops[ri] } else { target }])),
                     None => continue,
                 };
                 s.target = [target];
@@ -682,6 +682,11 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 let pos = rec_pos(*i).unwrap_or(0);
                 let number = place.unwrap_or(pos) + 1;
                 let checked = v.rows_sel.contains(&rid);
+                let y = v.body.get().top() + px(top);
+                let tip_lines = crate::ui::tip_lines_in(y.max(window.viewport_size().height - y - px(row_h)));
+                let tall = row_h > one_line_h();
+                // A taller row shows whole lines only, never part of the next.
+                let text_h = px(((row_h - 20.) / 20.).floor() * 20.);
                 let tint = query::row_color(base, t, r, view, today);
                 let dragging = matches!(&v.drag, Some(Drag::RowMove { ids, moved: true, .. }) if ids.contains(&rid));
                 let gutter = div().id(("tb-gutter", rid as usize)).relative().flex_none().w(px(GUTTER_W)).h_full().flex().items_center().justify_center()
@@ -710,7 +715,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     // 展开: the record, in 记录详情 (as Supabase's row ⤢; 飞书 hangs a 查看 on the title cell, over its text)
                     .child(div().absolute().left(px(EXPAND_X)).right_0().top_0().bottom_0().flex().items_center().justify_center().invisible().group_hover("tb-row", |s| s.visible())
                         .child({ use crate::ui::TipExt; div().id(("tb-open", rid as usize)).size(px(EXPAND_W)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center().cursor_control()
-                            .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("expand", 13., Theme::icon())).tip(&crate::settings::label("查看详情"), None) }
+                            .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("expand", 13., Theme::icon())).tip(&crate::l10n::label("查看详情"), None) }
                             // a toggle: this record's panel open, the same press shuts it
                             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| { cx.stop_propagation(); v.commit_edit(true, window, cx); if v.expanded == Some(rid) { record::close(v, window, cx) } else { record::open(v, rid, window, cx) } }))));
                 let cell = |ci: usize| {
@@ -723,10 +728,13 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     // a link's cell: ⌘-click opens it (in the browser 设置 picks), as a link in a page does
                     let link = match r.get(f.id) { Value::Text(s) if matches!(f.ty, FieldType::Url | FieldType::Email) && !s.trim().is_empty() => Some(href(f.ty, s.trim())), _ => None };
                     // text is edited in the cell grown to fit it (`edit_overlay`), the cell left blank under it
-                    // 自动换行 off: one line in any row, the whole text shown on hover when the ellipsis cut it
-                    let wrap = row_h > one_line_h() && !view.opts.nowrap.contains(&f.id);
-                    let cut = (!editing && !wrap && matches!(r.get(f.id), Value::Text(_) | Value::Date(_) | Value::List(_) | Value::Error(_))).then(|| Rc::new(std::cell::Cell::new(false)));
+                    let wrap = tall && !view.opts.nowrap.contains(&f.id);
+                    let cut = (v.editing.is_none() && link.is_none() && f.ty != FieldType::Note && matches!(r.get(f.id), Value::Text(_) | Value::Date(_) | Value::List(_) | Value::Error(_))).then(|| Rc::new(Cell::new(false)));
                     let content: AnyElement = if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, wrap, cut.clone(), cx) };
+                    let content = div().w_full().when(tall, |d| d.max_h(text_h).overflow_hidden()).child(content)
+                        .when_some(cut.clone().filter(|_| wrap), |d, cut| d.on_children_prepainted(move |children, _, _| {
+                            if children.first().is_some_and(|child| child.size.height > text_h) { cut.set(true); }
+                        }));
                     div().id(("tb-cell", (rid as usize) << 12 | (f.id as usize & 0xfff))).relative().flex_none().w(px(cols.w[ci])).h_full().flex().items_start().px(px(cell_pad_x())).overflow_hidden()
                         .border_b_1().border_r_1().border_color(line())
                         .when(v.col_sel.contains(&f.id), |d| d.bg(sel_bg()))
@@ -734,13 +742,14 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                         // a range is filled but for its active cell, which keeps its ring (`cursor_ring`), as 飞书's
                         .when(in_sel && multi && sel_anchor != Some(id), |d| d.bg(range_bg()))
                         .when(editing, |d| d.bg(Theme::bg_body()))
-                        .child(div().w_full().h(px(row_h.min(one_line_h()) - 1.)).flex().items_center().when(row_h > one_line_h(), |d| d.h_full().items_start().py(px(10.)))
-                            // a taller row shows whole lines only, the rest cut at a line's end (not halfway through the next)
-                            .child(div().w_full().when(row_h > one_line_h(), |d| d.max_h(px(((row_h - 20.) / 20.).floor() * 20.)).overflow_hidden()).child(content)))
-                        .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::settings::text("⌘ + 点击")))) })
-                        .when_some(cut.filter(|_| link.is_none()), |d, cut| crate::ui::tip_cut_text(d, match r.get(f.id) { Value::Text(s) | Value::Error(s) => s.clone(), v => field::display_in(base, f, v) }.into(), move || cut.get()))
+                        .child(div().w_full().h(px(row_h.min(one_line_h()) - 1.)).flex().items_center().when(tall, |d| d.h_full().items_start().py(px(10.))).child(content))
+                        .when(v.editing.is_none() && link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::l10n::text("⌘ + 点击")))) })
+                        .when_some(cut, |d, cut| {
+                            let text = match r.get(f.id) { Value::Text(s) | Value::Error(s) => s.clone(), v => field::display_in(base, f, v) };
+                            crate::ui::tip_cut_text_lines(d, text.into(), tip_lines, move || cut.get())
+                        })
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
-                            if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::editor::follow_link(cx, url) { cx.emit(super::TableEvent::Toast(crate::editor::link_not_opened())); } return; }
+                            if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::urls::follow(cx, url) { cx.emit(super::TableEvent::Toast(crate::urls::not_opened())); } return; }
                             if v.editing == Some(id) { return; }
                             v.commit_edit(true, window, cx);
                             window.focus(&v.focus, cx);
@@ -828,7 +837,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         .child(div().relative().flex_1().min_h_0().flex().flex_col().when(inline, |d| d.rounded(px(frame_r())).bg(Theme::bg_body()).shadow(crate::design::shadow::frame()))
           .child(div().relative().flex_1().min_h_0().flex().flex_col().mr(px(lx)).mb(px(ly)).when(lx + ly > 0., |d| d.overflow_hidden())
             .child(header)
-            .child(body.when(empty, |d| d.child(div().absolute().left_0().right_0().top(px(48.)).flex().justify_center().text_color(Theme::text_placeholder()).child(crate::settings::label("没有符合筛选条件的记录")))))
+            .child(body.when(empty, |d| d.child(div().absolute().left_0().right_0().top(px(48.)).flex().justify_center().text_color(Theme::text_placeholder()).child(crate::l10n::label("没有符合筛选条件的记录")))))
             // the frame only while the grid has the keys (or a cell, menu or list of its own is open):
             // with the record panel, a note or another pane in front, no cell is about to take them
             .children(cursor_ring(v, &cols).filter(|_| v.focus.is_focused(window) || v.editing.is_some() || v.popup.is_some() || v.dropdown.is_some()))
@@ -920,8 +929,8 @@ fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32
     let label: AnyElement = match (&g.value, f) {
         (Value::Select(ids), Some(f)) if !ids.is_empty() => div().flex().items_center().gap(px(4.))
             .children(ids.iter().filter_map(|id| f.option(*id)).map(|o| if f.ty == FieldType::Person { person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() })).into_any_element(),
-        _ if g.label.is_empty() => div().text_color(Theme::text_placeholder()).child(crate::settings::label("空")).into_any_element(),
-        _ => div().text_color(Theme::text()).child(ui_text(g.label.clone())).into_any_element(),
+        _ if g.label.is_empty() => div().text_color(Theme::text_placeholder()).child(crate::l10n::label("空")).into_any_element(),
+        _ => div().text_color(Theme::text()).child(ui_text(cell::one_line(&g.label))).into_any_element(),
     };
     let group = g.clone();
     let _ = v;
@@ -997,7 +1006,7 @@ fn fill_handle(v: &TableView, cols: &Cols, fields: &[&Field], cx: &Context<Table
         use crate::ui::TipExt;
         div().id("tb-fill-opts").absolute().left(px(x + 6.)).top(px(y + 4.)).size(px(22.)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center()
             .bg(Theme::bg_body()).shadow(crate::design::shadow::popover()).cursor_control().hover(|s| s.bg(Theme::fill_hover()))
-            .child(icon("copy", 13., Theme::icon())).tip(&crate::settings::label("填充选项"), None)
+            .child(icon("copy", 13., Theme::icon())).tip(&crate::l10n::label("填充选项"), None)
             .child(v.anchor("tb-fill-opts"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|v, _, _, cx| v.hang_popup("tb-fill-opts", crate::design::Align::Start, |v, pos| v.open_popup(pos, Popup::Fill, cx))))
@@ -1204,4 +1213,106 @@ fn col_edge(v: &TableView, cols: &Cols) -> Option<AnyElement> {
     if scrolled && edge < cols.frozen_w { return None }
     let end = header_h() + v.tops.last().copied().unwrap_or(0.) - v.scroll.y;
     Some(div().absolute().top_0().h(px(end.max(header_h()))).left(px(edge - 1.)).w(px(RING_W)).bg(ring()).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Base, BaseState, CellId, Doc, RowHeight, TableRef, TableView, Value};
+    use crate::design::tooltip::{TIP_AT, TIP_LINE};
+    use gpui::{AppContext, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
+    use std::{path::PathBuf, time::Duration};
+
+    fn grid(cx: &mut TestAppContext, height: RowHeight, text: &str) -> (Entity<TableView>, VisualTestContext, CellId) {
+        cx.update(crate::input::bind_keys);
+        let mut base = Base::blank(0);
+        let t = &mut base.tables[0];
+        t.views[0].opts.row_height = height;
+        let cell = (t.records[0].id, t.fields[0].id);
+        t.records[0].set(cell.1, Value::Text(text.into()));
+        let (view, cx) = crate::design::kit::test_window(cx, move |window, cx| {
+            let state = cx.new(|_| BaseState { doc: Doc::new(base), path: PathBuf::new(), error: None, stamp: None, save: None, read_only: false, folder: None });
+            cx.new(|cx| TableView::new(state, &TableRef::new(""), true, true, window, cx))
+        });
+        cx.run_until_parked();
+        (view, cx, cell)
+    }
+
+    fn edit(view: &Entity<TableView>, cx: &mut VisualTestContext, cell: CellId) {
+        cx.update(|window, cx| view.update(cx, |v, cx| v.begin_edit(cell, None, window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn arrows_move_in_the_cell_and_enter_still_commits(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, "甲乙\n丙丁");
+        edit(&view, &mut cx, cell);
+        for (key, offset) in [("up", "甲乙".len()), ("down", "甲乙\n丙丁".len())] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(view.read_with(&cx, |v, cx| v.input.read(cx).caret()), offset);
+        }
+        cx.simulate_keystrokes("shift-enter x enter");
+        cx.run_until_parked();
+        view.read_with(&cx, |v, cx| {
+            assert!(v.editing.is_none());
+            assert_eq!(v.state.read(cx).doc.base.tables[0].records[0].get(cell.1), &Value::Text("甲乙\n丙丁\nx".into()));
+        });
+    }
+
+    #[gpui::test]
+    fn arrows_follow_soft_wraps(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, &"word ".repeat(30));
+        edit(&view, &mut cx, cell);
+        cx.simulate_keystrokes("home down");
+        cx.run_until_parked();
+        view.read_with(&cx, |v, cx| {
+            let t = v.input.read(cx);
+            assert!((1..t.text.len()).contains(&t.caret()));
+        });
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |v, cx| v.input.read(cx).caret()), 0);
+    }
+
+    fn hover(cx: &mut VisualTestContext, pos: Point<Pixels>) -> Option<Pixels> {
+        cx.simulate_mouse_move(pos, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        TIP_AT.set(None);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        TIP_AT.get().map(|b| b.size.height)
+    }
+
+    #[gpui::test]
+    fn a_multiline_value_that_fits_on_one_line_needs_no_tooltip(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, "a\r\nb");
+        let (p, _, _) = view.read_with(&cx, |v, cx| v.cell_origin(cell, cx).unwrap());
+        assert_eq!(hover(&mut cx, p + point(px(10.), px(10.))), None);
+    }
+
+    #[gpui::test]
+    fn clipped_text_shows_on_hover_except_while_editing_another_cell(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, "First line of the preview\r\nSecond line of the preview");
+        let (p, w, _) = view.read_with(&cx, |v, cx| v.cell_origin(cell, cx).unwrap());
+        let pos = p + point(px(10.), px(10.));
+        let height = px(2. * crate::design::geo().tip_py + 2. * TIP_LINE);
+        assert_eq!(hover(&mut cx, pos), Some(height));
+        cx.simulate_click(pos + point(px(w), px(0.)), Modifiers::default());
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |v, _| v.editing.is_some()));
+        assert_eq!(hover(&mut cx, pos), None);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(hover(&mut cx, pos + point(px(5.), px(0.))), Some(height));
+    }
+
+    #[gpui::test]
+    fn tall_row_shows_the_lines_below_the_clip(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Tall, &["a"; 14].join("\n"));
+        let (p, _, _) = view.read_with(&cx, |v, cx| v.cell_origin(cell, cx).unwrap());
+        assert_eq!(hover(&mut cx, p + point(px(10.), px(10.))), Some(px(2. * crate::design::geo().tip_py + 14. * TIP_LINE)));
+    }
 }

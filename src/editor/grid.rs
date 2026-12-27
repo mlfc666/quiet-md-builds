@@ -180,7 +180,7 @@ impl Editor {
         self.col_drag.as_ref()?;
         Some(
             deferred(div().id("col-drag-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight))
-                .with_priority(4)
+                .with_priority(crate::design::layer::LIFT)
                 .into_any_element(),
         )
     }
@@ -352,7 +352,7 @@ impl R<'_> {
                         e.add_column(gid, i + 1, window, cx);
                     }),
                 )
-                .tip_above(crate::settings::text("新增分栏"), None)
+                .tip_above(crate::l10n::text("新增分栏"), None)
                 .when(!circle_hover, |d| d.child(div().size(px(3.)).rounded_full().bg(theme::c(craft::N400))))
                 .when(circle_hover, |d| {
                     // The pin grows from its centre (scale 0 → 1, 0.15s).

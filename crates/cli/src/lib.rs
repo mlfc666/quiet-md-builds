@@ -10,6 +10,7 @@ mod boards;
 mod comments;
 mod entries;
 mod fail;
+mod feishu;
 mod help;
 mod history;
 mod js;
@@ -50,7 +51,7 @@ pub struct Args {
     read: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact", "qr", "chinese", "paths", "exit", "png"];
+const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact", "qr", "chinese", "paths", "exit", "png", "focus", "lark", "secret-stdin", "device-code", "watch", "no-sync", "delete-on-feishu", "browser", "quiet"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -347,6 +348,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("settings", _) => {
             put(&mut v, "folder", a.get("in"));
             put(&mut v, "trash_days", num("trash-days")); put(&mut v, "history_limit", num("history-limit"));
+            put(&mut v, "pictures", a.get("pictures"));
             if !a.all("set").is_empty() { v["set"] = json!(a.all("set")); }
             "settings"
         }
@@ -554,19 +556,20 @@ pub fn main(mut raw: Vec<String>) -> ! {
     // `usage::count` restarts whichever binary this is with `--cli` first.
     if raw.first().map(String::as_str) == Some("--cli") { raw.remove(0); }
     // Titles sort as the app lists them, in its interface language (拼音 in 简体中文).
-    fdl_core::natural::set_language(&library::app_language());
+    fdl_core::api::util::natural::set_language(&library::app_language());
     let json_out = wants_json(&raw);
     if raw.first().map(String::as_str) == Some("__send-usage") { std::process::exit(usage::send()); }
     if raw.first().map(String::as_str) == Some("mcp") { usage::count("mcp", true); std::process::exit(mcp::serve(raw[1..].to_vec())); }
     let name = usage::name(&raw);
     // Who writes: a script, or the CLI in whichever agent runs it (a page open in Quiet whose save
     // merges this change names it).
-    let kind = if raw.first().map(String::as_str) == Some("run") { fdl_core::provenance::ActorKind::Script } else { fdl_core::provenance::ActorKind::Cli };
-    fdl_core::provenance::set_actor(fdl_core::provenance::Actor::cli(kind));
+    let kind = if raw.first().map(String::as_str) == Some("run") { fdl_core::api::util::provenance::ActorKind::Script } else { fdl_core::api::util::provenance::ActorKind::Cli };
+    fdl_core::api::util::provenance::set_actor(fdl_core::api::util::provenance::Actor::cli(kind));
     let mut out = String::new();
     let r = execute(raw, Input(None), &mut out);
     usage::count(&name, r.is_ok());
     print!("{out}");
+    if name != "version" { usage::notice(); }
     if let Err(e) = r {
         if json_out { eprintln!("{}", e.json()); } else { eprintln!("{}", e.text()); }
         std::process::exit(e.exit());
@@ -599,8 +602,9 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
     match cmd.as_str() {
         "help" => { *out += &help::of(a.pos.first().map(String::as_str))?; return Ok(()); }
         // `guide import`: a write like the others, below.
-        "guide" | "skill" if a.pos.first().map(String::as_str) != Some("import") => { *out += GUIDE; return Ok(()); }
-        "version" => { *out += &format!("quiet {}\n", env!("CARGO_PKG_VERSION")); return Ok(()); }
+        // The version first: the guide is this `quiet`'s, whatever a skill file beside an agent says.
+        "guide" | "skill" if a.pos.first().map(String::as_str) != Some("import") => { *out += &format!("quiet {}\n\n{GUIDE}", env!("CARGO_PKG_VERSION")); return Ok(()); }
+        "version" => { *out += &format!("quiet {}\n", env!("CARGO_PKG_VERSION")); if let Some(l) = usage::version_line() { *out += &format!("{l}\n"); } return Ok(()); }
         "telemetry" => { *out += &usage::command(a.pos.first().map(String::as_str))?; return Ok(()); }
         _ if a.has("help") => { *out += &help::of(Some(&cmd))?; return Ok(()); }
         // The sidebar's list, which may be empty: no library to open first.
@@ -613,6 +617,8 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
         "render" => return render::render(a, out),
         // Cloud sync: the account and the synced folders, no library to open first.
         "sync" => return sync::sync(a, out),
+        // Feishu sync: the account, and folders whose libraries it opens itself.
+        "feishu" | "lark" => return feishu::feishu(a, out),
         // A folder's history as a Git repository: the cloud's or the local one, no library to open.
         "export" if a.get("git").is_some() => return history::export_git(a, out),
         // A synced folder's cloud history, by block (docs/design/history-and-sync.md §4).
@@ -668,7 +674,7 @@ fn run(a: &mut Args, mut input: Input, out: &mut String) -> R<()> {
     if cmd == "new" && a.has("open") && !dry && let Some(path) = v.get("path").and_then(Value::as_str) {
         let mut s = Session::open(a.get("library"))?;
         let mut how = parse(vec![path.to_string()])?;
-        how.flags.extend(a.flags.iter().filter(|f| *f == "json").cloned());
+        how.flags.extend(a.flags.iter().filter(|f| *f == "json" || *f == "focus").cloned());
         app_control::open(&mut s, &how, out)?;
     }
     Ok(())

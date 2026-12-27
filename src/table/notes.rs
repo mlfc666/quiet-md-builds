@@ -15,7 +15,7 @@ use crate::editor::view::{Editor, EditorEvent};
 use crate::shared_store::SharedStore;
 use crate::ui::ui_text;
 
-fn label(s: &str) -> String { crate::settings::label(s) }
+fn label(s: &str) -> String { crate::l10n::label(s) }
 
 /// A document of the table's library, as a 笔记 cell needs it.
 #[derive(Clone)]
@@ -37,7 +37,7 @@ pub(crate) struct Place { top: PathBuf, key: String, rel: String, table_parent: 
 /// The folder beside table `rel` its notes go in: 「书单 · 笔记」 for `书单.sqlite`; the table's own
 /// folder when it is the 正文 of one named as it is (`书单/书单.sqlite`, an older build's way).
 /// The word a notes folder's name ends with (「书单 · 笔记」, "Books · Notes").
-fn notes_word() -> &'static str { crate::settings::tr("笔记", "Notes") }
+fn notes_word() -> &'static str { crate::l10n::tr("笔记", "Notes") }
 
 fn notes_dir(rel: &str) -> String {
     let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
@@ -55,21 +55,6 @@ pub(crate) struct OpenNote {
     dirty: bool,
     save: Option<Task<()>>,
     _sub: Subscription,
-}
-
-thread_local! {
-    /// Every 记录详情's note, by id: one document with the windows showing it as a page
-    /// (`Workspace::document_peers`, `mirror_note`) and with each other (#488).
-    static OPEN: std::cell::RefCell<Vec<(String, WeakEntity<Editor>)>> = Default::default();
-}
-
-/// The 记录详情 editors showing note `id`, but `but`.
-pub(crate) fn editors(id: &str, but: Option<&Entity<Editor>>) -> Vec<Entity<Editor>> {
-    OPEN.with(|o| {
-        let mut o = o.borrow_mut();
-        o.retain(|(_, e)| e.upgrade().is_some());
-        o.iter().filter(|(i, _)| i == id).filter_map(|(_, e)| e.upgrade()).filter(|e| Some(e) != but).collect()
-    })
 }
 
 /// Records or fields about to go, whose notes are asked about first.
@@ -165,7 +150,7 @@ pub(crate) fn refresh(v: &mut TableView, cx: &mut Context<TableView>) {
     let mut index = HashMap::new();
     store.listed(|tops| {
         for e in tops.iter().filter(|r| Some(&r.0) == key.as_ref()).flat_map(|r| &r.1) {
-            if e.meta.folder.is_some() || e.meta.local() || e.meta.kind != crate::store::DocKind::Doc || e.meta.rel.is_empty() { continue; }
+            if e.meta.folder.is_some() || e.meta.local() || e.meta.kind != crate::doc_kind::DocKind::Doc || e.meta.rel.is_empty() { continue; }
             index.insert(e.meta.rel.clone(), NoteInfo { id: e.id.clone(), title: e.title.clone(), empty: e.body.trim().is_empty() });
         }
     });
@@ -292,27 +277,15 @@ fn make(v: &mut TableView, h: &Place, cell: CellId, title: &str, cx: &mut Contex
 fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut Context<TableView>) {
     if v.notes.open.as_ref().is_some_and(|o| o.cell == cell && o.id == id) { return; }
     close(v, cx);
-    let Some(store) = store(cx) else { return };
-    // Open elsewhere already (a window's page, another 记录详情): its live state, its save baseline (#488).
-    let peer = crate::app::Workspace::showing(id, cx).into_iter().map(|(_, e)| e).chain(editors(id, None)).next();
-    let doc = match store.load_for_edit(id, peer.is_some()) {
-        Ok(d) => d,
+    // Open elsewhere already (a window's page, another 记录详情, a 嵌入): its live state, its save baseline (#488).
+    let editor = match crate::editor::linked::open(id, window, cx) {
+        Ok(e) => e,
         Err(e) => { log::error!("笔记打不开 {id}: {e:#}"); return; }
     };
-    let meta = store.listed(|tops| tops.iter().flat_map(|r| &r.1).find(|e| e.id == id).map(|e| e.meta.clone()));
-    let editor = cx.new(|cx| {
-        let mut e = Editor::new(doc, meta.as_ref().map_or_else(crate::time::now, |m| m.modified), Default::default(), window, cx);
-        if let Some(m) = &meta { e.created = m.created; }
-        // the panel is narrow: no outline beside the text
-        e.cat_pinned = false;
-        e
-    });
-    if let Some(p) = peer { let core = p.read(cx).core.clone(); editor.update(cx, |e, cx| e.receive_document(&core, cx)); }
-    OPEN.with(|o| o.borrow_mut().push((id.to_string(), editor.downgrade())));
     let sub = cx.subscribe_in(&editor, window, |v, _, ev: &EditorEvent, _, cx| match ev {
         EditorEvent::Changed => changed(v, cx),
         EditorEvent::Save => save(v, cx),
-        EditorEvent::OpenDoc(id) | EditorEvent::OpenDocAt(id, _) => { save(v, cx); cx.emit(TableEvent::OpenNote(id.clone())); }
+        EditorEvent::OpenDoc(id, _) | EditorEvent::OpenDocAt(id, _, _) => { save(v, cx); cx.emit(TableEvent::OpenNote(id.clone())); }
         _ => {}
     });
     v.notes.open = Some(OpenNote { cell, id: id.to_string(), editor, dirty: false, save: None, _sub: sub });
@@ -323,10 +296,9 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
 fn changed(v: &mut TableView, cx: &mut Context<TableView>) {
     let Some(o) = v.notes.open.as_mut() else { return };
     o.dirty = true;
-    // The windows and other 记录详情 showing it follow at once.
-    let (id, core) = (o.id.clone(), o.editor.read(cx).core.clone());
-    crate::app::Workspace::mirror_note(&id, &core, cx);
-    for e in editors(&id, Some(&o.editor)) { e.update(cx, |e, cx| e.receive_document(&core, cx)); }
+    // The windows and other views showing it follow at once.
+    let (id, editor) = (o.id.clone(), o.editor.clone());
+    crate::editor::linked::mirror(&id, &editor, cx);
     o.save = Some(cx.spawn(async move |this, cx| {
         cx.background_executor().timer(Duration::from_millis(800)).await;
         let _ = this.update(cx, save);
@@ -340,30 +312,22 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
     let Some(o) = v.notes.open.as_mut().filter(|o| o.dirty) else { return };
     o.save = None;
     let (id, cell, editor) = (o.id.clone(), o.cell, o.editor.clone());
-    let Some(store) = store(cx) else { return };
     let doc = editor.read(cx).core.doc.clone();
-    match store.with(Some(&id), |s| s.save_editor(&id, &doc)) {
-        Ok(meta) => {
-            if let Some(o) = v.notes.open.as_mut() { o.dirty = false; }
-            // changed outside since it was read: the save merged the two, the editor takes the merge
-            if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { editor.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
-            editor.update(cx, |e, _| e.modified = meta.modified);
-            // the cell follows the file; the index is put right at once so the cell never reads 找不到笔记 in between
-            if let Some(h) = v.notes.place.clone() {
-                let mut index = (*v.notes.index).clone();
-                index.retain(|_, n| n.id != id);
-                index.insert(meta.rel.clone(), NoteInfo { id: id.clone(), title: doc.title.text.clone(), empty: doc.plain_text().trim().is_empty() });
-                v.notes.index = Rc::new(index);
-                if let Some(rel) = v.notes.mine.get_mut(&id) { *rel = meta.rel.clone(); }
-                let (tid, href) = (v.table, field::note_href(&h.rel, &meta.rel));
-                let stale = v.state.read(cx).doc.base.table(tid).and_then(|t| t.record(cell.0)).is_some_and(|r| matches!(r.get(cell.1), Value::Text(old) if *old != href));
-                if stale { v.edit(cx, |d| d.set_cells(tid, vec![(cell.0, cell.1, Value::Text(href))])); }
-            }
-            let saved = NoteSaved { id, title: doc.title.text.clone(), icon: doc.icon.clone(), body: doc.plain_text().into(), meta };
-            store.update_listed(&saved.id, |e| { (e.title, e.icon, e.body) = (saved.title.clone(), saved.icon.clone(), saved.body.clone()); e.meta.rel = saved.meta.rel.clone(); e.meta.modified = saved.meta.modified; });
-            cx.emit(TableEvent::NoteSaved(Box::new(saved)));
+    if let Some(saved) = crate::editor::linked::save(&id, &editor, cx) {
+        let meta = &saved.meta;
+        if let Some(o) = v.notes.open.as_mut() { o.dirty = false; }
+        // the cell follows the file; the index is put right at once so the cell never reads 找不到笔记 in between
+        if let Some(h) = v.notes.place.clone() {
+            let mut index = (*v.notes.index).clone();
+            index.retain(|_, n| n.id != id);
+            index.insert(meta.rel.clone(), NoteInfo { id: id.clone(), title: doc.title.text.clone(), empty: doc.plain_text().trim().is_empty() });
+            v.notes.index = Rc::new(index);
+            if let Some(rel) = v.notes.mine.get_mut(&id) { *rel = meta.rel.clone(); }
+            let (tid, href) = (v.table, field::note_href(&h.rel, &meta.rel));
+            let stale = v.state.read(cx).doc.base.table(tid).and_then(|t| t.record(cell.0)).is_some_and(|r| matches!(r.get(cell.1), Value::Text(old) if *old != href));
+            if stale { v.edit(cx, |d| d.set_cells(tid, vec![(cell.0, cell.1, Value::Text(href))])); }
         }
-        Err(e) => log::error!("笔记保存失败 {id}: {e:#}"),
+        cx.emit(TableEvent::NoteSaved(Box::new(saved)));
     }
     cx.notify();
 }
@@ -372,9 +336,8 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
 pub(crate) fn close(v: &mut TableView, cx: &mut Context<TableView>) {
     save(v, cx);
     if let Some(o) = v.notes.open.take() {
-        // The baseline stays while a window or another 记录详情 shows it.
-        let shown = !crate::app::Workspace::showing(&o.id, cx).is_empty() || !editors(&o.id, Some(&o.editor)).is_empty();
-        if !shown && let Some(store) = store(cx) { store.forget_loaded(&o.id); }
+        // The baseline stays while a window or another view shows it.
+        crate::editor::linked::close(&o.id, &o.editor, cx);
         cx.notify();
     }
 }
@@ -520,7 +483,7 @@ pub(crate) fn pane(v: &TableView, rec: RecId, cx: &Context<TableView>) -> Option
     let o = v.notes.open.as_ref().filter(|o| o.cell.0 == rec)?;
     let (cell, id) = (o.cell, o.id.clone());
     let table = v.state.read(cx).doc.base.table(v.table).map(|t| t.name.clone()).unwrap_or_default();
-    let title = crate::settings::display_title(&o.editor.read(cx).core.doc.title.text);
+    let title = crate::l10n::display_title(&o.editor.read(cx).core.doc.title.text);
     let seg = crate::ui::header_icon;
     use crate::ui::TipExt;
     let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., Theme::icon()));
@@ -530,14 +493,14 @@ pub(crate) fn pane(v: &TableView, rec: RecId, cx: &Context<TableView>) -> Option
             .on_click(cx.listener(|v, _, window, cx| record::close(v, window, cx))))
         .child(sep())
         .child(div().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title)));
-    let actions = div().flex_none().h(px(crate::app::HEADER_ACTIONS_H)).flex().items_center().gap(px(4.))
+    let actions = div().flex_none().h(px(crate::design::HEADER_ACTIONS_H)).flex().items_center().gap(px(4.))
         .child(seg("tb-note-point", "link").tip(&label("指向已有笔记"), None).on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| {
             let p = ev.position();
             open_pick(v, cell, point(p.x - px(280.), p.y + px(18.)), false, window, cx);
         })))
         .child(seg("tb-note-full", "expand").tip(&label("整页打开"), None).on_click(cx.listener(move |v, _, _, cx| open_full(v, id.clone(), cx))))
         .child(seg("tb-rec-close", "x").tip(&label("关闭"), None).on_click(cx.listener(|v, _, window, cx| record::close(v, window, cx))));
-    let head = div().id("tb-note-head").flex_none().h(px(crate::app::HEADER_H)).pl(px(18.)).pr(px(crate::ui::header_right_inset())).flex().items_center()
+    let head = div().id("tb-note-head").flex_none().h(px(crate::design::HEADER_H)).pl(px(18.)).pr(px(crate::ui::header_right_inset())).flex().items_center()
         .child(crumbs).child(div().flex_1().min_w(px(16.))).child(actions);
     Some(div().flex_1().min_h_0().flex().flex_col()
         .child(head)
@@ -568,14 +531,20 @@ fn owned(v: &TableView, records: &[RecId], fields: &[FieldId], cx: &App) -> Vec<
 /// Delete records. Notes of theirs that are the table's own are asked about first.
 pub(crate) fn remove_records(v: &mut TableView, ids: Vec<RecId>, window: &mut Window, cx: &mut Context<TableView>) {
     if ids.is_empty() { return; }
-    // a 文件夹表's rows are its pages: they go to the 回收站, asked first
+    // A 文件夹表's rows are pages. As in the sidebar, ask before a batch.
     if v.state.read(cx).folder.is_some() {
         let (tid, n) = (v.table, ids.len());
         let body = crate::localized_format!("{} 篇文档会移进回收站，可以在回收站里恢复。", "{} documents go to the Trash; they can be restored from there.", n);
         if v.expanded.is_some_and(|r| ids.contains(&r)) { v.expanded = None; }
         v.rows_sel.clear();
         v.sel = None;
-        return v.ask_then(crate::settings::tr("删除文档", "Delete documents"), body, cx, move |d| { d.remove_records(tid, &ids); });
+        if n == 1 {
+            v.edit(cx, |d| d.remove_records(tid, &ids));
+            v.col_sel.clear();
+            window.focus(&v.focus, cx);
+            return cx.notify()
+        }
+        return v.ask_then(crate::l10n::tr("删除文档", "Delete documents"), body, cx, move |d| { d.remove_records(tid, &ids); });
     }
     refresh(v, cx);
     let notes = owned(v, &ids, &[], cx);
@@ -716,7 +685,7 @@ pub(crate) fn ask(v: &TableView, window: &mut Window, cx: &Context<TableView>) -
         [one] => crate::localized_format!("同时把笔记「{}」移进回收站？撤销可以恢复。", "Also move the note “{}” to the Trash? Undo brings it back.", one.1),
         many => crate::localized_format!("同时把这 {} 篇笔记移进回收站？撤销可以恢复。", "Also move these {} notes to the Trash? Undo brings them back.", many.len()),
     };
-    let gap = if matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja) { "" } else { " " };
+    let gap = if matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw | crate::l10n::Lang::Ja) { "" } else { " " };
     let body = data.map_or(then.clone(), |d| format!("{d}{gap}{then}"));
     let (records, fields) = (a.records.clone(), a.fields.clone());
     let (r2, f2) = (records.clone(), fields.clone());
@@ -736,7 +705,7 @@ pub(crate) fn ask(v: &TableView, window: &mut Window, cx: &Context<TableView>) -
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .title(label(if a.fields.is_empty() { "删除记录" } else { "删除字段/列" }))
                 .description(body)
-                .footer(buttons)))).with_priority(7).into_any_element())
+                .footer(buttons)))).with_priority(crate::design::layer::PAGE_ASK).into_any_element())
 }
 
 #[cfg(test)]

@@ -53,16 +53,19 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet revert CHANGE | --batch ID       undo a change, or an agent's whole round, as a new change
   quiet trash [purge NAME…|empty] | quiet untrash NAME…   the trash
   quiet import PATH… [--in FOLDER]       files, a folder of notes, 思源笔记
-  quiet settings [--trash-days N] [--history-limit N]   a top-level folder's settings
+  quiet settings [--trash-days N] [--history-limit N] [--pictures beside|top]   a top-level folder's settings
   quiet assets [clean [NAME…]]           pictures and files no document uses
 
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
-  quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
+  quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block (keeps your keyboard; --focus to switch)
   quiet window front|fullscreen|center|size WxH|move X,Y|maximize|minimize|status   Quiet's window
   quiet render DOC[#REF] --png [--width N] [--theme dark] [--section]   draw it into a PNG, as Quiet shows it
   quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|mirror [URL]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
   quiet sync deploy|connect LINK|recover ADDR|server [official|ADDR]|pair|rotate-key|upgrade-server
                                          Quiet's cloud sync (`quiet help sync`)
+  quiet feishu login [--lark] [--app ID]|logout|whoami|spaces|tree PLACE|link FOLDER PLACE|unlink F
+  quiet feishu sync [F…|--all] [--watch]|status|pull DOC-URL [FOLDER]|open DOC
+                                         two-way sync with Feishu/Lark docs and wiki (`quiet help feishu`)
 
   quiet run [FILE|-] [-e CODE]           a JavaScript script, as one transaction
   quiet call OP [JSON]                   any operation by name (what run's lib calls)
@@ -137,7 +140,9 @@ characters unless --max-chars says otherwise (0: everything).
 Blocks with ref, kind and text, filtered: --kind text|h1…h9|heading|bullet|
 ordered|todo|code|quote|callout|table|image|board|datatable…, --grep (any
 case), --done / --undone for todos. With #REF, only that block and its children.
-A heading also carries level and seq_auto (whether it numbers itself).
+A heading also carries level and seq_auto (whether it numbers itself). Blocks
+in a table's cells follow the table, with no ref of their own: the table's ref
+and their row and column (from 1) instead.
 
   quiet blocks 发布计划 --kind todo --undone"),
     (&["links"], "quiet links DOC
@@ -480,10 +485,12 @@ skipped; or 思源笔记 (a workspace, its data folder, a notebook, a .sy.zip),
 several notebooks inside one folder, each database a 数据表 (related ones in
 one file), with a report of what changed form (siyuan in the JSON: degraded,
 block_refs, broken_refs, tables, table_losses, databases …)."),
-    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N] [--set KEY=VALUE]…
+    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N] [--pictures beside|top] [--set KEY=VALUE]…
 
 设置 › 文档库 for each top-level folder (or the one --in names): how many days
-the trash keeps things (1–30), how many versions each document keeps (1–30).
+the trash keeps things (1–30), how many versions each document keeps (1–30),
+and where new pictures go (图片存放位置): beside, in each document's own
+<name>.assets folder (the default), or top, in the folder's .assets.
 Also shows where 快速笔记 go (the app's preference; set it in the app), and
 设置 › 编辑, which --set changes (the app takes it when it next comes forward):
   backspace_to_title, cjk_spacing, markdown_shortcuts, auto_pair,
@@ -498,7 +505,8 @@ and 设置 › 网络与隐私 › 发送崩溃报告 (Send crash reports): cras
 e.g. quiet settings --set code_wrap=on --set code_indent=2"),
     (&["assets"], "quiet assets | quiet assets clean [NAME…]
 
-清理未使用的图片和附件: the files in .assets no document uses, with sizes;
+清理未使用的图片和附件: the files in .assets and in the documents' own
+<name>.assets folders that no document uses, with sizes;
 clean moves them (or the ones named) out, as the app does."),
     (&["info"], "quiet info ITEM
 
@@ -675,7 +683,7 @@ quiet sync connect LINK | connect ADDR KEY | connect - | recover ADDR [--wrangle
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
 quiet sync mirror [URL --in FOLDER [--branch B] [--token -] | --in FOLDER [--repo OWNER/NAME | --create NAME] [--branch B]] [--now] [--off] [--force]
-quiet sync e2ee [status] | setup | recover [--code CODE] | recovery-code | pair [--qr] | join [CODE] | allow [ID] [--wait S] | request | remove DEVICE | encrypt FOLDER
+quiet sync enter-code [--code CODE]
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -724,22 +732,11 @@ the URL and the token: gh's own sign-in is used, so nothing is copied. Without
 URL it lists the mirrors; --now pushes them now; --off stops (the repository
 stays); --force overwrites a branch something else pushed to, or starts over
 when the folder's history changed (a folder synced with another library).
-`e2ee` is end-to-end encryption: contents, names and history encrypted on
-the devices, the service holding only what it can't read. `setup` makes the
-account's keys on the first device and prints the recovery code, once (28
-letters and digits in groups of four, XXXX-XXXX-…); `pair` on a device with the keys shows a code,
-`join CODE` on the new one takes it (both show four digits to compare;
---qr: a quietmd://pair link for a phone to scan); `request` on a new device
-asks to be let in and `allow` on one with the keys lets it in, as the app's
-允许 does (the oldest asking, or ID; --wait S waits that long for one);
-`recover` gets the keys back on this device with the code (any case, dashes
-and spaces as you like; an older code's 24 words work too); `recovery-code`
-makes a new recovery code and prints it once (the one before stops working; no
-device keeps one); `remove DEVICE` takes a device off the list (what is
-written from then on it can't read);
-`encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
-(resumable), after which the service keeps none of it readable. With
-QUIET_E2EE=1, folders turned on from then are encrypted from the start.
+`enter-code` opens a folder an older Quiet encrypted that this device can't,
+with the recovery code exported then (any case, dashes and spaces as you like;
+an older code's 24 words work too), and syncs it now as an ordinary folder.
+Nothing of the code is kept; devices still on an older version update to sync
+it again. Updating Quiet on the other devices does the same without a code.
 `check` says which proxy sync goes through and whether the server this
 computer syncs with (Quiet's, or your own) and Google's sign-in can be
 reached, with a hint when the server can't be. The proxy is HTTPS_PROXY or ALL_PROXY when
@@ -773,13 +770,69 @@ folders. `devices` lists and signs out devices of your server too.
   quiet sync mirror --in Notes --repo me/notes
   quiet sync mirror --in Notes --create quiet-notes
   quiet sync history Notes/周报.xml && quiet sync restore Notes/周报.xml 2"),
-    (&["open"], "quiet open DOC[#REF] [--dry-run] | quiet open --folder FOLDER | quiet open --trash
+    (&["feishu", "lark"], "quiet feishu login [--lark] [--app ID [--secret-stdin] [--device-code]] | logout | whoami | status [--json]
+quiet feishu spaces | tree PLACE [--depth N | -r]
+quiet feishu link FOLDER PLACE [FOLDER PLACE …] [--dry-run] [--no-sync] [--delete-on-feishu] | link --batch JSON|-
+quiet feishu unlink FOLDER|DOC… [--dry-run] | sync [FOLDER|DOC…|--all] [--watch [--interval S]]
+quiet feishu pull DOC-URL [FOLDER] | open DOC… [--browser]
+
+Two-way sync with Feishu (飞书) and Lark docs and wiki, as 设置 › 同步 › 飞书 in
+the app: the CLI and the app on this computer share one Feishu account (its
+secrets in the system keychain), the same connections (kept in the folder's
+metadata, so they reach your other devices) and a lock per folder.
+
+`login` connects an account: by default Feishu makes a personal app for you
+(scan the first code with the Feishu app, or open its link), then asks you to
+allow Quiet into your docs (a second code); --lark for Lark (international).
+--app ID uses an app you or your admin made (its App Secret piped in with
+--secret-stdin, or typed), signing in through the browser (the app must list
+http://127.0.0.1:47823/callback as a redirect URL) or, --device-code, a code.
+With --json the codes come as JSON lines on stderr ({\"event\":\"confirm\",…}).
+`logout` forgets the sign-in here; `whoami` says who Feishu says you are.
+
+PLACE is a wiki space, a wiki node or a drive folder: its link (…/wiki/space/7…,
+…/wiki/TOKEN, …/drive/folder/TOKEN), or space:ID, node:TOKEN, folder:TOKEN,
+my-space. `spaces` lists the wiki spaces you can see; `tree` what is in a place.
+
+`link` pairs a top-level folder (one in `quiet folders`) with a place on
+Feishu and syncs it once: documents both ways, sub-pages as child documents,
+folders as pages, renames, moves;
+something removed on one side goes to the other's trash (Quiet's, or the
+「从 Quiet 删除」 page on Feishu; --delete-on-feishu deletes there instead).
+Sheets, mind maps and the like come as read-only links. --dry-run says what
+would happen: how many documents go down and up, and which documents hold
+what Feishu can't (the files here keep it all). Several pairs at once, or
+--batch with [{\"folder\": …, \"to\": …}]; --json gives each one's result.
+`sync` syncs every connection (or those named; a document syncs the
+folder it is in), each on its line; --watch keeps going every --interval
+seconds (60), and signed in with an app of your own, sooner: Feishu's event
+feed wakes it when a synced document changes. Edits both sides made to one block are a conflict: this side's
+text stays, Feishu's is kept for you to pick in Quiet. `pull` makes a document
+from a Feishu document's link and keeps it synced (in a folder that isn't
+linked as a whole); `open` prints a synced document's Feishu address.
+`unlink` stops; both sides keep what they have.
+QUIET_FEISHU_TOKEN gives a user access token instead of signing in (scripts
+against a test tenant; QUIET_FEISHU_BRAND=lark for Lark; QUIET_FEISHU_APP_ID
+and QUIET_FEISHU_APP_SECRET give --watch its event feed); QUIET_FEISHU_TOKEN_CMD
+names a command that prints one, run again when Feishu turns it down;
+QUIET_FEISHU_TRACE prints each request to Feishu on stderr. A sync tells its
+progress on stderr (JSON Lines with --json, event progress; none
+with --quiet); stdout keeps the result.
+
+  quiet feishu login
+  quiet feishu link Notes https://example.feishu.cn/wiki/space/7123456789 --dry-run
+  quiet feishu pull https://example.feishu.cn/docx/AbCd… Inbox && quiet feishu sync --watch"),
+    (&["open"], "quiet open DOC[#REF] [--focus] [--dry-run] | quiet open --folder FOLDER | quiet open --trash
 
 Shows the document in Quiet, scrolled to the block REF names and with that
 block selected (REF as `quiet read` takes it: #3~k7f2, #2.1 or a heading's
 text), a folder's page (a top-level folder's name opens its own), or the
 trash (after `quiet rm`, say). `quiet new … --open` opens what it made. Quiet
-is launched if it isn't running. It goes through a quietmd:// link, which only
+is launched if it isn't running. It does not take the keyboard: Quiet's
+window comes up in front on a screen the user isn't working on (设置 › Agent
+picks another screen, this one, or switching in the background), and the app
+they are typing in keeps the keyboard. --focus switches to Quiet; use it only
+when the user asks to. It goes through a quietmd:// link, which only
 navigates: it prints the link; --dry-run prints it without opening it. The
 link goes to the installed Quiet (a development preview does not take them). With
 --library DIR, that folder must be open in Quiet (`quiet folders add`).
@@ -818,12 +871,17 @@ telemetry.quiet.md, with quiet's version and the system (macos/windows, arm or
 x86). `status` shows what is kept and waiting; `off` stops it and forgets the
 id. Nothing is counted while DO_NOT_TRACK or QUIET_NO_TELEMETRY is set, in CI,
 or while Settings › General › Anonymous usage statistics (设置 › 通用 › 匿名使用统计)
-is off in Quiet (untouched, it follows Check for updates automatically)."),
+is off in Quiet (untouched, it follows Check for updates automatically).
+
+The reply may name the newest release; when it, or one Quiet has downloaded,
+is newer than this quiet, a line on stderr says so (a version once a day;
+`quiet version` too). Off with QUIET_NO_UPDATE_NOTICE, and wherever counting is."),
     (&["guide", "skill"], "quiet guide
 quiet guide import [--in FOLDER] [--lang zh|en]
 
 The full guide for agents: addressing, every command, the script API,
-examples. It matches this quiet; the agent skill (npx skills add
+examples, and the pitfalls. Its first line is this quiet's version: it
+matches this quiet; the agent skill (npx skills add
 s1dashu/quiet-md) carries the same guide as its reference.
 
 `guide import` is Settings › About › Import the latest guide (设置 › 关于 ›

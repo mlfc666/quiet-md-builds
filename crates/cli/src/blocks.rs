@@ -6,14 +6,15 @@
 //! (it moved), else the ref is stale. So a ref read before someone else
 //! edited the document still finds its block or fails; it never edits
 //! another one. Inside one `quiet run` a block also has an id (`b17`) that
-//! stays put however the document is edited. Table cells have no refs.
+//! stays put however the document is edited. Blocks in table cells have no
+//! refs: `blocks` lists them with their table's ref and their cell.
 
-use fdl_core::model::{Block, BlockId, BlockKind, Document, InlineDocLink, InlineKind, Marks, RichText};
+use fdl_core::api::doc::model::{Block, BlockId, BlockKind, Document, InlineDocLink, InlineKind, Marks, RichText};
 use serde_json::{Value, json};
 
 use crate::fail::{R, fail};
 
-pub use fdl_core::block_ref::{Item, fingerprint, items, kind_name, pin, pin_of, text_of};
+pub use fdl_core::api::doc::block_ref::{Item, fingerprint, items, kind_name, pin, pin_of, text_of};
 
 pub fn id_of(id: BlockId) -> String { format!("b{}", id.0) }
 
@@ -68,6 +69,27 @@ pub fn block_json(it: &Item) -> Value {
         BlockKind::Table(t) if !t.nowrap.is_empty() => { v["nowrap"] = json!((0..t.ncols()).filter(|&c| t.nowrap(c)).map(|c| c + 1).collect::<Vec<_>>()); }
         _ => {}
     }
+    if !b.children.is_empty() { v["children"] = json!(b.children.len()); }
+    v
+}
+
+/// The blocks in the cells of table `it`, children too, row by row: (block, depth, row, column).
+pub fn cell_blocks<'a>(it: &Item<'a>) -> Vec<(&'a Block, usize, usize, usize)> {
+    fn walk<'a>(list: &'a [Block], depth: usize, r: usize, c: usize, out: &mut Vec<(&'a Block, usize, usize, usize)>) {
+        for b in list { out.push((b, depth, r, c)); walk(&b.children, depth + 1, r, c, out); }
+    }
+    let mut out = vec![];
+    let BlockKind::Table(t) = &it.block.kind else { return out };
+    for (r, row) in t.rows.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate().filter(|(_, c)| !c.is_covered()) { walk(&cell.blocks, it.path.len(), r, c, &mut out); }
+    }
+    out
+}
+
+/// A block in a cell of `table`: no ref or id of its own, its table's ref and its cell (from 1) instead.
+pub fn cell_json(table: &Item, b: &Block, depth: usize, r: usize, c: usize) -> Value {
+    let mut v = json!({ "kind": kind_name(&b.kind), "depth": depth, "text": text_of(b), "table": pin(table), "row": r + 1, "col": c + 1 });
+    if let BlockKind::Todo { done } = b.kind { v["done"] = json!(done); }
     if !b.children.is_empty() { v["children"] = json!(b.children.len()); }
     v
 }
@@ -168,12 +190,12 @@ pub fn section_at<'a>(doc: &'a Document, path: &[usize]) -> &'a [Block] {
 
 /// Markdown read in as blocks (blank lines separate paragraphs, as in a file).
 pub fn from_markdown(md: &str) -> Vec<Block> {
-    let off = fdl_core::paste::Off { file: true, ..Default::default() };
-    fdl_core::paste::markdown_to_blocks(md, off)
+    let off = fdl_core::api::convert::paste::Off { file: true, ..Default::default() };
+    fdl_core::api::convert::paste::markdown_to_blocks(md, off)
 }
 
 /// One line of Markdown as rich text (inline styles and links).
-pub fn inline_text(s: &str, code: bool) -> RichText { if code { RichText::plain(s) } else { fdl_core::paste::md_inline(s) } }
+pub fn inline_text(s: &str, code: bool) -> RichText { if code { RichText::plain(s) } else { fdl_core::api::convert::paste::md_inline(s) } }
 
 /// Every block, cells of tables included, for `f` to change.
 pub fn each_block(list: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
@@ -185,7 +207,7 @@ pub fn each_block(list: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
 }
 
 fn mention(id: String, title: String) -> Marks {
-    Marks { inline: Some(fdl_core::docxml::to_inline(InlineKind::DocLink(InlineDocLink { id, title }))), ..Default::default() }
+    Marks { inline: Some(fdl_core::api::convert::docxml::to_inline(InlineKind::DocLink(InlineDocLink { id, title }))), ..Default::default() }
 }
 
 /// `[[target]]` (which Markdown reads as a `quiet-wiki:` link) and links to
@@ -202,7 +224,7 @@ pub fn link_mentions(list: &mut [Block], convert: bool, find: &dyn Fn(&str) -> O
             let seg = &b.text.text[r];
             let target = m.link.as_deref().and_then(|l| match l.strip_prefix("quiet-wiki:") {
                 Some(w) => Some((w.split('|').next().unwrap_or(w).trim().to_string(), true)),
-                None if !l.contains("://") && !l.starts_with(['#', '?']) && !l.starts_with("mailto:") => Some((fdl_core::markdown::percent_decode(l.trim_start_matches("./")), false)),
+                None if !l.contains("://") && !l.starts_with(['#', '?']) && !l.starts_with("mailto:") => Some((fdl_core::api::util::paths::percent_decode(l.trim_start_matches("./")), false)),
                 None => None,
             });
             let Some((t, wiki)) = target else { last = None; out.push(seg, m.clone()); continue };

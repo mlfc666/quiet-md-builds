@@ -36,6 +36,8 @@ QUIET_MD_HOME=/tmp/lib ./target/release/quiet_md   # uses another library
 
 While developing, point `QUIET_MD_HOME` at a scratch directory; don't test against your real library.
 
+Commits that only move code are listed in `.git-blame-ignore-revs`; `git config blame.ignoreRevsFile .git-blame-ignore-revs` makes `git blame` look past them to the change that wrote a line.
+
 The repository is a Cargo workspace: `crates/core` is the document engine (`fdl_core`), which does not depend on GPUI, and the root crate is the app. GPUI is vendored from its repository (zed-industries/gpui) in `vendor/gpui`: a release (0.3.0) plus a series of local patches, kept in sync by `tools/vendor-sync` and put in place of the published crates by the root Cargo.toml's `[patch.crates-io]`; [vendor/PATCHES.md](vendor/PATCHES.md) lists the patches and the workflow. `target/debug` can grow past 10 GB; if you only build release, `cargo clean --profile dev` clears it.
 
 ## Testing
@@ -67,7 +69,7 @@ CI runs the full checks (tests, packages and self-tests on macOS, Windows and Li
 
 ## Building release packages
 
-Before a release, `scripts/check.sh --full` must pass and a full CI run must be green on that commit: pushes to main run only the quick job, so start one with `gh workflow run ci.yml --ref main`. After packaging, verify the signatures, notarization (macOS) and the SHA-256 of the downloads. The Windows CI build does not replace installing, uninstalling and editing on a real machine.
+Before a release, `scripts/check.sh --full` must pass and a full CI run must be green on that commit: pushes to main start no CI run, so start one with `gh workflow run ci.yml --ref main`. After packaging, verify the signatures, notarization (macOS) and the SHA-256 of the downloads. The Windows CI build does not replace installing, uninstalling and editing on a real machine.
 
 Packaging scripts build with `cargo build --profile dist` (Cargo.toml: fat LTO, no symbol table) into `target/dist`, about a third smaller than `--release`, which stays the quick everyday build. A full `dist` build takes about four minutes, and so does relinking after a change. Line tables go to a separate file that is kept but never published: `release.sh` writes `dSYM-quiet-md-<version>-macos-<arch>.zip`, `package-windows.ps1` writes `quiet-md-<version>-windows-x64.pdb`. A panic in the log carries `base … frames: …`; on macOS, resolve them with `atos -o <unzipped dSYM> -arch <arch> -l <base> <frames>`.
 
@@ -138,5 +140,7 @@ For a new version, bump the version in both `Cargo.toml` files together, and wri
 Install Rust through rustup, then run `scripts/linux-deps.sh` on Ubuntu/Debian or Arch-based systems. Run `scripts/preview-linux.sh` for an isolated temporary library, or set `QUIET_MD_HOME` to reuse a test library. `scripts/package-linux.sh` produces a tarball and SHA-256 in `dist/linux`; it includes a desktop entry and a 512×512 icon generated with ImageMagick. The binary is dynamically linked; build on the oldest distribution you intend to support and check `runtime-libraries.txt` on the target system.
 
 The Linux build and full checks run on Ubuntu 22.04. `scripts/package-appimage.sh` also produces an x86_64 AppImage in `dist/linux`, using a pinned, SHA-256-verified linuxdeploy. It bundles shared dependencies, checks the payload against a glibc 2.35 baseline (graphics drivers remain system-provided), embeds `gh-releases-zsync` update information and `X-AppImage-*` desktop metadata, and writes a `.AppImage.zsync` file alongside the AppImage. SHA-256 and dependency reports are generated alongside it; upload the `.AppImage.zsync` file to the GitHub Release alongside the AppImage (it does not need to be passed to `scripts/publish-downloads.sh`). AppImage can be run after `chmod +x`; if FUSE is unavailable, use `--appimage-extract-and-run`. Interactive testing has been done on Omarchy 4.5 with Wayland, floating windows and 250% scaling, including Chinese title input. GNOME Wayland, X11 and systems without Noto fonts still need interactive verification; this is not a claim of support for every desktop distribution. Software Vulkan (`vulkan-swrast` on Arch) is useful in VMs or when no hardware Vulkan driver is available. Global quick-note shortcuts are not supported on Linux yet.
+
+Printing and PDF export (下载为 › PDF) lay the exported page out in the system's WebKitGTK for GTK 3 (`libwebkit2gtk-4.1`, else `4.0`), opened at run time and never linked, so Quiet runs without it and says what to install when asked to print. The .deb recommends `libwebkit2gtk-4.1-0` and the Arch package lists `webkit2gtk-4.1` as optional; the AppImage uses the system's copy. The page is laid out in a helper, the app started again as `quiet_md --webkit-print`, which inside the AppImage prefers the system's libraries to the bundled ones (`src/printing/webkit.rs`).
 
 Linux support started in [PR #7](https://github.com/s1dashu/quiet-md/pull/7) by [VJ-2303](https://github.com/VJ-2303); maintainer follow-ups add desktop integration and runtime fixes.

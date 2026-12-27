@@ -18,7 +18,7 @@
 
 use super::*;
 use crate::board::action::BoardAction;
-use crate::settings::tr;
+use crate::l10n::tr;
 use crate::design::toolbar::TOOLBAR_H;
 use crate::design::{self, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, Segment, Segmented};
 use crate::board::app_state::{BoxSelectionMode, InputDevice};
@@ -110,7 +110,7 @@ pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<Bo
         });
         if sub.is_none() { SUB.with(|b| b.set(None)); }
         let menu = div().relative().child(menu).children(sub);
-        col = col.child(div().absolute().top(px(TOOLBAR_H + design::menu::SIDE_OFFSET)).left_0().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(3)));
+        col = col.child(div().absolute().top(px(TOOLBAR_H + design::menu::SIDE_OFFSET)).left_0().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::DIALOG)));
     }
     col
 }

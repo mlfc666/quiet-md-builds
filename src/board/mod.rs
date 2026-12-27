@@ -68,8 +68,6 @@ pub enum BoardEvent {
     /// A link of the board that leads out of it (`links::open`): a `quietmd://` link
     /// (another board, document or folder) or a relative one, for the window to follow.
     OpenLink(String),
-    /// 问 Codex (an agent's panel): the selected elements, for the page to quote with where they are.
-    Ask(Vec<crate::agent_panel::BoardItem>),
 }
 
 /// Room the chrome takes from the canvas edges when fitting (screen px):
@@ -109,6 +107,7 @@ pub struct BoardView {
     /// The canvas in window coordinates, from the last layout.
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) gesture: Option<canvas::Gesture>,
+    touch_drawing: bool,
     /// Space held: dragging pans.
     pub(crate) space: bool,
     /// Arrow keys moved the selection since they last came up (`keys::key_up`).
@@ -260,7 +259,7 @@ impl BoardView {
         // an interface in Chinese, Japanese or Korean will likely write it: Xiaolai, the handwriting
         // font's CJK half, starts coming now, quietly, so it is there before the first such text
         // (until then that text is drawn with the system's font, #618)
-        if matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja | crate::settings::Lang::Ko) {
+        if matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw | crate::l10n::Lang::Ja | crate::l10n::Lang::Ko) {
             crate::font_downloads::want(crate::font_downloads::XIAOLAI, crate::font_downloads::Mode::Fetch);
         }
         let kept = kept.filter(|k| *k.board == *board);
@@ -271,12 +270,12 @@ impl BoardView {
         };
         let mut v = BoardView {
             scene: Scene::new(elements), files, app, height: bd.height, store: Store::new(), history,
-            m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p })), focus: cx.focus_handle().tab_stop(true), bounds: Rc::default(), gesture: None, space: false, nudged: false, fitted: false,
+            m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p })), focus: cx.focus_handle().tab_stop(true), bounds: Rc::default(), gesture: None, touch_drawing: false, space: false, nudged: false, fitted: false,
             linear: None, multi: None, suggested: None, snap_lines: vec![], origin_snap_offset: None, text: None, text_tool_hover: None, frame_name: None, frame_labels: vec![], font_cache: None, font_previewing: false, refocus: false, hover_cursor: CursorStyle::Arrow, pointer: point(px(0.), px(0.)),
             menu: None, help: false, copied_styles: vec![], flowchart: FlowChartCreator::default(), navigator: FlowChartNavigator::default(),
             faded: FxHashMap::default(), saved: 0, slider: false, aabbs: RefCell::default(), hits: RefCell::default(), content: RefCell::default(), scrolled_outside: false, chrome: None, font_hint: None, chrome_quiet: Cell::new(false), cursor_hint: None, cursor_hint_at: None,
             wrap: Default::default(), convert: None, links: Default::default(), laser: Default::default(), laser_paths: vec![], eye_dropper: None, pressure: None, search: None, search_query: String::new(), search_pending: None, palette: None, palette_focus: None, library: None, charts: None, charts_focus: None, mermaid: None, mermaid_focus: None,
-            export: None, export_focus: None, loading: None, loading_focus: None, title: crate::settings::tr("画板", "Board").into(), locked: false,
+            export: None, export_focus: None, loading: None, loading_focus: None, title: crate::l10n::tr("画板", "Board").into(), locked: false,
         };
         // the loaded scene is the baseline, not an undoable step
         v.store.schedule_action(CaptureUpdateAction::Never);
@@ -326,7 +325,12 @@ impl BoardView {
         let gone = self.scene.elements_including_deleted().iter().filter(|e| e.is_deleted && !came.contains(e.id.as_str())).cloned();
         let elements: Vec<Element> = board.elements.iter().cloned().chain(gone).collect();
         self.scene.replace_all_elements(elements);
-        self.files.extend(board.files.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (id, file) in &board.files {
+            if self.files.get(id) != Some(file) {
+                self.painter.borrow_mut().forget_image(id);
+                self.files.insert(id.clone(), file.clone());
+            }
+        }
         self.app.apply_exported(&board.app);
         let here: rustc_hash::FxHashSet<String> = self.scene.non_deleted_elements().map(|e| e.id.clone()).collect();
         self.app.selected_element_ids.retain(|id| here.contains(id));

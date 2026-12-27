@@ -1,11 +1,10 @@
 use gpui::*;
-use gpui::prelude::FluentBuilder;
 use std::collections::BTreeMap;
-use crate::{app::Workspace, settings::tr, theme::Theme};
+use crate::l10n::tr;
 
-pub struct Shortcuts { base: Vec<KeyBinding>, custom: BTreeMap<String, String> }
+pub struct Shortcuts { pub(crate) base: Vec<KeyBinding>, pub(crate) custom: BTreeMap<String, String> }
 impl Global for Shortcuts {}
-fn path() -> std::path::PathBuf { crate::store::Store::settings_dir().join("shortcuts.json") }
+fn path() -> std::path::PathBuf { fdl_core::app_settings::settings_dir().join("shortcuts.json") }
 /// The system-wide quick note hotkey unless the user picked another.
 pub const GLOBAL_DEFAULT: &str = "alt-space";
 pub fn global_key() -> String { saved("global").unwrap_or_else(|| GLOBAL_DEFAULT.into()) }
@@ -21,11 +20,11 @@ fn saved(id: &str) -> Option<String> {
     fdl_core::vfs::read(path()).ok().and_then(|b| serde_json::from_slice::<BTreeMap<String,String>>(&b).ok()).and_then(|m| m.get(id).cloned())
 }
 /// The system-wide hotkeys: one stroke, kept apart from the app's.
-fn is_global(id: &str) -> bool { id == "global" || id == LAST_ID || id == TOGGLE_ID }
+pub(crate) fn is_global(id: &str) -> bool { id == "global" || id == LAST_ID || id == TOGGLE_ID }
 /// The host OS, the way GPUI spells keystrokes for it ("cmd-", "win-", "super-").
 pub const HOST_OS: OperatingSystem = if cfg!(target_os = "macos") { OperatingSystem::Mac } else if cfg!(target_os = "windows") { OperatingSystem::Windows } else { OperatingSystem::Linux };
 pub fn parse_key(stroke: &str) -> Result<Keystroke, InvalidKeystrokeError> { Keystroke::parse_with_os(stroke, HOST_OS) }
-fn unparse(k: &impl AsKeystroke) -> String { k.as_keystroke().unparse(HOST_OS) }
+pub(crate) fn unparse(k: &impl AsKeystroke) -> String { k.as_keystroke().unparse(HOST_OS) }
 /// Mac key conventions (⌘ bindings and hints): macOS, or the web build in a
 /// Mac browser.
 pub fn mac() -> bool {
@@ -47,11 +46,11 @@ pub fn init(cx: &mut App) {
     let again = cx.has_global::<Shortcuts>();
     let base = match cx.try_global::<Shortcuts>() { Some(s) => s.base.clone(), None => cx.key_bindings().borrow().bindings().cloned().collect::<Vec<_>>() };
     #[cfg(not(target_os = "macos"))]
-    let base = if mac() || again { base } else { base.into_iter().filter_map(pc_binding).collect() };
+    let base = if mac() || again { base } else { for_pc(base) };
     let mut custom = fdl_core::vfs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // Older builds' 快速新建笔记 switch, left off: its key cleared instead, once.
-    let mut p = crate::settings::prefs();
-    if migrate_quick_switch(&mut custom, p.quick_hotkey) && write(&custom).is_ok() { p.quick_hotkey = true; let _ = crate::settings::save(&p); }
+    let mut p = crate::prefs::prefs();
+    if migrate_quick_switch(&mut custom, p.quick_hotkey) && write(&custom).is_ok() { p.quick_hotkey = true; let _ = crate::prefs::save(&p); }
     let custom = yield_to_custom(&base, custom);
     cx.set_global(Shortcuts { base, custom });
     rebuild(cx);
@@ -71,6 +70,27 @@ fn yield_to_custom(base: &[KeyBinding], mut custom: BTreeMap<String, String>) ->
         if taken.iter().any(|(id, k)| id != name && overlaps(&keys, k)) { custom.insert(name.into(), String::new()); }
     }
     custom
+}
+
+/// Keys bound for the platform already, not written for the Mac (GPUI Kit's, `design::kit::init`:
+/// Ctrl on a PC by its `cfg`s): a PC keeps them as they are, where mapping them as Quiet's would
+/// drop Ctrl+A and Ctrl+⌫ as Cocoa's line keys.
+pub fn bound_for_the_platform(bindings: &[KeyBinding]) { NATIVE.with(|n| n.borrow_mut().extend(bindings.iter().map(ident))) }
+
+fn ident(b: &KeyBinding) -> (String, String, String) {
+    (b.action().name().to_string(), format!("{:?}", b.keystrokes()), b.predicate().map(|p| p.to_string()).unwrap_or_default())
+}
+
+thread_local! {
+    /// The bindings `bound_for_the_platform` was given.
+    static NATIVE: std::cell::RefCell<std::collections::HashSet<(String, String, String)>> = Default::default();
+}
+
+/// The bound keys as a PC has them: Quiet's, written for the Mac, mapped (`pc_binding`); those bound
+/// for the platform already as they are (`bound_for_the_platform`).
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) fn for_pc(base: Vec<KeyBinding>) -> Vec<KeyBinding> {
+    base.into_iter().filter_map(|b| if NATIVE.with(|n| n.borrow().contains(&ident(&b))) { Some(b) } else { pc_binding(b) }).collect()
 }
 
 #[cfg(any(test, not(target_os = "macos")))]
@@ -93,17 +113,25 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     if binding.action().name().starts_with("board::") { return load(&keys.replace("cmd-", "ctrl-"), &binding); }
     // 我的配色's ⌃⌥ with a number: Alt+Shift there (Ctrl+Alt is AltGr, Ctrl+Shift+7 / 8 are lists).
     if binding.action().name().contains("::ApplyColorPreset") && keys.starts_with("ctrl-alt-") { return load(&keys.replacen("ctrl-alt-", "alt-shift-", 1), &binding); }
-    let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
+    // 复制格式 / 粘贴格式 (⌃⌘⇧C / V): Ctrl+Alt+Shift+C / V, as Ctrl+Shift+C / V are 行内代码 and 粘贴为纯文本 there
+    let keys = if let Some(k) = keys.strip_prefix("cmd-ctrl-shift-").filter(|_| binding.action().name().ends_with("Format")) { format!("ctrl-alt-shift-{k}") }
+        else if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
         // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
-        else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
+        else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(pc_key).collect::<Vec<String>>().join(" ") };
+    load(&keys, &binding)
+}
+
+/// A Mac stroke as a PC writes it: ⌘← Home, ⌥← Ctrl+← (a word), ⌘ Ctrl.
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) fn pc_key(key: &str) -> String {
+    match key {
         "cmd-left" => "home".into(), "cmd-right" => "end".into(),
         "cmd-shift-left" => "shift-home".into(), "cmd-shift-right" => "shift-end".into(),
         "cmd-up" => "ctrl-home".into(), "cmd-down" => "ctrl-end".into(),
         "cmd-shift-up" => "ctrl-shift-home".into(), "cmd-shift-down" => "ctrl-shift-end".into(),
         "alt-left" | "alt-right" | "alt-shift-left" | "alt-shift-right" | "alt-backspace" | "alt-delete" => key.replacen("alt-", "ctrl-", 1),
         _ => key.replace("cmd-", "ctrl-"),
-    }).collect::<Vec<String>>().join(" ") };
-    load(&keys, &binding)
+    }
 }
 
 /// `keys` for `like`'s action and context, parsed as written: no keyboard
@@ -184,6 +212,18 @@ mod tests {
         }
     }
     #[test]
+    fn pc_search_and_read_mode_remain_window_bindings() {
+        for (b, key) in [
+            (KeyBinding::new("cmd-j", crate::shell::FocusSearch, None), "ctrl-j"),
+            (KeyBinding::new("ctrl-alt-v", crate::shell::ReadMode, None), "ctrl-alt-v"),
+        ] {
+            let pc = pc_binding(b).unwrap();
+            assert_eq!(pc.keystrokes().iter().map(unparse).collect::<Vec<_>>(), [key]);
+            assert!(pc.predicate().is_none());
+        }
+    }
+
+    #[test]
     fn copy_and_inline_code_keep_distinct_pc_shortcuts() {
         use crate::editor::keymap::{Copy, InlineCode};
         let copy = pc_binding(KeyBinding::new("cmd-c", Copy, Some("Editor"))).unwrap();
@@ -198,7 +238,7 @@ mod tests {
     /// on PCs, never Ctrl+Alt (AltGr), nor Ctrl+Shift+C (行内代码 there).
     #[test]
     fn copy_path_keys() {
-        use crate::copy_path::{CopyPath, CopyRelativePath, KEYS};
+        use crate::shell::{CopyPath, CopyRelativePath, COPY_PATH_KEYS as KEYS};
         let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(|k| { let m = k.modifiers(); (m.control, m.alt, m.shift, m.platform, k.key().to_string()) }).collect::<Vec<_>>();
         assert_eq!(keys(KeyBinding::new(KEYS[0], CopyPath, None)), [(false, true, true, false, "c".to_string())]);
         assert_eq!(keys(KeyBinding::new(KEYS[1], CopyRelativePath, None)), [(false, true, true, false, "r".to_string())]);
@@ -218,14 +258,14 @@ mod tests {
     /// moves become Ctrl+←/→ there).
     #[test]
     fn pc_back_and_forward_are_alt_arrows() {
-        use crate::nav_history::{GoBack, GoForward};
+        use crate::shell::{GoBack, GoForward};
         let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>();
         assert_eq!(keys(KeyBinding::new("cmd-[", GoBack, None)), ["ctrl-["]);
         assert_eq!(keys(KeyBinding::new("cmd-]", GoForward, None)), ["ctrl-]"]);
         assert_eq!(keys(KeyBinding::new("alt-left", GoBack, None)), ["alt-left"]);
         assert_eq!(keys(KeyBinding::new("alt-right", GoForward, None)), ["alt-right"]);
-        assert_eq!(keys(KeyBinding::new("alt-up", crate::nav_history::GoUp, None)), ["alt-up"]);
-        assert_eq!(keys(KeyBinding::new("cmd-alt-b", crate::app::ToggleSidebar, None)), ["ctrl-alt-b"]);
+        assert_eq!(keys(KeyBinding::new("alt-up", crate::shell::GoUp, None)), ["alt-up"]);
+        assert_eq!(keys(KeyBinding::new("cmd-alt-b", crate::shell::ToggleSidebar, None)), ["ctrl-alt-b"]);
         for words in [KeyBinding::new("alt-left", crate::editor::keymap::WordLeft, Some("Editor")), KeyBinding::new("alt-right", crate::input::WordRight, Some("TextField"))] {
             assert_ne!(pc_binding(words).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["alt-left"]);
         }
@@ -248,6 +288,9 @@ mod tests {
             assert_eq!(keys(KeyBinding::new("cmd-ctrl-c", InlineCode, v)), ["ctrl-shift-c"]);
             assert_eq!(keys(KeyBinding::new("ctrl-alt-1", ApplyColorPreset1, v)), ["alt-shift-1"]);
         }
+        use crate::editor::keymap::{NextOccurrence, SplitSelection};
+        assert_eq!(keys(KeyBinding::new("cmd-d", NextOccurrence, Some("Editor"))), ["ctrl-d"]);
+        assert_eq!(keys(KeyBinding::new("alt-shift-i", SplitSelection, Some("Editor"))), ["alt-shift-i"]);
         // The Editor's own Ctrl+D (Cocoa's delete) still goes off the Mac.
         assert!(pc_binding(KeyBinding::new("ctrl-d", crate::editor::keymap::Delete, Some("Editor"))).is_none());
     }
@@ -257,7 +300,7 @@ mod tests {
     #[test]
     fn new_defaults_keep_custom_keys() {
         use super::{Shortcuts, yield_to_custom, default_key};
-        use crate::{app::{ToggleSidebar, FocusSearch}, nav_history::{GoBack, GoForward}};
+        use crate::shell::{FocusSearch, GoBack, GoForward, ToggleSidebar};
         let base = vec![KeyBinding::new("cmd-alt-b", ToggleSidebar, None), KeyBinding::new("cmd-\\", ToggleSidebar, None), KeyBinding::new("cmd-[", GoBack, None), KeyBinding::new("cmd-]", GoForward, None), KeyBinding::new("cmd-j", FocusSearch, None)];
         let custom = |pairs: &[(&str, &str)]| pairs.iter().map(|(a, k)| (a.to_string(), k.to_string())).collect::<std::collections::BTreeMap<_, _>>();
         // A sidebar key of the user's own, and 搜索文档 unset: both kept.
@@ -328,6 +371,7 @@ pub fn windows_keys(s: &str) -> String {
             continue;
         }
         if cmd && ctrl { shift = true; }
+        else if cmd && alt { ctrl = true; }
         else if cmd { match key.as_str() {
             "←" => key = "Home".into(), "→" => key = "End".into(),
             "↑" => { key = "Home".into(); ctrl = true; } "↓" => { key = "End".into(); ctrl = true; }
@@ -340,7 +384,7 @@ pub fn windows_keys(s: &str) -> String {
     out
 }
 
-fn first_group_hint() -> &'static str {
+pub(crate) fn first_group_hint() -> &'static str {
     if cfg!(not(target_os = "macos")) { tr("第一组请包含 Ctrl 或 Alt", "Start with Ctrl or Alt") } else { tr("第一组请包含 ⌘、⌃ 或 ⌥", "Start with ⌘, ⌃ or ⌥") }
 }
 
@@ -391,10 +435,10 @@ pub fn rebuild(cx: &mut App) {
 }
 
 /// Settings groups, in order.
-const GROUPS: [(&str, &str); 5] = [("应用与窗口", "App & windows"), ("文档", "Documents"), ("编辑", "Editing"), ("文字样式", "Text styles"), ("段落与块", "Paragraphs & blocks")];
+pub(crate) const GROUPS: [(&str, &str); 5] = [("应用与窗口", "App & windows"), ("文档", "Documents"), ("编辑", "Editing"), ("文字样式", "Text styles"), ("段落与块", "Paragraphs & blocks")];
 
 /// (group, 中文, English) of the actions shown in Settings.
-fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
+pub(crate) fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
     Some(match name.rsplit("::").next().unwrap_or(name) {
         "NewDoc" => (0, "新建文档", "New document"),
         "QuickNew" => (0, "新建笔记窗口", "New note window"),
@@ -417,6 +461,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Minimize" => (0, "最小化窗口", "Minimize window"),
         "ToggleFullScreen" => (0, "进入 / 退出全屏", "Enter / exit full screen"),
         "OpenSettings" => (0, "打开设置", "Open Settings"),
+        "ToggleLayout" => (0, "切换双栏 / 三栏布局", "Toggle two / three columns"),
         "ToggleSidebar" => (0, "展开 / 收起侧栏", "Show / hide sidebar"),
         "RevealInSidebar" => (0, "在侧栏中显示", "Reveal in sidebar"),
         "CopyPath" => (1, "复制路径", "Copy path"),
@@ -466,6 +511,8 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Strike" => (3, "删除线", "Strikethrough"),
         "InlineCode" => (3, "行内代码", "Inline code"),
         "ApplyLastColor" => (3, "应用上次的文字色和背景色", "Apply last colors"),
+        "CopyFormat" => (3, "复制格式", "Copy format"),
+        "PasteFormat" => (3, "粘贴格式", "Paste format"),
         "ApplyColorPreset1" => (3, "我的配色 1", "My colors 1"),
         "ApplyColorPreset2" => (3, "我的配色 2", "My colors 2"),
         "ApplyColorPreset3" => (3, "我的配色 3", "My colors 3"),
@@ -491,6 +538,10 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "TurnQuote" => (4, "引用", "Quote"),
         "InsertDivider" => (4, "分隔线", "Divider"),
         "InsertTable" => (4, "插入表格", "Insert table"),
+        "NextOccurrence" => (4, "选中下一处相同文本", "Add next occurrence"),
+        "SplitSelection" => (4, "按行拆分选区", "Split selection into lines"),
+        "CaretAbove" => (4, "在上方添加光标", "Add cursor above"),
+        "CaretBelow" => (4, "在下方添加光标", "Add cursor below"),
         "AlignLeft" => (4, "左对齐", "Align left"),
         "AlignCenter" => (4, "居中对齐", "Align center"),
         "AlignRight" => (4, "右对齐", "Align right"),
@@ -547,7 +598,7 @@ pub fn rows(cx: &App) -> Vec<(String, String, String)> {
 }
 /// 移除 on a shortcut's row: a bin before its keys while the row is hovered; cleared, the
 /// shortcut is off and its keys read 未设置.
-fn clear_button(id: SharedString) -> crate::design::Button {
+pub(crate) fn clear_button(id: SharedString) -> crate::design::Button {
     use crate::ui::TipExt;
     crate::design::Button::ghost(id).icon("bin").invisible().group_hover("shortcut-row", |s| s.visible()).tip(tr("移除", "Remove"), None)
 }
@@ -574,14 +625,14 @@ pub fn strokes(key: &str) -> Vec<Vec<String>> {
         out
     }).collect()
 }
-fn sequence(key: &str) -> anyhow::Result<Vec<Keystroke>> {
+pub(crate) fn sequence(key: &str) -> anyhow::Result<Vec<Keystroke>> {
     key.split_whitespace().map(|k| parse_key(k).map_err(Into::into)).collect()
 }
 fn overlaps(a: &[Keystroke], b: &[Keystroke]) -> bool {
     !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a))
 }
 /// Prefix conflicts also need replacing: a single key must not consume a chord.
-fn conflicts(s: &Shortcuts, id: &str, key: &str) -> Vec<String> {
+pub(crate) fn conflicts(s: &Shortcuts, id: &str, key: &str) -> Vec<String> {
     let Ok(parsed) = sequence(key) else { return vec![] };
     let contexts: Vec<_> = s.base.iter().filter(|b| b.action().name() == id).map(|b| b.predicate().map(|p| p.to_string())).collect();
     let mut found = vec![];
@@ -596,7 +647,7 @@ fn conflicts(s: &Shortcuts, id: &str, key: &str) -> Vec<String> {
     }
     found
 }
-fn change(id: &str, key: Option<String>, cx: &mut App) -> anyhow::Result<()> {
+pub(crate) fn change(id: &str, key: Option<String>, cx: &mut App) -> anyhow::Result<()> {
     let s = cx.global::<Shortcuts>();
     let mut custom = s.custom.clone();
     let key = key.unwrap_or_else(|| default_key(s, id));
@@ -622,14 +673,14 @@ fn change(id: &str, key: Option<String>, cx: &mut App) -> anyhow::Result<()> {
     // Empty means explicitly unbound, rather than falling back to the default.
     store(&mut custom, id, &key, &default_key(s, id));
     let old = stored(&s.custom, id, &default_key(s, id));
-    let set = |key: &str, cx: &mut App| match id { "global" => crate::quick_note::set_hotkey(key, cx), LAST_ID => crate::quick_note::set_last_hotkey(key, cx), TOGGLE_ID => crate::quick_note::set_toggle_hotkey(key, cx), _ => Ok(()) };
+    let set = |key: &str, cx: &mut App| match id { "global" => crate::app::quick_note::set_hotkey(key, cx), LAST_ID => crate::app::quick_note::set_last_hotkey(key, cx), TOGGLE_ID => crate::app::quick_note::set_toggle_hotkey(key, cx), _ => Ok(()) };
     // a global key is registered while it has one, let go when cleared
     set(&key, cx)?;
     if let Err(e) = write(&custom) { let _ = set(&old, cx); return Err(e); }
     cx.global_mut::<Shortcuts>().custom = custom;
     rebuild(cx); cx.refresh_windows(); Ok(())
 }
-fn write(custom: &BTreeMap<String, String>) -> anyhow::Result<()> {
+pub(crate) fn write(custom: &BTreeMap<String, String>) -> anyhow::Result<()> {
     use std::io::Write;
     let tmp = path().with_extension("json.tmp");
     let mut f = fdl_core::vfs::File::create(&tmp)?;
@@ -638,182 +689,13 @@ fn write(custom: &BTreeMap<String, String>) -> anyhow::Result<()> {
     fdl_core::vfs::rename(tmp, path())?;
     Ok(())
 }
-impl Workspace {
-    pub(crate) fn cancel_shortcut_recording(&mut self, cx: &mut Context<Self>) {
-        self.shortcut_strokes.clear();
-        if self.shortcut_recording.take().is_some() {
-            rebuild(cx);
-            crate::quick_note::register(cx);
-        }
-    }
-
-    pub(crate) fn start_recording(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_shortcut_recording(cx);
-        self.shortcut_recording = Some(id.to_string());
-        self.shortcut_error = None;
-        crate::quick_note::suspend_hotkey();
-        window.focus(&self.focus, cx);
-        cx.clear_key_bindings();
-        cx.notify();
-    }
-
-    pub(crate) fn reset_shortcut(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.cancel_shortcut_recording(cx);
-        self.shortcut_error = change(id, None, cx).err().map(|e| (id.to_string(), e.to_string()));
-        rebuild(cx);
-        cx.notify();
-    }
-
-    fn reset_all_shortcuts(&mut self, cx: &mut Context<Self>) {
-        self.cancel_shortcut_recording(cx);
-        let mut custom: BTreeMap<String, String> = cx.global::<Shortcuts>().custom.iter().filter(|(k, _)| is_global(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        // Keep the separately configured global key usable after resetting app keys.
-        let defaults = Shortcuts { base: cx.global::<Shortcuts>().base.clone(), custom: custom.clone() };
-        let global_key = custom.get("global").map(String::as_str).unwrap_or(GLOBAL_DEFAULT).to_string();
-        for other in conflicts(&defaults, "global", &global_key) { custom.insert(other, String::new()); }
-        let last_key = custom.get(LAST_ID).map(String::as_str).unwrap_or(LAST_DEFAULT).to_string();
-        for other in conflicts(&defaults, LAST_ID, &last_key) { custom.insert(other, String::new()); }
-        let toggle_key = custom.get(TOGGLE_ID).map(String::as_str).unwrap_or(TOGGLE_DEFAULT).to_string();
-        for other in conflicts(&defaults, TOGGLE_ID, &toggle_key) { custom.insert(other, String::new()); }
-        match write(&custom) {
-            Ok(()) => { cx.global_mut::<Shortcuts>().custom = custom; self.shortcut_error = None; }
-            Err(e) => self.shortcut_error = Some((String::new(), e.to_string())),
-        }
-        rebuild(cx);
-        cx.refresh_windows();
-        cx.notify();
-    }
-
-    fn save_recorded_shortcut(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.shortcut_recording.clone() else { return };
-        if self.shortcut_strokes.is_empty() { return; }
-        match change(&id, Some(self.shortcut_strokes.join(" ")), cx) {
-            Ok(()) => { self.cancel_shortcut_recording(cx); self.shortcut_error = None; }
-            Err(e) => { self.shortcut_error = Some((id, e.to_string())); cx.clear_key_bindings(); }
-        }
-        cx.notify();
-    }
-
-    fn clear_shortcut(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.cancel_shortcut_recording(cx);
-        self.shortcut_error = change(id, Some(String::new()), cx).err().map(|e| (id.to_string(), e.to_string()));
-        cx.notify();
-    }
-
-    pub(crate) fn record_shortcut(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.shortcut_recording.clone() else { return false };
-        cx.stop_propagation();
-        if ev.is_held { return true; }
-        let plain = ev.keystroke.modifiers == Modifiers::default();
-        if plain && ev.keystroke.key == "escape" { self.cancel_shortcut_recording(cx); cx.notify(); return true; }
-        if plain && ev.keystroke.key == "enter" { self.save_recorded_shortcut(cx); return true; }
-        if plain && ev.keystroke.key == "backspace" { self.shortcut_strokes.pop(); self.shortcut_error = None; cx.notify(); return true; }
-        if matches!(ev.keystroke.key.as_str(), "shift" | "alt" | "ctrl" | "cmd" | "fn" | "control" | "platform" | "function") { return true; }
-        self.shortcut_error = None;
-        let m = ev.keystroke.modifiers;
-        if self.shortcut_strokes.is_empty() && !(m.platform || m.control || m.alt) {
-            self.shortcut_error = Some((id, first_group_hint().into()));
-        } else if self.shortcut_strokes.len() >= if is_global(&id) { 1 } else { 4 } {
-            self.shortcut_error = Some((id, tr("已达到组合键上限，请保存或按退格修改", "Save or press Backspace to edit the sequence").into()));
-        } else { self.shortcut_strokes.push(unparse(&ev.keystroke)); }
-        cx.notify(); true
-    }
-
-    fn shortcut_recorder(&self, cx: &mut Context<Self>) -> AnyElement {
-        let key = self.shortcut_strokes.join(" ");
-        let id = self.shortcut_recording.as_deref().unwrap_or("");
-        let replaced = conflicts(cx.global::<Shortcuts>(), id, &key).iter().map(|n| label(n).unwrap_or(n).to_string()).collect::<Vec<_>>();
-        div().flex().flex_col().gap(px(6.)).py(px(6.))
-            .child(div().text_size(px(12.)).text_color(Theme::text_caption()).child(if is_global(id) {
-                tr("按下组合键，回车保存 · Esc 取消 · 退格重录", "Press a shortcut, Enter to save · Esc to cancel · Backspace to edit")
-            } else { tr("连续输入最多四组，回车保存 · Esc 取消 · 退格修改", "Record up to four strokes, Enter to save · Esc to cancel · Backspace to edit") }))
-            .when(!replaced.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(Theme::text_caption()).child(format!("{}{}", tr("保存后将取消以下快捷键绑定：", "Saving will unbind: "), replaced.join("、")))))
-            .child(div().flex().gap(px(8.))
-                .when(!key.is_empty(), |d| d.child(crate::settings::link_button("shortcut-save", tr("保存", "Save")).on_click(cx.listener(|w, _, _, cx| w.save_recorded_shortcut(cx)))))
-                .child(crate::settings::link_button("shortcut-cancel", tr("取消", "Cancel")).on_click(cx.listener(|w, _, _, cx| { w.cancel_shortcut_recording(cx); cx.notify(); }))))
-            .into_any_element()
-    }
-
-    /// 快捷键's controls on the page title's line: 全部恢复默认 (once something
-    /// is changed) and a compact search field, like a toolbar search.
-    pub(crate) fn shortcut_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let customized = cx.try_global::<Shortcuts>().is_some_and(|s| s.custom.keys().any(|k| !is_global(k)));
-        div().flex_none().flex().items_center().gap(px(8.))
-            .when(customized, |d| d.child(crate::settings::link_button("shortcuts-reset-all", tr("全部恢复默认", "Reset all")).on_click(cx.listener(|w, _, _, cx| w.reset_all_shortcuts(cx)))))
-            .child(crate::design::Field::new("shortcuts-search").sized(crate::design::FieldSize::Sm).w(px(200.))
-                .child(crate::design::icon("search", 14., crate::design::color::muted_foreground()))
-                .child(div().flex_1().min_w_0().child(self.settings_filter.clone())))
-            .into_any_element()
-    }
-
-    pub(crate) fn shortcut_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let q = self.settings_filter.read(cx).query().trim().to_lowercase();
-        let customized = cx.try_global::<Shortcuts>().map(|s| s.custom.keys().filter(|k| !is_global(k)).cloned().collect::<Vec<_>>()).unwrap_or_default();
-        let mut groups: Vec<Vec<AnyElement>> = (0..GROUPS.len()).map(|_| vec![]).collect();
-        for (id, title, key) in rows(cx).into_iter().filter(|(id, _, _)| !is_global(id)) {
-            let Some((g, zh, en)) = info(&id) else { continue };
-            if !q.is_empty() && ![zh.to_lowercase(), en.to_lowercase(), pretty(&key).to_lowercase(), key.to_lowercase()].iter().any(|s| s.contains(&q)) && !fdl_core::spell::matches(zh, &q) { continue; }
-            let recording = self.shortcut_recording.as_ref() == Some(&id);
-            let error = self.shortcut_error.as_ref().filter(|(e, _)| *e == id).map(|(_, m)| m.clone());
-            let is_custom = customized.contains(&id);
-            let (rec, reset, clear) = (id.clone(), id.clone(), id.clone());
-            let shown_key = if recording { self.shortcut_strokes.join(" ") } else { key.clone() };
-            groups[g].push(div().group("shortcut-row").w_full().px(px(16.)).py(px(7.)).flex().flex_col().gap(px(2.))
-                .child(div().w_full().min_h(px(28.)).flex().items_center().gap(px(12.))
-                    .child(div().flex_1().min_w_0().text_size(px(13.)).line_height(px(20.)).child(title))
-                    .when(is_custom && !recording, |d| d.child(crate::settings::link_button(SharedString::from(format!("reset-{reset}")), tr("恢复默认", "Reset"))
-                        .on_click(cx.listener(move |w, _, _, cx| w.reset_shortcut(&reset, cx)))))
-                    .when(!recording && !key.is_empty(), |d| d.child(clear_button(SharedString::from(format!("clear-{clear}"))).on_click(cx.listener(move |w, _, _, cx| w.clear_shortcut(&clear, cx)))))
-                    .child(crate::settings::keycap(SharedString::from(id.clone()), &shown_key, recording)
-                        .on_click(cx.listener(move |w, _, window, cx| w.start_recording(&rec, window, cx)))))
-                .when(recording, |d| d.child(self.shortcut_recorder(cx)))
-                .children(error.map(|e| div().text_size(px(12.)).line_height(px(17.)).text_color(Theme::danger()).child(e)))
-                .into_any_element());
-        }
-        let empty = groups.iter().all(|g| g.is_empty());
-        let general_error = self.shortcut_error.as_ref().filter(|(id, _)| id.is_empty()).map(|(_, e)| e.clone());
-        // The system-wide shortcuts, laid out as the rest: a cleared key is off (not registered).
-        let global = global_key();
-        let last = key_of(cx, LAST_ID);
-        let toggle = key_of(cx, TOGGLE_ID);
-        let matches = |zh: &str, en: &str, key: &str| q.is_empty() || [zh.to_lowercase(), en.to_lowercase(), key.to_lowercase()].iter().any(|s| s.contains(&q)) || fdl_core::spell::matches(zh, &q);
-        let show_global = cfg!(target_os = "macos") && (matches("快速新建笔记", "Quick note", &pretty(&global)) || matches("打开上次使用的文档", "Open last used document", &pretty(&last)) || matches("显示 / 隐藏 Quiet", "Show / hide Quiet", &pretty(&toggle)));
-        let empty = empty && !show_global;
-        let global_row = |id: &'static str, n: u32, title: &'static str, key: String, default: &'static str, cx: &mut Context<Self>| {
-            let recording = self.shortcut_recording.as_deref() == Some(id);
-            // its own failure under it: a refused change, or a key the system wouldn't take
-            let error = self.shortcut_error.as_ref().filter(|(e, _)| e == id).map(|(_, e)| e.clone())
-                .or_else(|| (!key.is_empty()).then(|| crate::quick_note::hotkey_error(n)).flatten());
-            div().group("shortcut-row").w_full().px(px(16.)).py(px(7.)).flex().flex_col().gap(px(2.))
-                .child(div().w_full().min_h(px(28.)).flex().items_center().gap(px(12.))
-                    .child(div().flex_1().min_w_0().text_size(px(13.)).line_height(px(20.)).child(title))
-                    .when(key != default && !recording, |d| d.child(crate::settings::link_button(SharedString::from(format!("{id}-reset")), tr("恢复默认", "Reset")).on_click(cx.listener(move |w, _, _, cx| w.reset_shortcut(id, cx)))))
-                    .when(!recording && !key.is_empty(), |d| d.child(clear_button(SharedString::from(format!("{id}-clear"))).on_click(cx.listener(move |w, _, _, cx| w.clear_shortcut(id, cx)))))
-                    .child(crate::settings::keycap(SharedString::from(format!("{id}-key")), &if recording { self.shortcut_strokes.join(" ") } else { key }, recording).on_click(cx.listener(move |w, _, window, cx| w.start_recording(id, window, cx)))))
-                .when(recording, |d| d.child(self.shortcut_recorder(cx)))
-                .children(error.map(|e| div().text_size(px(12.)).line_height(px(17.)).text_color(Theme::danger()).child(e)))
-                .into_any_element()
-        };
-        let global_group = crate::settings::group("shortcuts-global", Some(tr("全局", "Global")), vec![
-            global_row("global", 1, tr("快速新建笔记", "Quick note"), global, GLOBAL_DEFAULT, cx),
-            global_row(LAST_ID, 2, tr("打开上次使用的文档", "Open last used document"), last, LAST_DEFAULT, cx),
-            // #408: brings Quiet to the front, or hides it when it is in front; no key by default.
-            global_row(TOGGLE_ID, 3, tr("显示 / 隐藏 Quiet", "Show / hide Quiet"), toggle, TOGGLE_DEFAULT, cx),
-        ]);
-        div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
-            .children(general_error.map(|e| div().px(px(4.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e)))
-            .when(show_global, |d| d.child(global_group))
-            .when(empty, |d| d.child(div().py(px(40.)).flex().justify_center().text_size(px(13.)).text_color(Theme::text_caption()).child(tr("没有匹配的快捷键", "No matching shortcuts"))))
-            .children(groups.into_iter().enumerate().filter(|(_, rows)| !rows.is_empty()).map(|(g, rows)| crate::settings::group(("shortcuts-group", g), Some(tr(GROUPS[g].0, GROUPS[g].1)), rows)))
-            .into_any_element()
-    }
-}
 
 #[cfg(test)]
 mod key_text_tests {
     use super::windows_keys as w;
     #[test]
     fn mac_key_text_reads_as_windows_keys() {
+        assert_eq!(w("⌘ D / ⌥ ⇧ I / ⌘ ⌥ ↑ / ⌘ ⌥ ↓"), "Ctrl+D / Alt+Shift+I / Ctrl+Alt+↑ / Ctrl+Alt+↓");
         assert_eq!(w("<code>⌘ ⌥ 1</code>"), "<code>Ctrl+Alt+1</code>");
         assert_eq!(w("<code>⌘ +</code> / <code>⌘ -</code>"), "<code>Ctrl++</code> / <code>Ctrl+-</code>");
         assert_eq!(w("<code>⌘ ⇧ &gt;</code>"), "<code>Ctrl+Shift+&gt;</code>");
