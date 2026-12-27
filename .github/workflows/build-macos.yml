@@ -30,7 +30,7 @@ jobs:
   build:
     name: macos-${{ matrix.arch }}
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -63,16 +63,6 @@ jobs:
         with:
           key: macos-${{ matrix.arch }}
           env-vars: MACOSX_DEPLOYMENT_TARGET
-
-      - name: Install the web panel toolchain
-        run: |
-          set -euo pipefail
-          ver=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
-          echo "wasm-bindgen $ver"
-          rustup target add wasm32-unknown-unknown
-          if [ ! -x "$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen" ]; then
-            cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
-          fi
 
       - name: Apply fork patches
         # 补丁在本工作区里按顺序应用（MindustryX 式 patch-first）：

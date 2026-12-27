@@ -1,4 +1,7 @@
-.github/workflows
+.github/workflows/build-linux.yml
+.github/workflows/build-macos.yml
+.github/workflows/build-windows.yml
+.github/workflows/sync-upstream.yml
 BUILDS.md
 docs/BUILDS.md
 patches

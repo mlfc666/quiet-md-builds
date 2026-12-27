@@ -29,7 +29,7 @@ jobs:
   build:
     name: windows-${{ matrix.arch }}
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 75
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false

@@ -18,15 +18,21 @@ cd "$(dirname "$0")/.."
 command -v zstd >/dev/null || { echo 'Install zstd.' >&2; exit 1; }
 
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-pkgrel=2
+pkgrel=1
 case $(uname -m) in
   x86_64)        pkgarch=x86_64 ;;
   aarch64|arm64) pkgarch=aarch64 ;;
   *) echo "unsupported machine: $(uname -m)" >&2; exit 1 ;;
 esac
 
-binary=${BIN:-${CARGO_TARGET_DIR:-target}/release/quiet_md}
-[[ -x $binary ]] || { echo "missing $binary; run: cargo build --release" >&2; exit 1; }
+bin_dir=${BIN_DIR:-${CARGO_TARGET_DIR:-target}/dist}
+if [[ ! -x $bin_dir/quiet_md || ! -x $bin_dir/quiet ]]; then
+  cargo build --profile dist --locked
+fi
+[[ -x $bin_dir/quiet_md && -x $bin_dir/quiet ]] || {
+  echo "missing $bin_dir/quiet_md or $bin_dir/quiet after cargo build --profile dist" >&2
+  exit 1
+}
 
 outdir=dist/linux
 mkdir -p "$outdir"
@@ -35,10 +41,11 @@ stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 install -d "$stage/usr/bin" "$stage/usr/share/applications" \
           "$stage/usr/share/icons/hicolor/512x512/apps" "$stage/usr/share/licenses/quiet-md"
 
-install -m755 "$binary" "$stage/usr/bin/quiet_md"
+install -m755 "$bin_dir/quiet_md" "$stage/usr/bin/quiet_md"
+# Linux 的 quiet 是 crates/cli 的独立二进制，不是 quiet_md 的别名；和上游 AppImage/
+# .deb/.tar.gz 一样两个程序都随包安装。
+install -m755 "$bin_dir/quiet" "$stage/usr/bin/quiet"
 ln -s quiet_md "$stage/usr/bin/quiet-md"
-# 上游 0.2.11 起 CLI 就是主二进制以 quiet 之名启动；补这个链接，命令行行为一致
-ln -s quiet_md "$stage/usr/bin/quiet"
 install -m644 packaging/linux/com.s1dashu.quietmd.desktop "$stage/usr/share/applications/"
 # The icon is a build-time nicety: fall back to the checked-in 1024px PNG when
 # ImageMagick is absent instead of failing the whole package.
@@ -59,7 +66,7 @@ cat > "$stage/.PKGINFO" <<EOF
 pkgname = quiet-md
 pkgbase = quiet-md
 pkgver = ${version}-${pkgrel}
-pkgdesc = Fast, local-first rich-text notes app drawn with GPUI
+pkgdesc = Quiet: local-first notes editor and command-line client
 url = https://quiet.md
 builddate = $(date -u +%s)
 packager = quiet-md-builds <noreply@github.com>
@@ -67,22 +74,21 @@ size = ${size}
 arch = ${pkgarch}
 license = MIT
 depend = fontconfig
-depend = freetype2
+depend = glibc
+depend = hicolor-icon-theme
+depend = libgcc
 depend = libxkbcommon
 depend = libxkbcommon-x11
 depend = libxcb
 depend = libx11
 depend = wayland
 depend = vulkan-icd-loader
-depend = openssl
-depend = zlib
-depend = bzip2
-depend = libpng
-depend = webkit2gtk-4.1
-depend = brotli
+depend = xdg-utils
+optdepend = webkit2gtk-4.1: printing and PDF export
 optdepend = vulkan-swrast: software Vulkan fallback for VMs
 optdepend = noto-fonts: Latin/CJK glyph coverage
 optdepend = noto-fonts-cjk: CJK glyph coverage
+optdepend = xdg-desktop-portal: native file picker
 EOF
 
 out="$outdir/quiet-md-${version}-${pkgrel}-${pkgarch}.pkg.tar.zst"

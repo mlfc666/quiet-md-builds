@@ -29,7 +29,7 @@ jobs:
   build:
     name: linux-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -55,10 +55,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config cmake clang \
-            libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev \
             libwayland-dev libx11-xcb-dev libvulkan-dev libssl-dev \
-            libxcb1-dev python3 imagemagick file wget libwebkit2gtk-4.1-dev \
-            dpkg-dev zsh libfuse2
+            libxcb1-dev python3 imagemagick fonts-noto-core fonts-noto-cjk \
+            zsync file wget dpkg-dev
 
       - name: Install Rust toolchain
         run: |
@@ -67,16 +67,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-${{ matrix.arch }}
-
-      - name: Install the web panel toolchain
-        run: |
-          set -euo pipefail
-          ver=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p' | head -1)
-          echo "wasm-bindgen $ver"
-          rustup target add wasm32-unknown-unknown
-          if [ ! -x "$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen" ]; then
-            cargo install wasm-bindgen-cli --version "$ver" --root "$HOME/.local/wasm-bindgen-$ver" --locked
-          fi
 
       - name: Apply fork patches
         # 补丁在本工作区里按顺序应用（MindustryX 式 patch-first）：
@@ -111,8 +101,8 @@ jobs:
       - name: Collect packages
         run: |
           mkdir -p artifacts
-          cp dist/linux/*.deb dist/linux/*.sha256 artifacts/ 2>/dev/null || true
-          cp dist/linux/*.tar.gz artifacts/ 2>/dev/null || true
+          cp dist/linux/*.deb dist/linux/*.deb.sha256 artifacts/ 2>/dev/null || true
+          cp dist/linux/*.tar.gz dist/linux/*.tar.gz.sha256 artifacts/ 2>/dev/null || true
           cp dist/linux/*.pkg.tar.zst dist/linux/*.pkg.tar.zst.sha256 artifacts/ 2>/dev/null || true
           cp dist/linux/*.AppImage* artifacts/ 2>/dev/null || true
           ls -la artifacts

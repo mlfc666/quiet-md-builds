@@ -1,12 +1,12 @@
 # Prebuilt packages
 
-Every `v*` tag starts four jobs; each one attaches its packages to the matching
+Every `v*` tag starts three build workflows; each one attaches its packages to the matching
 release.
 
 | Platform | Runner | Architecture | Files |
 | --- | --- | --- | --- |
 | Linux | `ubuntu-22.04` | x86_64 | `.deb`, `.pkg.tar.zst`, `.tar.gz`, `.AppImage` |
-| Linux | `ubuntu-24.04-arm` | aarch64 | `.deb`, `.pkg.tar.zst`, `.tar.gz` |
+| Linux | `ubuntu-24.04-arm` | aarch64 | `.pkg.tar.zst`, `.tar.gz` |
 | macOS | `macos-15` | Apple Silicon | `quiet-md-<ver>-macos-arm64-unsigned.zip` |
 | macOS | `macos-15` | Intel (cross) | `quiet-md-<ver>-macos-x86_64-unsigned.zip` |
 | Windows | `windows-2022` | x64 | `quiet-md-<ver>-windows-x64-setup.exe` |
@@ -56,7 +56,7 @@ driver is required at runtime (Mesa on ARM devices works).
 ## Building locally
 
 ```sh
-cargo build --release --locked          # macOS / Windows / Linux
+cargo build --release --locked          # quick everyday build / tests
 scripts/package-deb.sh                  # Linux .deb
 scripts/package-linux.sh                # Linux tarball
 scripts/package-appimage.sh             # Linux AppImage (x86_64)
@@ -72,12 +72,16 @@ scripts/package-windows.ps1             # Windows installer (needs Inno Setup 6)
 * `main` is a snapshot of the newest upstream release tag's tree plus this
   fork's overlay files (`scripts/fork-overlay.txt`), committed with the
   upstream tag commit as second parent so changelogs still work.
-* Source changes to upstream files live in `patches/stable/` as
+* Source changes to upstream files, when the fork needs any, live in
+  `patches/stable/` as
   `git format-patch` files. Before pushing a snapshot the sync script replays the
   patch set with `git am -3` in a scratch worktree; if upstream changed or
   absorbed a patch, the sync fails with the offending files instead of
   publishing an empty release. The build workflows replay the same patch set
   before compiling.
+  There are **no patches currently**: upstream v0.2.14 added Linux WebKitGTK PDF
+  export (`src/printing/webkit.rs`, upstream commit `a60e455c`), so the fork
+  uses upstream's implementation and removed its duplicate patch.
 * Overlay files are copied from `main`, never merged, so this fork's workflows,
   packaging scripts and docs cannot conflict with upstream's own files.
 * A `v<version>` tag is then created on the snapshot commit and the three build
