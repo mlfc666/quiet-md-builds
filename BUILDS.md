@@ -14,9 +14,11 @@
 能在该基线上用 `git am -3` 重放，然后创建/更新同名 tag 并触发三个平台的构建。
 上游改写历史、补丁被上游吸收，都不会让合并卡死；补丁打不上时同步或构建会明确失败。
 
-本仓库目前**不保留任何上游源码补丁**：Linux 的 WebKitGTK PDF 导出已由上游在 `v0.2.14`
-实现，本仓库直接使用上游的 `src/printing/webkit.rs`，不要重复打旧补丁。以后如需改动，
-补丁放在 `patches/stable/` 里，构建时由
+本仓库目前只保留一条 Linux PDF 稳定性补丁：
+`patches/stable/0001-linux-webkit-software-rendering.patch`。上游 `v0.2.14` 已经自带
+WebKitGTK PDF 导出（`src/printing/webkit.rs`），旧补丁已经删除；当前补丁只让 PDF helper
+禁用 WebKit 硬件加速，避免 Wayland/NVIDIA 无 OpenGL context 时崩溃。补丁放在
+`patches/stable/` 里，构建时由
 `scripts/apply-fork-patches.sh` 重放；fork 自己新增的文件通过 `scripts/fork-overlay.txt`
 在快照时覆盖进去。详见 [patches/README.md](patches/README.md)。
 

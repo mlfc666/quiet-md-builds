@@ -79,9 +79,11 @@ scripts/package-windows.ps1             # Windows installer (needs Inno Setup 6)
   absorbed a patch, the sync fails with the offending files instead of
   publishing an empty release. The build workflows replay the same patch set
   before compiling.
-  There are **no patches currently**: upstream v0.2.14 added Linux WebKitGTK PDF
-  export (`src/printing/webkit.rs`, upstream commit `a60e455c`), so the fork
-  uses upstream's implementation and removed its duplicate patch.
+  The fork keeps one Linux PDF stability patch:
+  `0001-linux-webkit-software-rendering.patch`. It disables WebKit hardware
+  acceleration in the WebKitGTK PDF helper, preventing an abort when a Wayland
+  driver (notably NVIDIA) cannot create an OpenGL context. The old duplicate
+  WebKitGTK PDF implementation was removed after upstream added its own in v0.2.14.
 * Overlay files are copied from `main`, never merged, so this fork's workflows,
   packaging scripts and docs cannot conflict with upstream's own files.
 * A `v<version>` tag is then created on the snapshot commit and the three build

@@ -6,7 +6,7 @@
 
 | 目录 | 用在哪些构建 | 示例 |
 | --- | --- | --- |
-| `stable/` | 所有正式版 `v<version>` tag | 当前没有补丁；新增示例 `patches/stable/0001-fix.patch` |
+| `stable/` | 所有正式版 `v<version>` tag | `patches/stable/0001-linux-webkit-software-rendering.patch` |
 
 规则：
 
@@ -14,9 +14,11 @@
   文件名以四位序号开头，顺序即依赖顺序。
 - 默认用上游原样文件，fork 只通过补丁修改上游代码；fork 自己新增、不覆盖上游的文件放在
   `scripts/fork-overlay.txt` 里，由同步脚本从 `main` 覆盖进快照分支。
-- 上游已经合并同类实现时，要把对应补丁从 `stable/` 删掉。Linux WebKitGTK PDF 导出
-  在 `v0.2.14` 已由上游实现（`src/printing/webkit.rs`，上游提交 `a60e455c`），本仓库
-  同步到 `v0.2.17` 时删除了原来的 `0001-linux-webkitgtk-pdf.patch`。
+- 上游已经合并同类实现时，要把对应补丁从 `stable/` 删掉。原来的
+  `0001-linux-webkitgtk-pdf.patch` 已在上游 `v0.2.14`（`src/printing/webkit.rs`，
+  提交 `a60e455c`）后被删除。当前 `0001-linux-webkit-software-rendering.patch`
+  只修复 Wayland/NVIDIA 无 OpenGL context 时 PDF helper 崩溃，禁用 WebKit 硬件加速，
+  不改上游的 WebKitGTK 功能。
 - 本仓库只跟上游正式 tag，不跟上游 `main`；因此补丁只需在发版的 tag 上可应用。
 - `scripts/sync-upstream.sh` 在推快照分支前会在临时工作树里真正重放对应补丁集；
   打不上就让同步失败，不会发布一个构建必然失败的 tag。
