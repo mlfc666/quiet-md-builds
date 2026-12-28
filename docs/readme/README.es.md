@@ -74,7 +74,7 @@ Las pizarras son un tablero portado de Excalidraw: formas, flechas que siguen un
 
 ### Organiza en carpetas de verdad
 
-La barra lateral agrupa tus carpetas de primer nivel; al abrir una, su página muestra las subcarpetas como pilas de sus páginas y la vista de lista ordena por cualquier columna. Añade cualquier carpeta del ordenador con **Añadir carpeta** y se usa donde está. Mantén una nota sobre una carpeta y se abrirá sola; las carpetas pueden ir dentro de otras carpetas, las páginas y carpetas pasan de una carpeta de primer nivel a otra, y cada movimiento se puede deshacer. Fija notas arriba en la barra lateral, busca en todos los títulos y líneas desde el icono de búsqueda o con `⌘ J`, y busca y reemplaza dentro de una nota, también con expresiones regulares. Las notas eliminadas esperan en la papelera los días que elijas. Un archivo Markdown abierto por separado se abre en una pestaña nueva y se edita donde está.
+La barra lateral agrupa tus carpetas de primer nivel; al abrir una, su página muestra las subcarpetas como pilas de sus páginas y la vista de lista ordena por cualquier columna. Añade cualquier carpeta del ordenador con **Añadir carpeta** y se usa donde está. Mantén una nota sobre una carpeta y se abrirá sola; las carpetas pueden ir dentro de otras carpetas, las páginas y carpetas pasan de una carpeta de primer nivel a otra, y cada movimiento se puede deshacer. Fija notas arriba en la barra lateral, busca en todos los títulos y líneas desde el icono de búsqueda o con `⌘ J`, y busca y reemplaza dentro de una nota, también con expresiones regulares. Las notas eliminadas esperan en la papelera los días que elijas. Quiet también abre archivos PDF, de código y de texto (más de 200 extensiones): elige **Abrir con › Quiet** y se editan donde están, igual que un archivo Markdown.
 
 ### Trae tus notas
 
@@ -121,16 +121,14 @@ Importar desde otra app… (en el menú Archivo) busca en el ordenador tus bibli
 
 | Plataforma | Paquete | Requisitos |
 |---|---|---|
-| **macOS** (Apple Silicon) | [quiet-md-macos-arm64.dmg](https://download.quiet.md/latest/quiet-md-macos-arm64.dmg) | macOS 13 o posterior |
-| **Windows** (x64) | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) | Windows 10 versión 1809 o posterior |
-| **Windows** (x64, portable) | [quiet-md-windows-x64-portable.zip](https://download.quiet.md/latest/quiet-md-windows-x64-portable.zip) | Windows 10 versión 1809 o posterior |
+| **macOS** (Apple Silicon) | [quiet-md-macos-arm64.dmg](https://download.quiet.md/latest/quiet-md-macos-arm64.dmg) **Recomendado** | macOS 13 o posterior |
+| **Windows** (x64) | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) **Recomendado** | Windows 10 versión 1809 o posterior |
 | **Linux** (x86_64, experimental) | [quiet-md-x86_64.AppImage](https://download.quiet.md/latest/quiet-md-x86_64.AppImage) | glibc 2.35 o posterior (Ubuntu 22.04 o más reciente) |
 | **Linux** (x86_64, experimental) | [quiet-md_amd64.deb](https://download.quiet.md/latest/quiet-md_amd64.deb) | Debian/Ubuntu x86_64 |
 | **macOS** (Intel) | [quiet-md-macos-x86_64.dmg](https://download.quiet.md/latest/quiet-md-macos-x86_64.dmg) | macOS 13 o posterior |
 
 - **macOS**: abre el `.dmg`, arrastra Quiet al acceso directo de Aplicaciones que hay al lado y ábrela desde Aplicaciones. La app y la imagen de disco están firmadas y notarizadas por Apple. El `.zip` de la página de Releases contiene la misma app; es lo que descargan las actualizaciones integradas. También puedes instalarla con Homebrew: `brew install --cask quiet-md` (también pone `quiet` en tu PATH).
 - **Windows**: ejecuta el instalador. Por defecto se instala solo para el usuario actual, y desinstalarla nunca borra tus notas. Si aparece SmartScreen en el primer arranque, haz clic en **Más información → Ejecutar de todas formas**.
-- **Windows portable**: descomprime el ZIP y ejecútala, sin instalar nada. Los ajustes, los registros, las cachés y tu sesión de sincronización se guardan en una carpeta `data` junto al programa, así que puedes llevar la carpeta entera en un USB o a otro ordenador (tu sesión va con ella: ciérrala antes de dársela a otra persona); tu biblioteca sigue en la carpeta que elegiste. No se actualiza sola: descomprime un ZIP más reciente encima.
 - **Linux** (experimental): `chmod +x quiet-md-*.AppImage` y ejecútala; sin FUSE, añade `--appimage-extract-and-run`. La AppImage admite actualizaciones desde la app a partir de la 0.1.10; las versiones de Linux anteriores necesitan una instalación manual una sola vez. Por ahora solo se ha probado a mano en Omarchy con Wayland; consulta las [notas para Linux](../../CONTRIBUTING.md#linux-experimental).
 - **Linux .deb** (Debian, Ubuntu): `sudo apt install ./quiet-md_*_amd64.deb`; incluye la herramienta de línea de comandos `quiet`. El .deb no se actualiza desde la app: instala un .deb más reciente encima, o usa la AppImage para las actualizaciones desde la app.
 - **Arch Linux**: descarga `quiet-md-bin-*-x86_64.pkg.tar.zst` de la [última versión](https://github.com/s1dashu/quiet-md/releases/latest) y ejecuta `sudo pacman -U ./quiet-md-bin-*-x86_64.pkg.tar.zst`; incluye la herramienta de línea de comandos `quiet`. No se actualiza desde la app: instala el paquete de la siguiente versión de la misma forma. El `quiet-md-bin` del AUR está desactualizado hasta que podamos hacernos cargo de él (el registro en el AUR está en pausa).
@@ -138,6 +136,17 @@ Importar desde otra app… (en el menú Archivo) busca en el ordenador tus bibli
 También puedes descargarla desde [quiet.md](https://quiet.md/?lang=en). Todas las versiones y sus sumas SHA-256 están en [GitHub Releases](https://github.com/s1dashu/quiet-md/releases).
 
 En el primer arranque, Quiet abre directamente una carpeta **Quiet Notes** en tus Documentos (o la carpeta `Quiet.md` que creó una versión anterior) con la guía **Getting started**: un recorrido de diez minutos por las funciones principales. Nunca sobrescribe las notas que ya tengas. Añade otras carpetas o trae notas de otras apps cuando quieras, desde el menú Archivo.
+
+<details>
+<summary>Otras descargas</summary>
+
+**Windows** (x64, portable) · Windows 10 versión 1809 o posterior · **Actualización manual**
+
+[quiet-md-windows-x64-portable.zip](https://download.quiet.md/latest/quiet-md-windows-x64-portable.zip)
+
+**Windows portable**: descomprime el ZIP y ejecútala, sin instalar nada. Los ajustes, los registros, las cachés y tu sesión de sincronización se guardan en una carpeta `data` junto al programa, así que puedes llevar la carpeta entera en un USB o a otro ordenador (tu sesión va con ella: ciérrala antes de dársela a otra persona); tu biblioteca sigue en la carpeta que elegiste. No se actualiza sola: descomprime un ZIP más reciente encima.
+
+</details>
 
 ## Sincroniza a través de tu propio servidor
 
@@ -176,7 +185,8 @@ Gracias a todas las personas que han ayudado a construir Quiet. Los issues son b
 
 ## Novedades recientes
 
-- **0.2.17** (25 dic) En el escritorio, elige Tres columnas en Ajustes → Apariencia → Diseño de la ventana para ver las carpetas, la lista de notas y el texto a la vez. Mejoras al pegar imágenes web, reproducir GIF, actualizar imágenes en la pizarra, guardar tablas Markdown, importar enlaces y el orden de los subdocumentos de SiYuan y exportar enlaces PDF en Linux.
+- **0.2.18** (28 dic) En Mac con chip de Apple y Windows x64 puedes anotar y firmar archivos PDF, editar archivos de código y texto directamente y consultar notas Markdown en una carpeta de tarjetas. Las carpetas que solo contienen imágenes se abren como galerías. También puedes poner una portada a cada carpeta. Al hacer clic en una nota abierta vuelves a su pestaña. Una nueva opción permite pegar una URL como enlace en el texto seleccionado. En Windows, el instalador añade Quiet al menú «Abrir con» sin cambiar la aplicación predeterminada. Si Quiet no aparece tras actualizar desde la aplicación, vuelve a ejecutar el instalador. Las demás plataformas siguen en la versión 0.2.17.
+- **0.2.17** (25 dic) Vista opcional de tres columnas y mejoras al pegar imágenes, usar tablas Markdown e importar desde SiYuan.
 - **0.2.16** (22 dic) Los archivos grandes se abren antes, la escritura es más fluida y las notas se abren en pestañas nuevas por defecto.
 - **0.2.15** (21 dic): una imagen copiada sola se pega como imagen en otras aplicaciones, también fotos grandes e imágenes de la web; las cuentas atrás con aviso envían una notificación del sistema al terminar; un salto de línea en una celda ya no se superpone; chino en el texto de las pizarras en Windows; vuelve la animación al pasar sobre las tarjetas de carpetas.
 - **0.2.14** (20 dic): vista previa de archivos .html; inserta otra página y edítala ahí mismo; copiar formato; las imágenes junto a su página, en una carpeta «nombre.assets»; varios cursores; subida de imágenes con PicGo; escribir sigue siendo rápido en páginas de un millón de caracteres; PDF e impresión en Linux; la sincronización pasa del cifrado de extremo a extremo a la autenticación por cuenta, sin afectar a las versiones anteriores.

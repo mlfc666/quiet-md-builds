@@ -10,7 +10,17 @@ raise unless contributors.fetch(true).keys.sort == %w[schedule workflow_dispatch
 raise unless contributors[true]["schedule"] == [{"cron" => "23 4 * * *"}]
 raise unless ci.fetch(true).keys.sort == %w[pull_request schedule workflow_dispatch]
 raise unless ci[true]["schedule"] == [{"cron" => "0 7 * * *"}]
+
+# A release with only Windows and Apple Silicon assets must not replace Arch's package.
+aur = YAML.load_file(File.join(__dir__, "workflows/aur.yml")).fetch("jobs").fetch("aur").fetch("if")
+raise unless aur.include?("github.event_name == 'workflow_dispatch' ||")
+raise unless aur.include?("contains(format('{0}|', join(github.event.release.assets.*.name, '|')), '.AppImage|')")
+raise unless aur.include?("!github.event.release.prerelease")
+
 jobs = ci.fetch("jobs")
+mac = ci.fetch(true).fetch("workflow_dispatch").fetch("inputs").fetch("alternate_mac")
+raise unless mac.fetch("type") == "boolean" && mac.fetch("default") == false
+raise unless jobs.fetch("check").fetch("runs-on") == "${{ inputs.alternate_mac && 'macos-26' || 'macos-15' }}"
 gate = jobs.fetch("gate").fetch("steps").first.fetch("run")
 %w[check windows-build linux-build web-panel android-build].each do |job|
   raise job unless jobs[job]["needs"] == "gate" && jobs[job]["if"] == "needs.gate.outputs.full == 'true'"
