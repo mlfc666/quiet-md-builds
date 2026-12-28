@@ -4,6 +4,10 @@ name: sync-upstream
 #
 #   main   the newest upstream release tag's tree + this fork's overlay files
 #
+# Runs once a day at 00:00 Asia/Shanghai and checks whether upstream has a new
+# release tag. A tag already released here is a no-op; only a new tag is
+# snapshotted, patch-checked, tagged and built.
+#
 # Only upstream *tags* (vX.Y.Z) are followed. Upstream's branch history is never
 # merged: each run copies the tag's tree, overlays the fork-owned files
 # (scripts/fork-overlay.txt), and proves the fork's patch series applies
@@ -14,8 +18,9 @@ name: sync-upstream
 # is this snapshot.
 on:
   schedule:
-    # Hourly: cheap — a run with nothing new to release finishes in under a minute.
-    - cron: '17 * * * *'
+    # Daily at 00:00 Asia/Shanghai (16:00 UTC the previous day). A run with
+    # nothing new finishes in under a minute.
+    - cron: '0 16 * * *'
   workflow_dispatch:
     inputs:
       force:

@@ -6,14 +6,12 @@ name: build-windows
 on:
   workflow_dispatch:
     inputs:
-      # Dispatch inputs are kept for manual pre-release tests. Stable releases
-      # come from sync-upstream as tags; no daily workflow runs on a schedule.
+      # Dispatched by sync-upstream when upstream has a new release tag.
+      # No push trigger: the sync workflow already dispatches the build.
       prerelease:
         description: 'Attach the files to a pre-release'
         type: boolean
         default: false
-  push:
-    tags: ['v*']
   pull_request:
     paths:
       - '.github/workflows/build-windows.yml'
@@ -110,7 +108,7 @@ jobs:
         with:
           files: artifacts/*
           fail_on_unmatched_files: false
-          # `inputs` is empty on a tag push, so a stable release stays one.
+          # sync-upstream dispatches stable builds with prerelease=false.
           prerelease: ${{ inputs.prerelease || false }}
           make_latest: ${{ inputs.prerelease && 'false' || 'legacy' }}
           # A re-run of the same release overwrites the files an earlier run uploaded.

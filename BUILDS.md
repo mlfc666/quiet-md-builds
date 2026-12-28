@@ -9,7 +9,7 @@
 | --- | --- |
 | `main` | 上游最新正式 tag 的树 + 本仓库自有文件（`scripts/fork-overlay.txt`），正式版从这里构建 |
 
-`sync-upstream.yml` 每小时检查一次上游有没有新 tag：有就把它快照进 `main`
+`sync-upstream.yml` 每天北京时间 00:00 检查一次上游有没有新 tag：有就把它快照进 `main`
 （不合并上游历史，只取 tree），在推送前先验证 `patches/stable/*.patch`
 能在该基线上用 `git am -3` 重放，然后创建/更新同名 tag 并触发三个平台的构建。
 上游改写历史、补丁被上游吸收，都不会让合并卡死；补丁打不上时同步或构建会明确失败。
@@ -43,7 +43,7 @@ sha256sum -c quiet-md-0.1.15-linux-x86_64.tar.gz.sha256
 
 | 文件 | 作用 |
 | --- | --- |
-| `.github/workflows/sync-upstream.yml` | 每小时检查上游 release tag；有新的就快照到 `main`、验证补丁并触发正式构建 |
+| `.github/workflows/sync-upstream.yml` | 每天北京时间 00:00 检查上游 release tag；有新的就快照到 `main`、验证补丁并触发正式构建 |
 | `.github/workflows/build-{linux,macos,windows}.yml` | 真正的编译与打包，构建前应用 `patches/stable/` 补丁集 |
 | `scripts/sync-upstream.sh` | 按「上游 tag 树 + `scripts/fork-overlay.txt`」快照 `main`，并在推送前验证补丁可应用 |
 | `scripts/apply-fork-patches.sh` | 在 CI 工作区用 `git am -3` 顺序应用补丁；冲突即失败并列文件 |

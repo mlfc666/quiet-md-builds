@@ -1,7 +1,7 @@
 # Prebuilt packages
 
-Every `v*` tag starts three build workflows; each one attaches its packages to the matching
-release.
+A new upstream release tag starts three build workflows; each one attaches its packages to the
+matching release. The daily sync is what dispatches them.
 
 | Platform | Runner | Architecture | Files |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ scripts/package-windows.ps1             # Windows installer (needs Inno Setup 6)
 
 ## Automatic upstream sync
 
-`sync-upstream.yml` runs hourly and on demand. **Only upstream release tags
+`sync-upstream.yml` runs daily at 00:00 Asia/Shanghai and on demand. **Only upstream release tags
 (`vX.Y.Z`) are followed** — upstream's `main` branch is not tracked.
 
 * `main` is a snapshot of the newest upstream release tag's tree plus this
