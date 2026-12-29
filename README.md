@@ -222,7 +222,8 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
-- **0.2.18** (Dec 28) On Apple Silicon Macs and Windows x64, you can now annotate and sign PDFs, edit code and text files in place, and browse Markdown notes in card folders. Picture folders open as galleries, and folders can have covers. Clicking an open note returns to its tab. You can also paste a URL as a link on selected text. On Windows, the installer adds Quiet to Open With and leaves your default app unchanged. If Quiet is missing after an in-app update, rerun the installer. Other platforms stay on 0.2.17.
+- **0.2.19** (Dec 28) On Apple Silicon Macs and Windows x64, Quiet can find library images again after you move a Markdown note to a different folder depth outside Quiet. Folders that contain only a note’s attachment folder stay visible after a rescan. You can also delete restored folders again, navigate between pinned tabs and reopen the last document when tab history is missing. Markdown imports preserve spacing more faithfully, and pasting into merged cells no longer leaves partial changes.
+- **0.2.18** (Dec 28) PDF annotations and signatures, in-place code and text editing, and card folders for Markdown notes.
 - **0.2.17** (Dec 25) Optional three-column layout, improved image pasting, Markdown tables and SiYuan imports.
 - **0.2.16** (Dec 22) Faster opening of large files, smoother typing and a new tab by default when opening notes.
 - **0.2.15** (Dec 21): a picture copied alone pastes as a picture in other apps, big photos and web pictures too; countdowns set to notify post a system notification when they end; a line break in a table cell no longer overlaps; Chinese in board text on Windows; folder cards animate on hover again.

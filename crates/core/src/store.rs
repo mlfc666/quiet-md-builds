@@ -2439,7 +2439,7 @@ impl Store {
         // 评论, kept beside it (comments.md 3).
         self.read_comments(id, &mut doc);
         // A library file's `![](pics/a.png)` is beside it, as anywhere else.
-        if self.base(id).is_none() && let Some(dir) = self.path(id).parent() { crate::markdown::resolve_present(&mut doc.blocks, dir); }
+        if self.base(id).is_none() && let Some(dir) = self.path(id).parent() { crate::markdown::resolve_page_images(&mut doc.blocks, dir, Some(&self.top_dir)); }
         // Obsidian's `![[picture.png]]` shows as the picture; the file keeps saying `![[…]]`.
         if text.contains("![[") && let Some((dir, vault)) = self.wiki_dirs(id) { crate::markdown::wiki_images(&mut doc.blocks, &dir, Some(&vault)); }
         // …and `![[page]]` as the page, editable in place (#831).
@@ -2517,7 +2517,7 @@ impl Store {
         let (doc, disk, top, file, slot, id) = (doc.clone(), disk.to_string(), self.top_dir.clone(), self.path(id), self.reads_as.clone(), id.to_string());
         Some(move || {
             let mention = |to: &str| mentions.get(to).cloned();
-            let (text, files) = markdown_text(&doc, Some(&disk), &MdWrite { top: &top, file: &file, base: None, name: None, copied: copied.as_ref(), mentions: Some(&mention) });
+            let (text, files) = markdown_text(&doc, Some(&disk), &MdWrite { relocating: false, top: &top, file: &file, base: None, name: None, copied: copied.as_ref(), mentions: Some(&mention) });
             // (pictures to copy beside it: the window's save does that)
             if !files.is_empty() { return }
             let r = ReadsAs { disk: text_hash(&disk), text: std::sync::Arc::new(text), links, mentions, copied };
@@ -2572,6 +2572,7 @@ impl Store {
         let here = |src: &str| -> Option<(PathBuf, bool)> {
             if src.is_empty() || src.contains("://") || src.starts_with("data:") { return None }
             if !crate::paths::is_absolute_anywhere(src) {
+                if assets_only && crate::library_paths::page_asset_suffix(src).is_some() { return None }
                 // As `image_path_in` has read them: a folder in it, no scheme.
                 if !(src.contains(['/', '\\']) && !src.contains(':')) { return None }
                 let at: Vec<PathBuf> = tops().iter().map(|t| crate::paths::resolve(src, t)).collect();
@@ -2647,6 +2648,7 @@ impl MarkdownMeta {
 /// `SaveJob` on another thread): its file, the folder of a 本机文件 and its name, the copies
 /// already made beside it, and where the pages it mentions are.
 pub(super) struct MdWrite<'a> {
+    pub relocating: bool,
     pub top: &'a Path,
     pub file: &'a Path,
     pub base: Option<&'a Path>,
@@ -2667,7 +2669,7 @@ pub(super) fn markdown_text(doc: &Document, disk: Option<&str>, w: &MdWrite) -> 
     // A file in an Obsidian vault (in this library) puts new attachments where the vault does (#513).
     let attach = dir.and_then(|d| d.ancestors().find(|v| v.starts_with(w.top) && v.join(".obsidian").fs_is_dir())).map(crate::markdown::Attach::of);
     let out = crate::markdown::write_file_with(doc, &front, &crate::markdown::Options {
-        library_dir: Some(w.top), base: w.base, name: w.name, copied: w.copied, original: disk,
+        library_dir: Some(w.top), relocating: w.relocating, base: w.base, name: w.name, copied: w.copied, original: disk,
         wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions: w.mentions, attach: attach.as_ref(), tables: Some(crate::table::block_markdown), ..Default::default()
     });
     let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
@@ -2682,6 +2684,10 @@ impl Store {
     /// `serialize_doc`, and the library files a 本机文件 needs copied beside
     /// it: (source, path relative to its folder).
     fn serialize_with_copies(&self, id: &str, doc: &Document, disk: Option<&str>) -> (String, Vec<(PathBuf, String)>) {
+        self.serialize_at(id, doc, disk, false)
+    }
+
+    fn serialize_at(&self, id: &str, doc: &Document, disk: Option<&str>, relocating: bool) -> (String, Vec<(PathBuf, String)>) {
         if self.kind(id) == DocKind::Board { return (crate::whiteboard::write_file(doc), vec![]); }
         if self.kind(id) == DocKind::Table { return (String::new(), vec![]); }
         if !self.is_markdown(id) {
@@ -2705,7 +2711,7 @@ impl Store {
             .map(|m| format!("{}{}", crate::paths::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" }));
         let mentions: Option<&dyn Fn(&str) -> Option<String>> = (base.is_none() && !self.flat).then_some(&mention);
         let file = self.path(id);
-        markdown_text(doc, disk, &MdWrite { top: &self.top_dir, file: &file, base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), mentions })
+        markdown_text(doc, disk, &MdWrite { relocating, top: &self.top_dir, file: &file, base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), mentions })
     }
     /// Take the library's write lock and adopt what other copies wrote since
     /// this one last looked. Every change is written through, so memory holds
@@ -3123,7 +3129,7 @@ impl Store {
             });
             let mentioned = !markdown && doc.doc_links().iter().any(|l| self.index.get(&l.target).is_some_and(|t| crate::paths::relative(&was, was_at.get(&l.target).unwrap_or(&t.rel)) != crate::paths::relative(&dir, &t.rel)));
             if !relinked && !resourced && !mentioned { continue; }
-            let out = self.serialize_doc(&k, &doc, markdown.then_some(text.as_str()));
+            let out = self.serialize_at(&k, &doc, markdown.then_some(text.as_str()), was != dir).0;
             if out == text { continue; }
             self.keep_version(&k, &text, true, false);
             kept = true;
@@ -4107,6 +4113,17 @@ impl Store {
 
     /// `create_markdown` into folder `parent`, like `create_from_in`.
     pub fn create_markdown_in(&mut self, doc: &Document, front: &str, parent: Option<&str>) -> Result<String> {
+        self.create_markdown_with(doc, front, parent, None)
+    }
+
+    /// Import the source as read (after any SiYuan conversion). With no
+    /// attachment paths to localise, retain even spacing the model can't express.
+    pub fn import_markdown_in(&mut self, doc: &Document, source: &str, parent: Option<&str>) -> Result<String> {
+        let front = crate::markdown::front_matter(source.trim_start_matches('\u{feff}')).0;
+        self.create_markdown_with(doc, front, parent, doc.asset_sources().is_empty().then_some(source))
+    }
+
+    fn create_markdown_with(&mut self, doc: &Document, front: &str, parent: Option<&str>, source: Option<&str>) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let lock = self.begin_write()?;
         self.validate_folder(None, parent)?;
@@ -4120,11 +4137,15 @@ impl Store {
             self.index.insert(id.clone(), Meta { created: t, modified: t, rel, ..Default::default() });
             derive_tree(&mut self.index);
         }
-        // Its pictures relative to its folder, as a save writes them: the library can move.
-        let file = self.path(&id);
-        // The page's own 属性 when it has some; else the front matter it was given.
-        let front = match doc.props.as_deref().filter(|y| !crate::props::is_empty(y)) { Some(yaml) => crate::markdown::framed_front(yaml, front), None => front.to_string() };
-        let text = format!("{front}{}", crate::markdown::write_file_with(doc, "", &crate::markdown::Options { library_dir: Some(&self.top_dir), dir: file.parent(), tables: Some(crate::table::block_markdown), ..Default::default() }).text);
+        let rendered;
+        let text = if let Some(source) = source { source } else {
+            // Its pictures relative to its folder, as a save writes them: the library can move.
+            let file = self.path(&id);
+            // The page's own 属性 when it has some; else the front matter it was given.
+            let front = match doc.props.as_deref().filter(|y| !crate::props::is_empty(y)) { Some(yaml) => crate::markdown::framed_front(yaml, front), None => front.to_string() };
+            rendered = format!("{front}{}", crate::markdown::write_file_with(doc, "", &crate::markdown::Options { library_dir: Some(&self.top_dir), dir: file.parent(), tables: Some(crate::table::block_markdown), ..Default::default() }).text);
+            &rendered
+        };
         if let Err(e) = self.write_file(&self.path(&id), text.as_bytes()).and_then(|_| self.save_index()) { self.index.remove(&id); return Err(e); }
         self.record_file_change(&id, None);
         drop(lock);
@@ -4385,7 +4406,7 @@ impl Store {
     }
 
     /// A sync or interrupted restore can leave an unindexed duplicate (#905).
-    /// Never replace another revision, a folder, a link, or a recorded item.
+    /// Never replace another revision, a nonempty folder, a link, or a recorded item.
     fn trash_available(&self, id: &str, target: &Path) -> bool {
         // A synced trash record may arrive before its file. Its ID is reserved
         // even when the target is missing, possibly with a different extension.
@@ -4394,7 +4415,20 @@ impl Store {
             Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
             Ok(m) => m,
         };
-        if !existing.is_file() || crate::vfs::is_dataless(target) { return false }
+        if crate::vfs::is_dataless(target) { return false }
+        if existing.is_dir() {
+            // A restored folder can leave an empty shell. Even a hidden file
+            // or a failed listing keeps the whole group out of the trash.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if existing.file_attributes() & 0x400 != 0 { return false } // FILE_ATTRIBUTE_REPARSE_POINT
+            }
+            return self.index.get(id).is_some_and(|m| m.folder.is_some())
+                && self.path(id).fs_symlink_metadata().is_ok_and(|m| m.is_dir())
+                && target.fs_read_dir().is_ok_and(|mut entries| entries.next().is_none());
+        }
+        if !existing.is_file() { return false }
         let from = self.path(id);
         let Ok(source) = from.fs_symlink_metadata() else { return false };
         if !source.is_file() || source.len() != existing.len() || crate::vfs::is_dataless(&from) { return false }
@@ -4441,6 +4475,15 @@ impl Store {
         }
         crate::vfs::create_dir_all(self.trash_dir())?;
         let left: Vec<String> = items.iter().filter_map(|(id, _)| self.index.get(id)?.parent.clone()).collect();
+        // Unix rename atomically replaces an empty directory. Windows needs
+        // it gone first. Never recurse, even if a sync adds a file mid-delete.
+        #[cfg(windows)]
+        for ((id, _), target) in items.iter().zip(&targets) {
+            if self.index.get(id).is_some_and(|m| m.folder.is_some()) && target.fs_try_exists()? {
+                anyhow::ensure!(self.trash_available(id, target), "回收站已存在同名文档，未覆盖：{id}");
+                crate::vfs::remove_dir(target)?;
+            }
+        }
         // Persist destination metadata before moving content. An interrupted
         // move leaves extra index entries, never an unindexed trashed file.
         self.write_trash(&trash)?;
@@ -9337,6 +9380,55 @@ mod tests {
     }
 
     #[test]
+    fn an_unrecorded_empty_trash_folder_allows_deletion_and_restore() {
+        let lib = Lib::new("trash-empty-folder");
+        let mut s = lib.open();
+        let f = s.create_folder("夹", None).unwrap();
+        let page = s.create_from_in(&doc("甲"), Some(&f)).unwrap();
+        let bytes = crate::vfs::read(s.path(&page)).unwrap();
+        let target = s.trash_path(&f);
+        crate::vfs::create_dir_all(&target).unwrap();
+        assert!(s.list_trash().is_empty());
+        crate::vfs::write(s.trash_path(&page), &bytes).unwrap();
+        crate::vfs::write(s.path(&f).join("附件.bin"), b"attachment").unwrap();
+        let hidden = target.join(".hidden");
+        crate::vfs::write(&hidden, b"other").unwrap();
+        assert!(s.delete(&f, None).is_err());
+        assert_eq!(crate::vfs::read(&hidden).unwrap(), b"other");
+        assert_eq!(crate::vfs::read(s.path(&page)).unwrap(), bytes);
+        crate::vfs::remove_file(&hidden).unwrap();
+        s.delete(&f, None).unwrap();
+        assert_eq!(s.list_trash().len(), 1);
+        assert_eq!(crate::vfs::read(target.join("附件.bin")).unwrap(), b"attachment");
+        let mut s = lib.open();
+        s.restore(&f).unwrap();
+        assert_eq!(crate::vfs::read(s.path(&page)).unwrap(), bytes);
+        assert_eq!(crate::vfs::read(s.path(&f).join("附件.bin")).unwrap(), b"attachment");
+    }
+
+    #[test]
+    fn empty_trash_folder_requires_a_local_unrecorded_directory() {
+        let lib = Lib::new("trash-folder-guard");
+        let mut s = lib.open();
+        let f = s.create_folder("夹", None).unwrap();
+        let target = s.trash_path(&f);
+        crate::vfs::create_dir_all(&target).unwrap();
+        crate::vfs::set_dataless(&target, true);
+        assert!(!s.trash_available(&f, &target));
+        crate::vfs::set_dataless(&target, false);
+        assert!(s.trash_available(&f, &target));
+        s.trash.insert(f.clone(), Trashed { meta: s.index[&f].clone(), deleted: now(), root: None, link: None });
+        assert!(!s.trash_available(&f, &target));
+        #[cfg(unix)]
+        {
+            s.trash.remove(&f);
+            crate::vfs::remove_dir(&target).unwrap();
+            std::os::unix::fs::symlink(s.path(&f), &target).unwrap();
+            assert!(!s.trash_available(&f, &target));
+        }
+    }
+
+    #[test]
     fn trash_duplicate_compares_the_last_partial_chunk_and_rejects_links() {
         let lib = Lib::new("trash-stream");
         let mut s = lib.open();
@@ -11755,6 +11847,32 @@ mod tests {
         crate::vfs::write(s.trash_path(&id), b"not even xml").unwrap();
         // Read, it would not parse either: what shows comes from the index.
         assert_eq!(s.list_trash()[0].id, id);
+    }
+
+    #[test]
+    fn regression_asset_depth_after_moving_markdown() {
+        use crate::vfs;
+        let lib = Lib::new("asset-depth");
+        let mut store = lib.open();
+        let dir = lib.0.join("Projects/Archive");
+        vfs::create_dir_all(&dir).unwrap();
+        let assets = lib.0.join(".assets");
+        vfs::create_dir_all(assets.join("charts")).unwrap();
+        let image = assets.join("charts").join("plot.png");
+        vfs::write(&image, b"plot").unwrap();
+        let file = dir.join("Report.md");
+        let source = "![](../.assets/charts/plot.png)\n";
+        vfs::write(&file, source).unwrap();
+        let id = store.list().into_iter().find(|e| e.meta.rel == "Projects/Archive/Report.md").unwrap().id;
+        let page = store.load_for_edit(&id, false).unwrap();
+        assert_eq!(page.asset_sources(), [image.to_string_lossy()]);
+        assert_eq!(store.serialize_doc(&id, &page, Some(source)), source);
+        let near = lib.0.join("Projects").join(".assets").join("charts").join("plot.png");
+        vfs::create_dir_all(near.parent().unwrap()).unwrap();
+        vfs::write(&near, b"near").unwrap();
+        let preview = store.finish_preview(&id, store.preview_load(&id).unwrap().run().unwrap()).unwrap();
+        assert_eq!(preview.asset_sources(), [near.to_string_lossy()]);
+        assert_eq!(vfs::read_to_string(file).unwrap(), source);
     }
 
     /// v0.1.14's `image_path_in` (before docs/FORMAT.md's rule, without its
